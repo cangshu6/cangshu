@@ -11,6 +11,7 @@ SourceSite _site(
   bool hongguo = false,
   bool account = false,
   bool vipPrompt = true,
+  String origin = '',
 }) => SourceSite(
   id,
   name,
@@ -26,10 +27,11 @@ SourceSite _site(
   devices: hongguo,
   account: account,
   vipPrompt: vipPrompt,
+  origin: origin,
 );
 
-void installSourceFixture() => SourceSite.install([
-  _site('hongguo', '红果', hongguo: true),
+void installSourceFixture({String hongguoOrigin = ''}) => SourceSite.install([
+  _site('hongguo', '红果', hongguo: true, origin: hongguoOrigin),
   _site('hanxiaoquan', '韩小圈'),
   _site('guipian', '鬼片'),
   _site('sorani', '青空', account: true),

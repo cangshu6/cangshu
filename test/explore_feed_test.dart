@@ -1,4 +1,5 @@
 import 'package:duanju_app/explore_feed.dart';
+import 'package:duanju_app/models.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/ranking_models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -154,5 +155,35 @@ void main() {
     repository.catalogUpdates.publish(drama('short_play-1', title: '新名'));
     await pumpEventQueue();
     expect(explore.featured?.title, '新名');
+  });
+
+  test('store update after manual install brings the filter bar back', () async {
+    // 手動安裝（origin=local）：篩選被把關，篩選列唔出。
+    installSourceFixture(hongguoOrigin: 'local');
+    addTearDown(installSourceFixture);
+    final repository = FakeRepository()
+      ..filterGroupList = const [
+        CatalogFilterGroup('period', '周期', [
+          CatalogFilterOption('day', '日榜'),
+          CatalogFilterOption('week', '周榜'),
+        ]),
+      ];
+    final explore = await _open(repository);
+    await pumpEventQueue();
+    expect(explore.source?.origin, 'local');
+    expect(explore.filterGroupsIn(explore.tab), isEmpty);
+    expect(repository.filterRequests, isEmpty);
+
+    // 經商店更新：核心 sidecar 同註冊表 origin 變 store，
+    // sourcesRevision 通知已開的 explore feed。
+    installSourceFixture(hongguoOrigin: 'store');
+    repository.sourcesRevision.value++;
+    await pumpEventQueue();
+    expect(explore.source?.origin, 'store');
+    expect(
+      [for (final group in explore.filterGroupsIn(explore.tab)) group.id],
+      ['period'],
+    );
+    expect(repository.filterRequests, isNotEmpty);
   });
 }

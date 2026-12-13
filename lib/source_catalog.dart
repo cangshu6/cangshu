@@ -19,7 +19,15 @@ String categoryName(String name) {
 class SourceCatalog {
   SourceCatalog(this.repository, this.source);
   final AppRepository repository;
-  final SourceSite source;
+  SourceSite source;
+
+  /// 註冊表重裝後刷新站源記錄（例如手動安裝的模組經商店更新，
+  /// origin 由 local 變 store）：已建立的 feed closure 拎住呢個
+  /// catalog，唔刷新就會一直用舊 origin 把關篩選，篩選列唔出，
+  /// 要刪走重裝先好（2026-12-13 用戶重現）。
+  void refreshSource(SourceSite fresh) {
+    if (fresh.id == source.id) source = fresh;
+  }
   List<CatalogCategory> _remote = const [];
   List<RankingBoard> _boards = const [];
   final _library = <String, Drama>{};

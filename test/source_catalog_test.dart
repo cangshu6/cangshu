@@ -92,4 +92,27 @@ void main() {
     expect(hongguo.hasMore, isTrue);
     expect(repository.catalogRequests, ['huangdou||剧名|1', 'hongguo||剧名|2']);
   });
+
+  test('filters follow the refreshed origin after a store update', () async {
+    final repository = FakeRepository()
+      ..filterGroupList = const [
+        CatalogFilterGroup('sort', '排序', [
+          CatalogFilterOption('', '全部'),
+          CatalogFilterOption('hot', '最热'),
+        ]),
+      ];
+    final catalog = SourceCatalog(
+      repository,
+      const SourceSite('hongguo', '红果', '', available: true, origin: 'local'),
+    );
+    const tab = CatalogCategory('short_play', '真人剧');
+    expect(await catalog.filters(tab), isEmpty);
+    expect(repository.filterRequests, isEmpty);
+
+    catalog.refreshSource(
+      const SourceSite('hongguo', '红果', '', available: true, origin: 'store'),
+    );
+    expect([for (final group in await catalog.filters(tab)) group.id], ['sort']);
+    expect(repository.filterRequests, ['hongguo|short_play']);
+  });
 }

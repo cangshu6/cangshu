@@ -133,6 +133,8 @@ class FakeRepository extends AppRepository {
   ];
   List<String> suggestionList = const [];
   List<RankingBoard> boardList = const [];
+  List<CatalogFilterGroup> filterGroupList = const [];
+  final filterRequests = <String>[];
   final cachedPages = <String, CatalogPage>{};
   final catalogRequests = <String>[];
   final catalogLanes = <String>[];
@@ -218,6 +220,15 @@ class FakeRepository extends AppRepository {
 
   @override
   Future<List<RankingBoard>> rankingBoards() async => boardList;
+
+  @override
+  Future<List<CatalogFilterGroup>> catalogFilters(
+    String source, {
+    String category = '',
+  }) async {
+    filterRequests.add('$source|$category');
+    return filterGroupList;
+  }
 
   @override
   Future<RankingPage> rankings(
