@@ -1857,6 +1857,15 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setSearchSources(List<String> ids) =>
       _setting('searchSources', ids);
+
+  /// 搜尋結果「合併季數」：開（預設）同 seriesId 嘅多季／
+  /// 多版本合併成一張卡；關就逐條獨立顯示。存 settings，
+  /// 同其他搜尋偏好（searchSources、coverCardAspectSearch）
+  /// 一樣跟同步／備份走，唔入排除清單。
+  bool get searchMergeSeasons => _flag('searchMergeSeasons', true);
+
+  Future<void> setSearchMergeSeasons(bool value) =>
+      _setting('searchMergeSeasons', value);
   Future<void> setModuleSetting(String source, String id, Object? value) =>
       _queue(
         () => _saveSettings({

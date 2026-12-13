@@ -854,6 +854,15 @@ class Drama {
   }
 }
 
+/// 搜尋結果顯示清單：[mergeSeasons] 開就同系列合併成一張卡
+/// （[mergeSeriesItems]）；關就逐條獨立顯示，用返各自標題、
+/// 封面同集數，唔出「共 N 季」。原始結果唔受影響，開關
+/// 即時切換只係重新分組，唔使重新搜尋。
+List<Drama> searchDisplayItems(
+  List<Drama> items, {
+  required bool mergeSeasons,
+}) => mergeSeasons ? mergeSeriesItems(items) : items;
+
 /// 搜尋結果系列合併：同站源同 seriesId 嘅項目（例如同一部劇嘅
 /// 多季）合併成一張卡，位置跟首個出現嘅項目，標題用 seriesTitle
 /// （冇就用首個項目標題），seriesSeasons 記同組項目數目供介面

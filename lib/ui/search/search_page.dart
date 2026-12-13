@@ -418,6 +418,53 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {});
   }
 
+  /// 「合併季數」開關行：開（預設）同系列多季／多版本合併
+  /// 成一張卡，關就逐條獨立顯示。選擇存 LocalStore，即時
+  /// 生效（已攞到嘅結果重新分組，唔重新搜尋）。成行係單一
+  /// focus／撳掣目標，Switch 只做顯示，電視遙控同觸控都係
+  /// 一撳切換，唔會出現兩個 focus 停留點。
+  Widget _mergeSeasonsToggle(BuildContext context, double inset) {
+    final theme = Theme.of(context);
+    final value = widget.store.searchMergeSeasons;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, 4, inset, 0),
+      child: FocusRing(
+        radius: 8,
+        child: InkWell(
+          onTap: () => unawaited(
+            widget.store
+                .setSearchMergeSeasons(!value)
+                .catchError((Object _) {}),
+          ),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.layers_rounded,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  zh('合并季数'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                IgnorePointer(
+                  child: Switch(value: value, onChanged: (_) {}),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget? _filterBar(double inset) {
     final groups = _filterGroups;
     if (groups == null || groups.isEmpty) return null;
@@ -681,6 +728,9 @@ class _SearchPageState extends State<SearchPage> {
     return Column(
       children: [
         _sourceSelector(context, inset),
+        // 「合併季數」開關放篩選區：單源同跨源結果都受佢控制，
+        // 同模組申報嘅篩選組無關，提交咗搜尋先出。
+        if (_submitted.isNotEmpty) _mergeSeasonsToggle(context, inset),
         if (bar != null) bar,
         Expanded(child: content),
       ],
@@ -870,14 +920,20 @@ class _SearchPageState extends State<SearchPage> {
               padding: EdgeInsets.fromLTRB(inset, television ? 16 : 8, inset, 0),
               sliver: DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
-                // 同系列多季合併成一張卡（模組申報 seriesId 時）。
-                items: mergeSeriesItems(results.items),
+                // 同系列多季合併成一張卡（模組申報 seriesId 時）；
+                // 「合併季數」關咗就逐條獨立顯示。
+                items: searchDisplayItems(
+                  results.items,
+                  mergeSeasons: widget.store.searchMergeSeasons,
+                ),
                 coverAspect: widget.store.coverCardAspectSearch,
                 displayMode: widget.store.catalogDisplayMode,
                 autofocus: television,
                 onOpen: (_, drama) => _open(drama),
                 onMore: (drama) => quickFollow(context, widget.store, drama),
-                subtitleOf: (drama) => drama.seriesSeasons > 1
+                subtitleOf: (drama) =>
+                    widget.store.searchMergeSeasons &&
+                        drama.seriesSeasons > 1
                     ? zh('共${drama.seriesSeasons}季')
                     : null,
               ),
@@ -970,8 +1026,12 @@ class _SearchPageState extends State<SearchPage> {
             sliver: DramaSliverGrid(
               width: constraints.maxWidth - inset * 2,
               // 同系列多季合併成一張卡（模組申報 seriesId 時）；
-              // 跨源唔按標題合併，每源各自一張卡。
-              items: mergeSeriesItems(_expandCrossItems(progress.items)),
+              // 跨源唔按標題合併，每源各自一張卡。「合併季數」
+              // 關咗就逐條獨立顯示。
+              items: searchDisplayItems(
+                _expandCrossItems(progress.items),
+                mergeSeasons: widget.store.searchMergeSeasons,
+              ),
               coverAspect: widget.store.coverCardAspectSearch,
               displayMode: widget.store.catalogDisplayMode,
               autofocus: television,
@@ -981,7 +1041,9 @@ class _SearchPageState extends State<SearchPage> {
                 final name = SourceSite.byId(drama.source).name;
                 final parts = [
                   name,
-                  if (drama.seriesSeasons > 1) zh('共${drama.seriesSeasons}季'),
+                  if (widget.store.searchMergeSeasons &&
+                      drama.seriesSeasons > 1)
+                    zh('共${drama.seriesSeasons}季'),
                 ];
                 return parts.join(' · ');
               },
