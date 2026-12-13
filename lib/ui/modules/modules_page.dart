@@ -23,6 +23,7 @@ import '../onboarding/coach_mark.dart';
 import '../redeem_dialog.dart';
 import '../settings/captcha_account_view.dart';
 import '../settings/settings_rows.dart';
+import 'module_groups.dart';
 import 'module_install.dart';
 import '../../zh_script.dart';
 import '../shell/app_shell.dart' show openPage;
@@ -80,30 +81,6 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
   return [for (final id in order) ?byId.remove(id), ...byId.values];
 }
 
-/// 模組分組（同探索頁來源選擇器一致）：小說優先，其次圖片，
-/// 其次漫畫，其次短劇，其次限制級，其餘正常影視。回傳
-/// 0/1/2/3/4/5 對應 [_groupTitles] 次序。adult 仍控制權益把關，
-/// 只係分組唔入限制級組。
-int _moduleGroup({
-  required bool adult,
-  required bool comic,
-  required bool image,
-  required bool novel,
-  required bool shortDrama,
-}) => novel
-    ? 4
-    : image
-    ? 3
-    : comic
-    ? 2
-    : shortDrama
-    ? 5
-    : adult
-    ? 1
-    : 0;
-
-const _groupTitles = ['正常影视', '限制级', '漫画', '图片', '小说', '短剧'];
-
 class _SectionHeader extends StatelessWidget {
   const _SectionHeader({
     required this.title,
@@ -150,8 +127,8 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-/// 已安裝 tab 篩選：全部／已啟用／已停用／需登入／18+。
-enum _ModuleFilter { all, enabled, disabled, needsLogin, adult }
+/// 已安裝 tab 篩選：全部／已啟用／已停用／需登入／18+／有更新。
+enum _ModuleFilter { all, enabled, disabled, needsLogin, adult, hasUpdate }
 
 const _tabLabels = ['已安装', '在线仓库', '内置', '手动'];
 
@@ -211,6 +188,10 @@ class _ModulesPageState extends State<ModulesPage>
 
   /// 已安裝 tab 篩選同批量管理狀態。
   var _filter = _ModuleFilter.all;
+
+  /// 在線倉庫分類 chips 揀咗邊組（moduleGroupTitles 索引）；
+  /// null 即全部。
+  int? _catalogGroup;
   var _batchMode = false;
   final _selected = <String>{};
 
@@ -699,14 +680,20 @@ class _ModulesPageState extends State<ModulesPage>
       module.effectiveAuth != null &&
       module.capabilities.contains('account');
 
-  bool _matchesFilter(_ModuleFilter filter, SourceModule module) =>
-      switch (filter) {
-        _ModuleFilter.all => true,
-        _ModuleFilter.enabled => _store.sourceEnabled(module.id),
-        _ModuleFilter.disabled => !_store.sourceEnabled(module.id),
-        _ModuleFilter.needsLogin => _needsLogin(module),
-        _ModuleFilter.adult => module.adult,
-      };
+  /// [updateIds] 係有可用更新嘅已安裝模組 id（跟「更新全部」
+  /// 同一偵測 availableModuleUpdates，尊重「此版本不再提醒」）。
+  bool _matchesFilter(
+    _ModuleFilter filter,
+    SourceModule module,
+    Set<String> updateIds,
+  ) => switch (filter) {
+    _ModuleFilter.all => true,
+    _ModuleFilter.enabled => _store.sourceEnabled(module.id),
+    _ModuleFilter.disabled => !_store.sourceEnabled(module.id),
+    _ModuleFilter.needsLogin => _needsLogin(module),
+    _ModuleFilter.adult => module.adult,
+    _ModuleFilter.hasUpdate => updateIds.contains(module.id),
+  };
 
   List<SourceModule> _selectedModules(List<SourceModule> modules) => [
     for (final module in modules)
@@ -813,12 +800,12 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   /// 已安裝 tab 頂部篩選列：chips（跟搜尋框一齊過濾）＋批量管理入口。
-  Widget _filterBar(List<SourceModule> modules) {
+  Widget _filterBar(List<SourceModule> modules, Set<String> updateIds) {
     int count(_ModuleFilter filter) => modules
         .where(
           (module) =>
               _matches(module.name, module.id) &&
-              _matchesFilter(filter, module),
+              _matchesFilter(filter, module, updateIds),
         )
         .length;
     Widget chip(_ModuleFilter filter, String label) => GlassChip(
@@ -842,6 +829,7 @@ class _ModulesPageState extends State<ModulesPage>
                   chip(_ModuleFilter.disabled, '已停用'),
                   chip(_ModuleFilter.needsLogin, '需登录'),
                   chip(_ModuleFilter.adult, '18+'),
+                  chip(_ModuleFilter.hasUpdate, '有更新'),
                 ],
               ),
             ),
@@ -953,9 +941,9 @@ class _ModulesPageState extends State<ModulesPage>
   /// 分組顯示次序：組內跟 [modules] 原次序，組間按正常影視→
   /// 限制級→漫畫→圖片。拖動排序以此顯示次序為準寫回 sourceOrder。
   List<SourceModule> _grouped(List<SourceModule> modules) => [
-    for (var group = 0; group < _groupTitles.length; group++)
+    for (var group = 0; group < moduleGroupTitles.length; group++)
       for (final module in modules)
-        if (_moduleGroup(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
+        if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
           module,
   ];
 
@@ -969,10 +957,10 @@ class _ModulesPageState extends State<ModulesPage>
     final children = <Widget>[];
     final isModuleChild = <bool>[];
     var childIndex = 0;
-    for (var group = 0; group < _groupTitles.length; group++) {
+    for (var group = 0; group < moduleGroupTitles.length; group++) {
       final members = [
         for (final module in display)
-          if (_moduleGroup(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
+          if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
             module,
       ];
       if (members.isEmpty) continue;
@@ -981,7 +969,7 @@ class _ModulesPageState extends State<ModulesPage>
           key: ValueKey('group-$group'),
           padding: const EdgeInsets.only(bottom: 12),
           child: _SectionHeader(
-            title: _groupTitles[group],
+            title: moduleGroupTitles[group],
             count: members.length,
           ),
         ),
@@ -1070,6 +1058,7 @@ class _ModulesPageState extends State<ModulesPage>
       _index?.entries ?? const [],
       ModuleUpdatePreferences(_store.preferences).ignored,
     );
+    final updateIds = {for (final update in updates) update.module.id};
     final header = [
       if (_error case final error?) _Note(error),
       if (updates.isNotEmpty)
@@ -1084,7 +1073,7 @@ class _ModulesPageState extends State<ModulesPage>
             ),
           ),
         ),
-      if (modules != null) _filterBar(modules),
+      if (modules != null) _filterBar(modules, updateIds),
     ];
     // 搜尋中唔俾拖動排序：過濾後嘅子集寫回 sourceOrder 會亂序。
     final visible = modules == null
@@ -1092,7 +1081,7 @@ class _ModulesPageState extends State<ModulesPage>
         : [
             for (final module in modules)
               if (_matches(module.name, module.id) &&
-                  _matchesFilter(_filter, module))
+                  _matchesFilter(_filter, module, updateIds))
                 module,
           ];
     // 篩選中／批量模式唔俾拖動排序（同搜尋中一樣，子集寫回會亂序；
@@ -1115,17 +1104,17 @@ class _ModulesPageState extends State<ModulesPage>
       else if (visible != null && visible.isEmpty)
         _Note(zh('没有符合的模块'))
       else if (visible != null)
-        for (var group = 0; group < _groupTitles.length; group++)
+        for (var group = 0; group < moduleGroupTitles.length; group++)
           if (visible.any(
             (module) =>
-                _moduleGroup(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group,
+                moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group,
           )) ...[
             _SectionHeader(
-              title: _groupTitles[group],
+              title: moduleGroupTitles[group],
               count: visible
                   .where(
                     (module) =>
-                        _moduleGroup(
+                        moduleGroupOf(
                           adult: module.adult,
                           comic: module.comic,
                           image: module.image,
@@ -1138,7 +1127,7 @@ class _ModulesPageState extends State<ModulesPage>
               onSelectAll: _batchMode
                   ? () => _toggleSelectAll([
                       for (final module in visible)
-                        if (_moduleGroup(
+                        if (moduleGroupOf(
                               adult: module.adult,
                               comic: module.comic,
                               image: module.image,
@@ -1151,7 +1140,7 @@ class _ModulesPageState extends State<ModulesPage>
                   : null,
             ),
             for (final module in visible)
-              if (_moduleGroup(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) ==
+              if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) ==
                   group)
                 card(module),
           ],
@@ -1162,6 +1151,32 @@ class _ModulesPageState extends State<ModulesPage>
         Expanded(child: list),
         _batchBar(modules, visible ?? const []),
       ],
+    );
+  }
+
+  /// 在線倉庫頂部分類 chips：全部＋各組（只出有未安裝模組嘅組），
+  /// 數目係未安裝總數，唔隨搜尋跳動；同搜尋框一齊過濾。
+  Widget _catalogGroupBar(List<int> counts, int? selectedGroup) {
+    Widget chip(int? group, String label, int count) => GlassChip(
+      label: zh(label),
+      badge: '$count',
+      selected: selectedGroup == group,
+      onTap: () => setState(() => _catalogGroup = group),
+    );
+    return HorizontalScrollArrows(
+      builder: (context, controller) => SingleChildScrollView(
+        controller: controller,
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          spacing: 8,
+          children: [
+            chip(null, '全部', counts.fold(0, (sum, count) => sum + count)),
+            for (var group = 0; group < moduleGroupTitles.length; group++)
+              if (counts[group] > 0)
+                chip(group, moduleGroupTitles[group], counts[group]),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1186,10 +1201,10 @@ class _ModulesPageState extends State<ModulesPage>
     // 組內排序：有待恢復記錄的排前，其餘跟索引原次序（Dart sort
     // 唔穩定，加原索引做 tiebreak）。
     final entries = [
-      for (var group = 0; group < _groupTitles.length; group++)
+      for (var group = 0; group < moduleGroupTitles.length; group++)
         ...([
               for (final (index, entry) in unordered.indexed)
-                if (_moduleGroup(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
+                if (moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
                     group)
                   (index, entry),
             ]..sort((a, b) {
@@ -1199,15 +1214,20 @@ class _ModulesPageState extends State<ModulesPage>
             }))
             .map((pair) => pair.$2),
     ];
-    // 線上倉庫跟搜尋框過濾顯示；「安裝全部」仍以全部未安裝為準。
+    // 線上倉庫跟分類 chips 同搜尋框一齊過濾顯示（AND）；
+    // 「安裝全部」仍以全部未安裝為準。揀咗嗰組已經冇未安裝
+    // 模組（例如啱啱裝晒）就當全部，唔好俾用戶困喺空清單。
+    final counts = catalogGroupCounts(entries);
+    final selectedGroup = bundled ||
+            (_catalogGroup != null && counts[_catalogGroup!] == 0)
+        ? null
+        : _catalogGroup;
     final visible = bundled
         ? entries
-        : [
-            for (final entry in entries)
-              if (_matches(entry.name, entry.id)) entry,
-          ];
+        : filterCatalogEntries(entries, group: selectedGroup, query: _query);
     return _list([
       if (warning.isNotEmpty) _Note(warning),
+      if (!bundled && entries.isNotEmpty) _catalogGroupBar(counts, selectedGroup),
       if (!bundled && entries.isNotEmpty)
         SettingsCard(
           children: [
@@ -1231,23 +1251,25 @@ class _ModulesPageState extends State<ModulesPage>
       else if (visible.isEmpty && entries.isNotEmpty)
         _Note(zh('没有符合的模块'))
       else
-        for (var group = 0; group < _groupTitles.length; group++)
+        for (var group = 0; group < moduleGroupTitles.length; group++)
           if (visible.any(
             (entry) =>
-                _moduleGroup(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group,
+                moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group,
           )) ...[
-            _SectionHeader(
-              title: _groupTitles[group],
-              count: visible
-                  .where(
-                    (entry) =>
-                        _moduleGroup(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
-                        group,
-                  )
-                  .length,
-            ),
+            // 揀咗單一分類時 chip 本身已標明，唔重複分段標題。
+            if (selectedGroup == null)
+              _SectionHeader(
+                title: moduleGroupTitles[group],
+                count: visible
+                    .where(
+                      (entry) =>
+                          moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
+                          group,
+                    )
+                    .length,
+              ),
             for (final entry in visible)
-              if (_moduleGroup(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group)
+              if (moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group)
                 _IndexCard(
                   entry: entry,
                   installButtonKey:
