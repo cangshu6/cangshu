@@ -134,6 +134,11 @@ class BackgroundVerifier extends ChangeNotifier {
             _repository,
             module.id,
             budget: _perSourceBudget,
+            // 登入型橋接模組：無挑戰一樣登記橋接，唔好補驗完
+            // 都恢復唔到（見 webview_bridge.dart 參數說明）。
+            registerBridgeOnNoChallenge:
+                (module.effectiveAuth?.bridge ?? false) &&
+                _store.loginSavedAt(module.id) != null,
           );
         } catch (_) {
           outcome = HeadlessVerifyOutcome.timedOut;
@@ -189,13 +194,22 @@ class BackgroundVerifier extends ChangeNotifier {
       return at == null || now.difference(at) > staleAfter;
     }
 
+    // 已保存登入＋auth.bridge 但今個程序未登記橋接（重啟後）：
+    // verifiedAt 新鮮都要入隊恢復登記，唔可以淨係睇過期。
+    bool needsBridgeRestore(SourceModule module) =>
+        (module.effectiveAuth?.bridge ?? false) &&
+        _store.loginSavedAt(module.id) != null &&
+        !WebViewBridge.isRegistered(module.id);
+
     final queue = modules
         .where(
           (module) =>
               _pending.contains(module.id) &&
               module.installed &&
-              (module.browserFetch || module.verifyUrl.isNotEmpty) &&
-              stale(module),
+              (module.browserFetch ||
+                  module.verifyUrl.isNotEmpty ||
+                  needsBridgeRestore(module)) &&
+              (stale(module) || needsBridgeRestore(module)),
         )
         .toList();
     _pending.clear();

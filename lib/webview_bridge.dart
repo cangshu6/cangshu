@@ -27,6 +27,14 @@ import 'zh_script.dart';
 /// 不需要额外的原生代码。
 abstract final class WebViewBridge {
   static HttpServer? _server;
+
+  /// 今個程序已經登記過橋接嘅站源。橋接登記只喺記憶體，重啟
+  /// 後呢個集合同 Go 核心嗰邊一齊清空；ensureVerified 靠佢判斷
+  /// 要唔要靜默重新登記（見 bridge_restore.dart）。
+  static final _registeredSources = <String>{};
+
+  static bool isRegistered(String source) =>
+      _registeredSources.contains(source);
   static Future<void> _fetchLock = Future<void>.value();
 
   /// 应用根导航器，由 app.dart 注入；验证页靠它推到最上层。
@@ -422,6 +430,7 @@ try {
       cookies: result.cookies,
       userAgent: result.userAgent,
     );
+    _registeredSources.add(source);
     return VerifyOutcome.success;
   }
 
@@ -442,6 +451,7 @@ try {
       cookies: cookies,
       userAgent: userAgent,
     );
+    _registeredSources.add(source);
   }
 
   /// 無頭背景驗證（BackgroundVerifier 用）：唔開全屏驗證頁，用一個
@@ -457,10 +467,18 @@ try {
   /// 絕對唔會用 JS 撳驗證框／填嘢／自動過人機挑戰：探測只讀頁面
   /// 狀態。經 [_fetchLock] 串行化，同無頭攞頁（_fetchHtml／
   /// _fetchRequest）唔會同時開多個無頭實例打架。
+  /// [registerBridgeOnNoChallenge]：申報 auth.bridge 又保存過
+  /// 登入嘅模組用——頁面正常載入、無挑戰嗰陣，一樣用現有
+  /// Cookie（登入 session）登記橋接。呢類模組靠橋接真瀏覽器
+  /// 渲染攞正文，冇 cf_clearance 唔代表唔使登記；唔登記嘅話
+  /// 重啟後永遠恢復唔到（之前就係咁：noChallenge 唔登記，
+  /// 之後 verifiedAt 新鮮又跳過）。一般 CF 驗證型模組唔開
+  /// 呢個旗：無挑戰即直連可用，登記反而令攞頁改走串行橋接。
   static Future<HeadlessVerifyOutcome> verifyHeadless(
     AppRepository repo,
     String source, {
     Duration budget = const Duration(seconds: 30),
+    bool registerBridgeOnNoChallenge = false,
   }) async {
     if (!supported) return HeadlessVerifyOutcome.unavailable;
     final url = await repo.sourceChallengeUrl(source);
@@ -469,7 +487,13 @@ try {
     _fetchLock = _fetchLock.then((_) async {
       try {
         completer.complete(
-          await _verifyHeadlessOnce(repo, source, url, budget),
+          await _verifyHeadlessOnce(
+            repo,
+            source,
+            url,
+            budget,
+            registerBridgeOnNoChallenge: registerBridgeOnNoChallenge,
+          ),
         );
       } catch (_) {
         completer.complete(HeadlessVerifyOutcome.timedOut);
@@ -482,8 +506,9 @@ try {
     AppRepository repo,
     String source,
     String url,
-    Duration budget,
-  ) async {
+    Duration budget, {
+    bool registerBridgeOnNoChallenge = false,
+  }) async {
     final started = DateTime.now();
     HeadlessInAppWebView? headless;
     try {
@@ -519,6 +544,7 @@ try {
       if (controller == null) return HeadlessVerifyOutcome.timedOut;
       var calmPolls = 0;
       var challengeSeen = false;
+      var lastCookieHeader = '';
       while (DateTime.now().difference(started) < budget) {
         await Future<void>.delayed(const Duration(seconds: 2));
         final cookies = await CookieManager.instance().getCookies(
@@ -530,23 +556,42 @@ try {
           if (name.isEmpty) continue;
           pairs.add('$name=${cookie.value}');
         }
-        if (VerifyPageGuard.hasClearance(pairs.join('; '))) {
+        lastCookieHeader = pairs.join('; ');
+        if (VerifyPageGuard.hasClearance(lastCookieHeader)) {
           final ua = await _headlessUserAgent(controller);
           final port = await _ensureServer();
           await repo.registerWebViewBridge(
             port: port,
             url: url,
             source: source,
-            cookies: pairs.join('; '),
+            cookies: lastCookieHeader,
             userAgent: ua,
           );
+          _registeredSources.add(source);
           return HeadlessVerifyOutcome.success;
         }
         final verdict = await VerifyPageGuard.probeChallenge(controller);
         if (verdict == 'challenge') challengeSeen = true;
         if (verdict == 'ok') {
           calmPolls++;
-          if (calmPolls >= 3) return HeadlessVerifyOutcome.noChallenge;
+          if (calmPolls >= 3) {
+            if (registerBridgeOnNoChallenge) {
+              // 無挑戰但模組申報要橋接（登入型）：用現有登入
+              // Cookie 登記，之後攞頁改走真瀏覽器渲染。
+              final ua = await _headlessUserAgent(controller);
+              final port = await _ensureServer();
+              await repo.registerWebViewBridge(
+                port: port,
+                url: url,
+                source: source,
+                cookies: lastCookieHeader,
+                userAgent: ua,
+              );
+              _registeredSources.add(source);
+              return HeadlessVerifyOutcome.success;
+            }
+            return HeadlessVerifyOutcome.noChallenge;
+          }
         } else {
           calmPolls = 0;
         }

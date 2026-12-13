@@ -119,9 +119,10 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       _currentPage = 0;
     });
     try {
-      final pages = await AppScope.of(
-        context,
-      ).repository.comicPages(widget.drama, _episode);
+      final repository = AppScope.of(context).repository;
+      // 同小說閱讀器：直入章節之前確保橋接已恢復登記。
+      await repository.ensureVerified(widget.drama.source);
+      final pages = await repository.comicPages(widget.drama, _episode);
       if (!mounted || generation != _generation) return;
       var startPage = 0;
       if (keepPage != null) {

@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'models.dart';
 import 'danmaku_models.dart';
 import 'background_downloads.dart';
+import 'bridge_restore.dart';
 import 'local_store.dart';
 import 'ranking_models.dart';
 import 'cover_decoder.dart';
@@ -1082,20 +1083,35 @@ class NativeRepository extends AppRepository {
   Future<void> ensureVerified(String source) async {
     if (!WebViewBridge.supported) return;
     final store = access;
-    if (store == null || !store.backgroundAutoVerify) return;
+    if (store == null) return;
     final site = SourceSite.byId(source);
-    if (!site.browserFetch && site.verifyUrl.isEmpty) return;
     final at = store.verifiedAt(source);
-    if (at != null &&
-        DateTime.now().difference(at) < verifyStaleAfter) {
-      return;
-    }
+    final loginSaved = store.loginSavedAt(source) != null;
+    final authBridge = site.effectiveAuth?.bridge ?? false;
+    // 決策見 bridge_restore.dart：已保存登入＋auth.bridge 模組
+    // 重啟後橋接登記冇咗，要靜默重新登記，唔可以俾 verifiedAt
+    // 新鮮跳過，亦唔受背景自動驗證開關影響。
+    final action = bridgeEnsureAction(
+      browserFetch: site.browserFetch,
+      hasVerifyUrl: site.verifyUrl.isNotEmpty,
+      authBridge: authBridge,
+      loginSaved: loginSaved,
+      bridgeRegistered: WebViewBridge.isRegistered(source),
+      verifiedFresh:
+          at != null && DateTime.now().difference(at) < verifyStaleAfter,
+      autoVerifyEnabled: store.backgroundAutoVerify,
+    );
+    if (action == BridgeEnsureAction.none) return;
     final ongoing = _verifying[source];
     if (ongoing != null) {
       await ongoing;
       return;
     }
-    final job = _verifyOnDemand(source);
+    final job = _verifyOnDemand(
+      source,
+      restoreOnly: action == BridgeEnsureAction.restore,
+      registerBridgeOnNoChallenge: authBridge && loginSaved,
+    );
     _verifying[source] = job;
     try {
       await job;
@@ -1104,12 +1120,20 @@ class NativeRepository extends AppRepository {
     }
   }
 
-  Future<void> _verifyOnDemand(String source) async {
+  Future<void> _verifyOnDemand(
+    String source, {
+    bool restoreOnly = false,
+    bool registerBridgeOnNoChallenge = false,
+  }) async {
     final store = access;
     if (store == null) return;
     HeadlessVerifyOutcome outcome;
     try {
-      outcome = await WebViewBridge.verifyHeadless(this, source);
+      outcome = await WebViewBridge.verifyHeadless(
+        this,
+        source,
+        registerBridgeOnNoChallenge: registerBridgeOnNoChallenge,
+      );
     } catch (_) {
       return;
     }
@@ -1118,6 +1142,9 @@ class NativeRepository extends AppRepository {
       case HeadlessVerifyOutcome.noChallenge:
         await store.markVerified(source);
       case HeadlessVerifyOutcome.needsInteraction:
+        // 靜默恢復路徑唔彈任何 UI：探到挑戰就安靜收起，之後
+        // 攞頁失敗自愈頁會再兜（手動驗證入口）。
+        if (restoreOnly) return;
         try {
           final result = await WebViewBridge.verifySourceDetailed(
             this,

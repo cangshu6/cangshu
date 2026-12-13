@@ -179,9 +179,12 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
   Future<NovelChapter> _loadChapterText(int index) async {
     final parsed = _epubChapters?[index];
     if (parsed != null) return parsed;
-    return AppScope.of(
-      context,
-    ).repository.novelText(widget.drama, _episodes[index]);
+    final repository = AppScope.of(context).repository;
+    // 由歷史／追劇直入閱讀器會繞過目錄／詳情嘅按需驗證：
+    // 攞正文之前確保橋接已恢復登記（重啟後靜默恢復，見
+    // bridge_restore.dart），唔使再入瀏覽器登入撳保存。
+    await repository.ensureVerified(widget.drama.source);
+    return repository.novelText(widget.drama, _episodes[index]);
   }
 
   @override
@@ -266,9 +269,12 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     if (_cache.containsKey(next) || _preloading.contains(next)) return;
     _preloading.add(next);
     try {
-      final chapter = await AppScope.of(
-        context,
-      ).repository.novelText(widget.drama, _episodes[next]);
+      final repository = AppScope.of(context).repository;
+      await repository.ensureVerified(widget.drama.source);
+      final chapter = await repository.novelText(
+        widget.drama,
+        _episodes[next],
+      );
       _cache[next] = chapter;
       _evictCache();
     } catch (_) {
