@@ -59,3 +59,33 @@ List<ModuleIndexEntry> filterCatalogEntries(
         entry,
   ];
 }
+
+/// 綠色模式（成人內容關閉）商店過濾：adult 模組一律唔顯示，
+/// 不論分組——成人小說／漫畫分組唔入限制級組，照隱藏。
+bool greenModeHides({required bool showAdultContent, required bool adult}) =>
+    !showAdultContent && adult;
+
+/// 商店索引清單套綠色模式：在線倉庫同內置 tab 共用，分類
+/// chips 數目同「安裝全部」跟過濾後清單，口徑一致。
+List<ModuleIndexEntry> visibleCatalogEntries(
+  List<ModuleIndexEntry> entries, {
+  required bool showAdultContent,
+}) => [
+  for (final entry in entries)
+    if (!greenModeHides(showAdultContent: showAdultContent, adult: entry.adult))
+      entry,
+];
+
+/// 已安裝清單套綠色模式：「更新全部」跟過濾後清單計，
+/// 隱藏嘅成人模組唔更新，同「安裝全部」行為一致。
+List<SourceModule> visibleInstalledModules(
+  List<SourceModule> modules, {
+  required bool showAdultContent,
+}) => [
+  for (final module in modules)
+    if (!greenModeHides(
+      showAdultContent: showAdultContent,
+      adult: module.adult,
+    ))
+      module,
+];

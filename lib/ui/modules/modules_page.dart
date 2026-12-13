@@ -239,6 +239,18 @@ class _ModulesPageState extends State<ModulesPage>
 
   bool get _canInstall => !_store.locked && !_busy;
 
+  /// 綠色模式（成人內容關閉）：商店已安裝／在線倉庫／內置
+  /// 三個 tab 一律隱藏成人模組，同選源／搜尋／直播同一開關。
+  /// 手動 tab 係用戶自己嘅嘢，不受影響。
+  bool get _showAdult => _store.showAdultContent;
+
+  /// 綠色模式下 18+ chip 唔出；之前揀咗 18+ 篩選就當全部，
+  /// 唔好困喺空清單。
+  _ModuleFilter get _effectiveFilter =>
+      !_showAdult && _filter == _ModuleFilter.adult
+      ? _ModuleFilter.all
+      : _filter;
+
   @override
   void initState() {
     super.initState();
@@ -811,7 +823,7 @@ class _ModulesPageState extends State<ModulesPage>
     Widget chip(_ModuleFilter filter, String label) => GlassChip(
       label: zh(label),
       badge: '${count(filter)}',
-      selected: _filter == filter,
+      selected: _effectiveFilter == filter,
       onTap: () => setState(() => _filter = filter),
     );
     return Row(
@@ -828,7 +840,7 @@ class _ModulesPageState extends State<ModulesPage>
                   chip(_ModuleFilter.enabled, '已启用'),
                   chip(_ModuleFilter.disabled, '已停用'),
                   chip(_ModuleFilter.needsLogin, '需登录'),
-                  chip(_ModuleFilter.adult, '18+'),
+                  if (_showAdult) chip(_ModuleFilter.adult, '18+'),
                   chip(_ModuleFilter.hasUpdate, '有更新'),
                 ],
               ),
@@ -1019,12 +1031,19 @@ class _ModulesPageState extends State<ModulesPage>
 
   Widget _installedTab() {
     final modules = switch (_modules) {
-      final loaded? => _arranged(
-        loaded,
-        _moving ?? [for (final site in SourceSite.allValues) site.id],
+      final loaded? => visibleInstalledModules(
+        _arranged(
+          loaded,
+          _moving ?? [for (final site in SourceSite.allValues) site.id],
+        ),
+        showAdultContent: _showAdult,
       ),
       null => null,
     };
+    // 綠色模式隱藏咗已安裝成人模組：清單係子集，唔俾拖動
+    // 排序（寫回 sourceOrder 會跌咗隱藏模組嘅位置）。
+    final hidesAdult =
+        !_showAdult && (_modules?.any((module) => module.adult) ?? false);
     final enabled = _canInstall;
     final latest = <String, ModuleIndexEntry>{};
     for (final entry in _index?.entries ?? const <ModuleIndexEntry>[]) {
@@ -1081,14 +1100,15 @@ class _ModulesPageState extends State<ModulesPage>
         : [
             for (final module in modules)
               if (_matches(module.name, module.id) &&
-                  _matchesFilter(_filter, module, updateIds))
+                  _matchesFilter(_effectiveFilter, module, updateIds))
                 module,
           ];
     // 篩選中／批量模式唔俾拖動排序（同搜尋中一樣，子集寫回會亂序；
     // 批量模式撳行係選取，唔係拖動）。
     if (visible != null &&
         _query.trim().isEmpty &&
-        _filter == _ModuleFilter.all &&
+        _effectiveFilter == _ModuleFilter.all &&
+        !hidesAdult &&
         !_batchMode &&
         visible.length > 1 &&
         !_store.locked &&
@@ -1100,7 +1120,13 @@ class _ModulesPageState extends State<ModulesPage>
       if (visible == null && _error == null)
         const _Loading()
       else if (visible != null && visible.isEmpty && modules!.isEmpty)
-        _Note(zh('还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。'))
+        _Note(
+          zh(
+            hidesAdult
+                ? '没有符合的模块'
+                : '还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。',
+          ),
+        )
       else if (visible != null && visible.isEmpty)
         _Note(zh('没有符合的模块'))
       else if (visible != null)
@@ -1188,10 +1214,26 @@ class _ModulesPageState extends State<ModulesPage>
     };
     final missing = _missingSources(_store, _repository);
     final warning = bundled ? '' : _index?.warning ?? '';
-    final listed = [
-      for (final entry in _index?.entries ?? const <ModuleIndexEntry>[])
-        if (entry.bundled == bundled) entry,
-    ];
+    // 綠色模式：成人模組唔入清單，分類 chips 數目同
+    // 「安裝全部」自然唔計佢哋，口徑跟顯示一致。
+    final listed = visibleCatalogEntries(
+      [
+        for (final entry in _index?.entries ?? const <ModuleIndexEntry>[])
+          if (entry.bundled == bundled) entry,
+      ],
+      showAdultContent: _showAdult,
+    );
+    // 清單空但其實有成人模組俾綠色模式隱藏：空狀態唔好講
+    // 「還沒有模組／都已安裝」，講沒有符合的模組。
+    final hiddenUninstalled =
+        !_showAdult &&
+        (_index?.entries.any(
+              (entry) =>
+                  entry.bundled == bundled &&
+                  entry.adult &&
+                  (bundled || !installed.contains(entry.id)),
+            ) ??
+            false);
     // 內置 tab 連已安裝嘅內置模組都列出（標示已安裝），等用戶
     // 知道邊啲係內置；線上倉庫照舊只列未安裝。
     final unordered = [
@@ -1245,9 +1287,25 @@ class _ModulesPageState extends State<ModulesPage>
       else if (_index == null || _modules == null)
         const _Loading()
       else if (listed.isEmpty && warning.isEmpty)
-        _Note(zh(bundled ? '这个安装包没有内置模块。' : '仓库里还没有模块。'))
+        _Note(
+          zh(
+            hiddenUninstalled
+                ? '没有符合的模块'
+                : bundled
+                ? '这个安装包没有内置模块。'
+                : '仓库里还没有模块。',
+          ),
+        )
       else if (entries.isEmpty && listed.isNotEmpty)
-        _Note(zh(bundled ? '内置模块都已安装。' : '仓库里的模块都已安装。'))
+        _Note(
+          zh(
+            hiddenUninstalled
+                ? '没有符合的模块'
+                : bundled
+                ? '内置模块都已安装。'
+                : '仓库里的模块都已安装。',
+          ),
+        )
       else if (visible.isEmpty && entries.isNotEmpty)
         _Note(zh('没有符合的模块'))
       else

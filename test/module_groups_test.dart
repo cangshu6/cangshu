@@ -61,4 +61,48 @@ void main() {
       entries.length - 1,
     );
   });
+
+  test('綠色模式隱藏成人模組，不論分組', () {
+    // novel-a 係成人小說（分組入小說組），照隱藏。
+    expect(
+      visibleCatalogEntries(
+        entries,
+        showAdultContent: false,
+      ).map((e) => e.id),
+      ['video-a', 'video-b', 'comic-a', 'short-a'],
+    );
+    expect(
+      visibleCatalogEntries(entries, showAdultContent: true).length,
+      entries.length,
+    );
+    // 分類數目跟過濾後清單：限制級組變 0，chip 唔出。
+    expect(
+      catalogGroupCounts(
+        visibleCatalogEntries(entries, showAdultContent: false),
+      ),
+      [2, 0, 1, 0, 0, 1],
+    );
+  });
+
+  test('綠色模式已安裝清單隱藏成人模組', () {
+    final modules = [
+      const SourceModule(id: 'a', name: 'a'),
+      const SourceModule(id: 'b', name: 'b', adult: true),
+      const SourceModule(id: 'c', name: 'c', adult: true, novel: true),
+    ];
+    expect(
+      visibleInstalledModules(
+        modules,
+        showAdultContent: false,
+      ).map((m) => m.id),
+      ['a'],
+    );
+    expect(
+      visibleInstalledModules(modules, showAdultContent: true).length,
+      modules.length,
+    );
+    expect(greenModeHides(showAdultContent: false, adult: true), isTrue);
+    expect(greenModeHides(showAdultContent: false, adult: false), isFalse);
+    expect(greenModeHides(showAdultContent: true, adult: true), isFalse);
+  });
 }

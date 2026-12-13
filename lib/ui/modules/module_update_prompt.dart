@@ -47,7 +47,12 @@ Future<void> checkModuleUpdatesAtStartup(
       // 商店出再新版（版本唔同）先再提。模組頁一鍵更新唔受
       // snooze 影響，嗰邊只尊重 ignored。
       {...preferences.snoozed, ...preferences.ignored},
-    ).where((update) => gate.canDownload(update.latest)).toList();
+    ).where(
+      (update) =>
+          gate.canDownload(update.latest) &&
+          // 綠色模式唔彈成人模組更新，同商店隱藏一致。
+          (store.showAdultContent || !update.module.adult),
+    ).toList();
     _checked = true;
   } catch (_) {
     // 啟動嗰刻網絡未就緒之類嘅暫時失敗：30 秒後重試一次，
