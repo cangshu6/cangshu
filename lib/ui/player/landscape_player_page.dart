@@ -33,6 +33,7 @@ import 'player_overlays.dart';
 import 'player_status.dart';
 import 'fade_presence.dart';
 import 'player_surface.dart';
+import 'player_tap.dart';
 import 'player_video.dart';
 import 'swipe_controls.dart';
 import 'window_fullscreen.dart';
@@ -234,12 +235,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _scheduleHide();
   }
 
-  void _toggleControls() {
-    if (_visible && !_pinned) {
-      _hideTimer?.cancel();
-      setState(() => _visible = false);
-    } else {
-      _show();
+  /// 單擊畫面（非按鈕位置）：控制列隱藏時只顯示控制列，不暫停，
+  /// 方便接著拖動進度條；控制列顯示時才切換暫停／播放，控制列
+  /// 保持顯示並重置自動隱藏計時。已暫停時 _pinned 為真、控制列
+  /// 保持顯示，單擊即恢復播放。雙擊中間切換播放、雙擊兩側
+  /// 快進／快退的既有手勢不變。
+  void _singleTap() {
+    if (_session.locked || _panel != null) return;
+    final action = playerTapAction(controlsVisible: _visible || _pinned);
+    _show();
+    if (action == PlayerTapAction.togglePlayback) {
+      _session.togglePlayback();
     }
   }
 
@@ -292,13 +298,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
       if (side == 0) {
+        _show();
         _session.togglePlayback();
       } else {
         _startStreak(side);
       }
       return;
     }
-    _tapTimer = Timer(const Duration(milliseconds: 300), _toggleControls);
+    _tapTimer = Timer(const Duration(milliseconds: 300), _singleTap);
   }
 
   void _startStreak(int side) {

@@ -28,6 +28,7 @@ import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_lock.dart';
 import 'player_status.dart';
+import 'player_tap.dart';
 import 'player_video.dart';
 import 'swipe_controls.dart';
 
@@ -184,21 +185,24 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     widget.onSay(zh('已解锁'));
   }
 
-  void _scheduleHide() {
+  void _scheduleHide({Duration? delay}) {
     _hideTimer?.cancel();
-    _hideTimer = Timer(Duration(milliseconds: widget.touch ? 3000 : 500), () {
-      final state = _session.player.state;
-      if (!mounted ||
-          _overBar ||
-          _popup != null ||
-          _seekValue != null ||
-          !state.playing ||
-          state.buffering ||
-          _session.boosting) {
-        return;
-      }
-      setState(() => _visible = false);
-    });
+    _hideTimer = Timer(
+      delay ?? Duration(milliseconds: widget.touch ? 3000 : 500),
+      () {
+        final state = _session.player.state;
+        if (!mounted ||
+            _overBar ||
+            _popup != null ||
+            _seekValue != null ||
+            !state.playing ||
+            state.buffering ||
+            _session.boosting) {
+          return;
+        }
+        setState(() => _visible = false);
+      },
+    );
   }
 
   void _movePointer() {
@@ -209,10 +213,10 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     });
   }
 
-  void _show() {
+  void _show({Duration? hideAfter}) {
     if (!mounted) return;
     if (!_visible) setState(() => _visible = true);
-    _scheduleHide();
+    _scheduleHide(delay: hideAfter);
   }
 
   void _open(_Popup popup) {
@@ -233,13 +237,22 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _scheduleHide();
   }
 
-  void _toggleControls() {
-    if (_visible && !_session.paused && _session.ready && !_session.stalled) {
-      _hideTimer?.cancel();
-      setState(() => _visible = false);
-    } else {
-      _show();
+  /// 單擊畫面（非按鈕位置）：控制列隱藏時只顯示控制列，不暫停，
+  /// 方便接著拖動進度條；控制列顯示時才切換暫停／播放，控制列
+  /// 保持顯示並重置自動隱藏計時。已暫停時 _controlsVisible 為真、
+  /// 控制列保持顯示，單擊即恢復播放。雙擊中間切換播放（觸控）、
+  /// 雙擊兩側快進／快退、桌面雙擊全屏的既有手勢不變。
+  /// 桌面以滑鼠點按喚出控制列時給 3 秒（與觸控相同），
+  /// 讓第二次點按來得及暫停，而不是又只顯示控制列。
+  void _singleTap() {
+    if (_session.locked || _popup != null) return;
+    final action = playerTapAction(controlsVisible: _controlsVisible);
+    if (action == PlayerTapAction.showControls) {
+      _show(hideAfter: const Duration(seconds: 3));
+      return;
     }
+    _show();
+    _session.togglePlayback();
   }
 
   void _tapUp(TapUpDetails details, double width) {
@@ -259,13 +272,14 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
       if (side == 0) {
+        _show();
         _session.togglePlayback();
       } else {
         _startStreak(side);
       }
       return;
     }
-    _tapTimer = Timer(const Duration(milliseconds: 300), _toggleControls);
+    _tapTimer = Timer(const Duration(milliseconds: 300), _singleTap);
   }
 
   DateTime _wheelEpisodeAt = DateTime(2000);
@@ -443,7 +457,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
                     widget.onSurface();
-                    _session.togglePlayback();
+                    _singleTap();
                   },
                   onDoubleTap: widget.onFullscreen,
                   onSecondaryTap: widget.fullscreen ? null : widget.onWide,

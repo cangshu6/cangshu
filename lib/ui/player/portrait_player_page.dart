@@ -32,6 +32,7 @@ import 'player_lock.dart';
 import 'player_glass_controls.dart';
 import 'player_overlays.dart';
 import 'player_surface.dart';
+import 'player_tap.dart';
 import 'player_video.dart';
 import 'swipe_controls.dart';
 
@@ -201,6 +202,17 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           _session.paused ||
           _session.error != null ||
           _session.loading && !_quietSwitch);
+
+  /// 點按畫面（非按鈕位置）：控制列隱藏時只顯示控制列，不暫停，
+  /// 方便接著拖動進度條；控制列顯示時才切換暫停／播放，並重置
+  /// 自動隱藏計時。已暫停時 _chromeShown 為真，點按即恢復播放。
+  void _tap() {
+    final action = playerTapAction(controlsVisible: _chromeShown);
+    setState(_wake);
+    if (action == PlayerTapAction.togglePlayback) {
+      _session.togglePlayback();
+    }
+  }
 
   void _lock() {
     if (_holding) _pressEnd();
@@ -647,9 +659,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               child: LayoutBuilder(
                 builder: (context, constraints) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: _pinching || _session.locked
-                      ? null
-                      : session.togglePlayback,
+                  onTap: _pinching || _session.locked ? null : _tap,
                   onLongPressStart: _pinching || _session.locked
                       ? null
                       : (details) => _pressStart(details, constraints.maxWidth),
@@ -766,7 +776,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             height: bottom,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: session.locked ? null : session.togglePlayback,
+              onTap: session.locked ? null : _tap,
               onVerticalDragStart: session.locked ? null : (_) {},
             ),
           ),
