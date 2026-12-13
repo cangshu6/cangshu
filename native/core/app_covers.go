@@ -200,6 +200,13 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 	if plain, plainErr := cache.downloadOnce(ctx, address, referer, false); plainErr == nil {
 		return plain, nil
 	}
+	// Some cover CDNs answer Go HTTP/2 / pinned-edge requests with
+	// HTTP 400 while plain HTTP/1.1 clients get 200 for the same URL
+	// and headers. Last resort: direct HTTP/1.1, no pinned address.
+	plainCtx := context.WithValue(ctx, nativeCoverPlainKey{}, true)
+	if plain, plainErr := cache.downloadOnce(plainCtx, address, referer, false); plainErr == nil {
+		return plain, nil
+	}
 	return nil, err
 }
 

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"io"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -30,7 +31,37 @@ func newCDNTransport(base *http.Transport, resolver *dnsResolver) *cdnTransport 
 	return &cdnTransport{base: base, resolver: resolver, transports: map[string]*http.Transport{}, preferred: map[string]cdnRoute{}}
 }
 
+// nativeCoverPlainKey marks a cover retry that must go direct on a
+// plain HTTP/1.1 transport: no preferred/pinned CDN address and no
+// HTTP/2. Some cover CDNs answer Go's HTTP/2 (or a pinned edge node
+// serving the wrong vhost) with HTTP 400 while plain clients such as
+// PowerShell/.NET (HTTP/1.1, system DNS) get 200 for the same URL
+// and headers.
+type nativeCoverPlainKey struct{}
+
+func coverBadRequest(request *http.Request, response *http.Response) bool {
+	return request.Context().Value(nativeCoverNetworkKey{}) == true &&
+		response != nil && response.StatusCode == http.StatusBadRequest
+}
+
+func drainResponse(response *http.Response) {
+	if response != nil && response.Body != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+		response.Body.Close()
+	}
+}
+
 func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Context().Value(nativeCoverPlainKey{}) == true {
+		plain := transport.base.Clone()
+		plain.ForceAttemptHTTP2 = false
+		plain.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		if plain.TLSClientConfig != nil {
+			plain.TLSClientConfig = plain.TLSClientConfig.Clone()
+			plain.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		return plain.RoundTrip(request)
+	}
 	if request.URL.Scheme != "https" || (!protectedCDNHost(request.URL.Hostname()) && request.Context().Value(nativeCoverNetworkKey{}) != true) || (request.Method != http.MethodGet && request.Method != http.MethodHead) {
 		response, err := transport.base.RoundTrip(request)
 		if err == nil || !blockedHostLookup(request, err) {
@@ -63,13 +94,33 @@ func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response,
 	if preferred.address != "" && time.Now().Before(preferred.expires) {
 		tried[preferred.address] = true
 		response, err = transport.roundTripAddress(request, proxyURL, routeKey, preferred.address)
-		if err == nil {
+		if err == nil && !coverBadRequest(request, response) {
 			return response, nil
+		}
+		if coverBadRequest(request, response) {
+			// Pinned edge node answered 400 (wrong vhost/node for
+			// this cover host): forget it and try the plain route.
+			drainResponse(response)
+			transport.mu.Lock()
+			delete(transport.preferred, routeKey)
+			transport.mu.Unlock()
+			response, err = transport.base.RoundTrip(request)
+			if err == nil && !coverBadRequest(request, response) {
+				return response, nil
+			}
+			if coverBadRequest(request, response) {
+				drainResponse(response)
+				err = errors.New("cover CDN HTTP 400")
+			}
 		}
 	} else {
 		response, err = transport.base.RoundTrip(request)
-		if err == nil {
+		if err == nil && !coverBadRequest(request, response) {
 			return response, nil
+		}
+		if coverBadRequest(request, response) {
+			drainResponse(response)
+			err = errors.New("cover CDN HTTP 400")
 		}
 	}
 	if request.Context().Err() != nil {
@@ -95,6 +146,11 @@ func (transport *cdnTransport) roundTripResolved(request *http.Request, proxyURL
 			tried[address] = true
 			attempted = true
 			response, err := transport.roundTripAddress(request, proxyURL, routeKey, address)
+			if err == nil && coverBadRequest(request, response) {
+				drainResponse(response)
+				lastErr = errors.New("cover CDN HTTP 400")
+				continue
+			}
 			if err == nil {
 				transport.mu.Lock()
 				transport.preferred[routeKey] = cdnRoute{address: address, expires: entry.expires}
