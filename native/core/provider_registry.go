@@ -127,6 +127,11 @@ type ModuleAuth struct {
 	Label       string            `json:"label,omitempty"`
 	Fields      []ModuleAuthField `json:"fields,omitempty"`
 	RegisterURL string            `json:"registerUrl,omitempty"`
+	// LocalStorage 是 browser 登入時要一併擷取的 localStorage
+	// key 清單（站方用 Bearer JWT 認證、token 存 localStorage
+	// 而非 Cookie 時申報）；前端保存登入時讀取這些 key 的值，
+	// 跟 Cookie 一齊經 account("setCookies", ...) 交回模組。
+	LocalStorage []string `json:"localStorage,omitempty"`
 }
 
 // ModuleAuthField 是表格登入的一個欄位申報：ID 是交畀模組的
@@ -166,6 +171,18 @@ func normalizeModuleAuth(in *ModuleAuth) *ModuleAuth {
 			auth.SaveMode = "auto"
 		}
 		auth.Bridge = in.Bridge
+		seen := map[string]bool{}
+		for _, key := range in.LocalStorage {
+			key = strings.TrimSpace(key)
+			if key == "" || len(key) > 128 || seen[key] {
+				continue
+			}
+			seen[key] = true
+			auth.LocalStorage = append(auth.LocalStorage, key)
+			if len(auth.LocalStorage) >= 16 {
+				break
+			}
+		}
 	case "form":
 		seen := map[string]bool{}
 		for _, field := range in.Fields {

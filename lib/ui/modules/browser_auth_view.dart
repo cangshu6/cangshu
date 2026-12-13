@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../../auth_local_storage.dart';
 import '../../core_bridge.dart';
 import '../../library_login.dart';
 import '../../models.dart';
@@ -192,9 +193,27 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
         } catch (_) {}
       }
 
+      // 申報咗 auth.localStorage 嘅模組（站方用 Bearer JWT 認證、
+      // token 存 localStorage）：保存時一併讀申報 key 嘅值，跟
+      // Cookie 同一 payload 交回模組，模組自己存入狀態、之後
+      // 帶 Authorization header 用。讀唔到／冇嗰個 key 安靜跳過，
+      // 唔阻保存；申報咗就照送 localStorage 欄位（可以係空
+      // map），模組藉此清走舊 token。未申報嘅模組 payload 不變。
+      final localStorageKeys = _auth?.localStorageKeys ?? const <String>[];
+      var localStorage = const <String, String>{};
+      if (localStorageKeys.isNotEmpty) {
+        try {
+          final raw = await controller.evaluateJavascript(
+            source: localStorageCaptureScript(localStorageKeys),
+          );
+          localStorage = decodeLocalStorageCapture(raw, localStorageKeys);
+        } catch (_) {}
+      }
+
       await _repository.sourceAccount(widget.source, 'setCookies', {
         'cookie': cookieHeader,
         'ua': ua,
+        if (localStorageKeys.isNotEmpty) 'localStorage': localStorage,
       });
       LibraryLogin.invalidate(widget.source);
       // 記錄本機完成時間，登入與驗證中心顯示「已驗證/已保存」用：
@@ -229,7 +248,9 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
           _saved = true;
           _status = zh(
             '已保存 ${pairs.length} 个 Cookie'
-            '${hasCfClearance ? '（含 cf_clearance）' : ''}和浏览器 UA'
+            '${hasCfClearance ? '（含 cf_clearance）' : ''}'
+            '${localStorage.isNotEmpty ? '、${localStorage.length} 个登录令牌' : ''}'
+            '和浏览器 UA'
             '${bridged ? '，并已启用浏览器桥接抓页' : ''}。'
             '可以返回模块正常使用了。',
           );
@@ -246,7 +267,21 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
   Future<void> _clear() async {
     setState(() => _busy = true);
     try {
-      await _repository.sourceAccount(widget.source, 'clearCookies', {});
+      // 清除登入狀態一併清 token：通知模組清走已存嘅
+      // localStorage 值，並喺 WebView 入面刪走申報 key，
+      // 免得下次保存又擷取返舊 token。
+      final localStorageKeys = _auth?.localStorageKeys ?? const <String>[];
+      await _repository.sourceAccount(widget.source, 'clearCookies', {
+        if (localStorageKeys.isNotEmpty)
+          'localStorageKeys': localStorageKeys,
+      });
+      if (localStorageKeys.isNotEmpty) {
+        try {
+          await _controller?.evaluateJavascript(
+            source: localStorageClearScript(localStorageKeys),
+          );
+        } catch (_) {}
+      }
       LibraryLogin.invalidate(widget.source);
       AppScope.of(context).store?.clearAuthStatus(widget.source);
       await CookieManager.instance().deleteCookies(url: WebUri(_authUrl));

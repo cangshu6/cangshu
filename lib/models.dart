@@ -62,6 +62,7 @@ class ModuleAuth {
     this.label = '',
     this.fields = const [],
     this.registerUrl = '',
+    this.localStorageKeys = const [],
   });
 
   factory ModuleAuth.fromJson(Map<String, dynamic> json) => ModuleAuth(
@@ -74,7 +75,27 @@ class ModuleAuth {
     label: (json['label'] as String? ?? '').trim(),
     fields: ModuleAuthField.listFromJson(json['fields']),
     registerUrl: (json['registerUrl'] as String? ?? '').trim(),
+    localStorageKeys: localStorageKeysFromJson(json['localStorage']),
   );
+
+  /// 解析 auth.localStorage 申報（browser 登入時要一併擷取的
+  /// localStorage key 清單）：只認字串、去空白、丟空值、去重、
+  /// 單 key 最長 128 字元、最多 16 個。站方用 Bearer JWT 認證
+  /// 而 token 存 localStorage（非 Cookie）時申報；保存登入時
+  /// App 讀取這些 key 的值，跟 Cookie 一齊交回模組。
+  static List<String> localStorageKeysFromJson(Object? value) {
+    if (value is! List) return const [];
+    final seen = <String>{};
+    final keys = <String>[];
+    for (final row in value) {
+      if (row is! String) continue;
+      final key = row.trim();
+      if (key.isEmpty || key.length > 128 || !seen.add(key)) continue;
+      keys.add(key);
+      if (keys.length >= 16) break;
+    }
+    return keys;
+  }
 
   static ModuleAuth? fromJsonOrNull(Object? value) {
     if (value is! Map) return null;
@@ -89,6 +110,11 @@ class ModuleAuth {
   final String label;
   final List<ModuleAuthField> fields;
   final String registerUrl;
+
+  /// browser 登入保存時要一併擷取的 localStorage key 清單
+  /// （manifest auth.localStorage 申報）；空 = 只擷取 Cookie，
+  /// 行為跟以往一樣。
+  final List<String> localStorageKeys;
 
   bool get isBrowser => type == 'browser';
   bool get isForm => type == 'form';
