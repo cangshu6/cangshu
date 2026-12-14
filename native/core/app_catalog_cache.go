@@ -332,6 +332,11 @@ func MergeNativeDrama(previous, fresh LibraryDrama) LibraryDrama {
 	if fresh.SeriesTitle == "" {
 		fresh.SeriesTitle = previous.SeriesTitle
 	}
+	// 劇照只喺詳情數據有，目錄項目冇：合併時新資料未帶就沿用
+	// 舊值，唔好俾目錄刷新洗走詳情攞返嚟嘅劇照。
+	if len(fresh.Images) == 0 {
+		fresh.Images = previous.Images
+	}
 	return fresh
 }
 

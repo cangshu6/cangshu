@@ -1023,10 +1023,29 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
         ],
       ),
       body: detail == null
-          ? Center(
-              child: _error.isEmpty
-                  ? const CircularProgressIndicator()
-                  : Padding(
+          ? _error.isEmpty
+              // 載入中先出列表帶入嘅封面＋番號＋標題（骨架），
+              // 詳情數據返到先填欄位／劇照／演員，唔好成版
+              // spinner 等到齊先出（用戶回報詳情 load 好耐）。
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 800 / 536,
+                      child: DramaCover(drama: drama, details: false),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      zhContent(drama.title),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 24),
+                    const Center(child: CircularProgressIndicator()),
+                  ],
+                )
+              : Center(
+                  child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,

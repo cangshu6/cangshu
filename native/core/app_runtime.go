@@ -93,6 +93,11 @@ type LibraryDrama struct {
 	// Drama.SeriesID。
 	SeriesID    string `json:"seriesId,omitempty"`
 	SeriesTitle string `json:"seriesTitle,omitempty"`
+	// Images 是模組 detail() 回傳 drama.images（劇照 URL 列表）：
+	// 前端詳情頁封面下橫碌顯示。NativeNormalize 逐欄抄寫，
+	// 呢欄漏咗劇照永遠到唔到前端（fix6 只接咗 JS 解析同 UI，
+	// Go 中間層冇轉發，真機見唔到劇照就係咁嚟）。
+	Images []string `json:"images,omitempty"`
 	// Peers 为旧版跨源聚合搜索的合并字段（其它站源的同一部剧）。
 	// 现跨源结果平铺返回、不再合并，此字段恒空，仅保留兼容旧快照。
 	Peers []LibraryDrama `json:"peers,omitempty"`
@@ -285,7 +290,8 @@ func NativeNormalize(drama Drama) LibraryDrama {
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge, Badges: NativeBadges(drama.Badges),
 		Remark: drama.Remark, OpenAsSearch: drama.OpenAsSearch,
 		Folder: drama.Folder, Comic: drama.Comic, Novel: drama.Novel,
-		SeriesID: drama.SeriesID, SeriesTitle: drama.SeriesTitle}
+		SeriesID: drama.SeriesID, SeriesTitle: drama.SeriesTitle,
+		Images: NativeImages(drama.Images)}
 }
 
 // NativeBadges 清洗模組申報的版本標籤：去空白、去重、每項上限
@@ -304,6 +310,28 @@ func NativeBadges(badges []string) []string {
 		seen[badge] = true
 		out = append(out, badge)
 		if len(out) >= 4 {
+			break
+		}
+	}
+	return out
+}
+
+// NativeImages 清洗模組申報的劇照 URL：只留 http(s)、去重、
+// 上限 60 張（一般作品 10–20 張）。
+func NativeImages(images []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, image := range images {
+		image = strings.TrimSpace(image)
+		if strings.HasPrefix(image, "//") {
+			image = "https:" + image
+		}
+		if !IsProviderHTTPMediaURL(image) || seen[image] {
+			continue
+		}
+		seen[image] = true
+		out = append(out, image)
+		if len(out) >= 60 {
 			break
 		}
 	}

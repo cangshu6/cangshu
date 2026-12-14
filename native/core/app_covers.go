@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -53,10 +52,6 @@ type nativeCoverCache struct {
 	// through the browser-fingerprint transport this session, so a
 	// grid of covers from the same host does not repeat the failing
 	// plain routes for every image.
-	// javbusPageSlots limits concurrent JavBus detail-page fetches
-	// for watermark-free cover upgrades, so a grid does not burst
-	// the site into 503 rate limiting.
-	javbusPageSlots  chan struct{}
 	fingerprintHosts map[string]bool
 	// normalHosts remembers hosts that answered on a plain route
 	// this session, so they skip probe coordination. Session-only:
@@ -78,7 +73,6 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		slots: make(chan struct{}, 8), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
-		javbusPageSlots: make(chan struct{}, 2),
 		fingerprintHosts: map[string]bool{}, normalHosts: map[string]bool{},
 		probes: map[string]chan struct{}{},
 	}
@@ -157,110 +151,6 @@ func javbusCoverFallback(address string) string {
 	return parsed.String()
 }
 
-// 只認詳情主圖元素 a.bigImage 嘅 href：頁面其他位置嘅
-// /pics/cover/（相關作品等）唔係呢部嘅封面，之前全頁第一張
-// 都收，無碼詳情主圖係 /imgs/cover/ 唔中 regex 時有機會攞咗
-// 另一部圖（121026_001 錯圖回報）。
-var javbusBigImagePattern = regexp.MustCompile(
-	`(?i)<a\b[^>]*\bclass="bigImage"[^>]*\bhref=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["']` +
-		`|<a\b[^>]*\bhref=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["'][^>]*\bclass="bigImage"`,
-)
-
-// 日期型番號（無碼 121026_001 呢類）：JavBus 無碼封面 id 空間
-// 同有碼 /pics/ 撞名，升級路攞到嘅圖唔可信，一律唔行升級，
-// 保留 JavDB 水印版（對得上作品）或 placeholder。
-var javbusDateCodePattern = regexp.MustCompile(`^\d{6}[-_]\d{2,}$`)
-
-// javbusCoverCode extracts the 番号 for a watermark-free cover
-// lookup from Remark or SourceID (番号|v:<id>). Empty when the
-// item is not a JavDB-cover 日本AV entry.
-func javbusCoverCode(drama LibraryDrama) string {
-	if !isJavBusSource(drama.Source) &&
-		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(drama.ID)), "javbus:") {
-		return ""
-	}
-	parsed, err := url.Parse(drama.Cover)
-	if err != nil || !strings.EqualFold(parsed.Hostname(), "c0.jdbstatic.com") ||
-		!strings.HasPrefix(parsed.Path, "/covers/") {
-		return ""
-	}
-	code := strings.TrimSpace(drama.Remark)
-	if code == "" || strings.ContainsAny(code, " \t/") {
-		code = strings.TrimSpace(strings.Split(drama.SourceID, "|v:")[0])
-	}
-	if code == "" || strings.ContainsAny(code, " \t/") ||
-		strings.HasPrefix(code, "actress:") ||
-		javbusDateCodePattern.MatchString(code) {
-		return ""
-	}
-	return code
-}
-
-// parseJavbusBigImage finds the watermark-free big cover URL in a
-// JavBus detail page. Pure for tests.
-func parseJavbusBigImage(html string) string {
-	match := javbusBigImagePattern.FindStringSubmatch(html)
-	if match == nil {
-		return ""
-	}
-	address := match[1]
-	if address == "" {
-		address = match[2]
-	}
-	if strings.HasPrefix(address, "/") {
-		address = "https://www.javbus.com" + address
-	}
-	return address
-}
-
-func (cache *nativeCoverCache) javbusWatermarkFreeCover(
-	ctx context.Context,
-	drama LibraryDrama,
-) ([]byte, error) {
-	code := javbusCoverCode(drama)
-	if code == "" {
-		return nil, errors.New("not a JavDB cover")
-	}
-	select {
-	case cache.javbusPageSlots <- struct{}{}:
-		defer func() { <-cache.javbusPageSlots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	pageURL := "https://www.javbus.com/" + url.PathEscape(code)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("User-Agent", UserAgent)
-	request.Header.Set("Accept-Language", "zh-TW,zh;q=0.9")
-	request.Header.Set("Referer", "https://www.javbus.com/")
-	client := *cache.downloader.client
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
-		return nil, fmt.Errorf("JavBus detail HTTP %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	// 驗明正身：詳情頁要含呢個番號，先用佢嘅主圖；撞驗證頁／
-	// 跳去另一部作品就跌返 JavDB 水印版，唔好出錯圖。
-	if !strings.Contains(strings.ToUpper(string(body)), strings.ToUpper(code)) {
-		return nil, errors.New("JavBus detail page does not match code")
-	}
-	bigImage := parseJavbusBigImage(string(body))
-	if bigImage == "" {
-		return nil, errors.New("JavBus big image not found")
-	}
-	return cache.download(ctx, bigImage, "https://www.javbus.com/")
-}
-
 func ValidNativeCoverURL(address *url.URL) bool {
 	return address != nil && (address.Scheme == "https" || address.Scheme == "http") && address.Hostname() != "" && address.User == nil
 }
@@ -335,16 +225,11 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 	case cache.slots <- struct{}{}:
 		cancelQueue()
 		ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
-		// 日本AV JavDB 封面帶 javdb.com 水印：優先攞 JavBus
-		// 同作無水印大圖，成功先用；404／解析唔到／下載失敗
-		// 先跌返 JavDB 水印版。結果入原封面 URL 嘅快取鍵，
-		// 之後唔重複 fetch（限流時跌返水印版會留到快取過期，
-		// 已用並發限制減低觸發機會）。
-		if upgraded, upgradeErr := cache.javbusWatermarkFreeCover(ctx, drama); upgradeErr == nil && len(upgraded) > 0 {
-			data, err = upgraded, nil
-		} else {
-			data, err = cache.download(ctx, drama.Cover, referer)
-		}
+		// 封面直接下載原圖（日本AV 用 JavDB 圖，帶水印照用）：
+		// 用戶決定唔再查無水印圖——之前每張封面要先 fetch
+		// JavBus 詳情頁搵大圖先下載，列表封面逐張串行等，
+		// 詳情封面亦慢；無碼日期型番號 id 撞名仲有錯圖風險。
+		data, err = cache.download(ctx, drama.Cover, referer)
 		if err != nil {
 			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
 			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {
