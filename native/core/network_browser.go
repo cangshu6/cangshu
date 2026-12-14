@@ -16,6 +16,16 @@ import (
 
 const huangguoBrowserProfile = "Chrome 150"
 
+// nativeCoverFingerprintKey marks a cover download retry that must go
+// through the browser-fingerprint (Chrome TLS) transport even when the
+// cover CDN host is not declared by any browserFingerprint module.
+// Some cover CDNs answer Go's TLS fingerprint with HTTP 400 on every
+// plain route (HTTP/2, pinned edge, plain HTTP/1.1) while browsers
+// and .NET clients get 200 for the same URL and headers. Only set as
+// the last resort after the normal cover routes have failed, so
+// ordinary covers never pay the fingerprint cost.
+type nativeCoverFingerprintKey struct{}
+
 type browserHTTPClient interface {
 	Do(*fhttp.Request) (*fhttp.Response, error)
 	CloseIdleConnections()
@@ -45,7 +55,8 @@ func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader)
 func (transport *huangguoBrowserTransport) matches(request *http.Request) bool {
 	return (request.Method == http.MethodGet || request.Method == http.MethodHead) &&
 		(request.URL.Scheme == "http" || request.URL.Scheme == "https") &&
-		transport.source(request.URL) != ""
+		(request.Context().Value(nativeCoverFingerprintKey{}) == true ||
+			transport.source(request.URL) != "")
 }
 
 func (transport *huangguoBrowserTransport) source(address *url.URL) string {
@@ -204,7 +215,14 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 		if result.StatusCode >= 400 || strings.EqualFold(result.Header.Get("Cf-Mitigated"), "challenge") {
 			level = "warning"
 		}
-		transport.record(diagnosticEvent{Event: "network.browser_request", Level: level, Source: transport.source(request.URL),
+		source := transport.source(request.URL)
+		if source == "" {
+			// Cover-fingerprint fallback: the CDN host belongs to no
+			// declared module, so label the event with the cover's
+			// own source from the request context.
+			source, _ = request.Context().Value(proxySourceKey{}).(string)
+		}
+		transport.record(diagnosticEvent{Event: "network.browser_request", Level: level, Source: source,
 			Host: request.URL.Hostname(), HTTPStatus: result.StatusCode, Client: huangguoBrowserProfile,
 			Protocol: result.Proto, CFRay: Truncate(result.Header.Get("Cf-Ray"), 128),
 			ResponseType: Truncate(result.Header.Get("Content-Type"), 128), Message: "浏览器指纹请求完成"})

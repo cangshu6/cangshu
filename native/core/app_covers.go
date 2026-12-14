@@ -47,8 +47,13 @@ type nativeCoverCache struct {
 	slots       chan struct{}
 	repairSlots chan struct{}
 	repairs     map[string]*nativeCoverRepair
-	size        int64
-	limit       int64
+	// fingerprintHosts remembers cover CDN hosts that only answered
+	// through the browser-fingerprint transport this session, so a
+	// grid of covers from the same host does not repeat the failing
+	// plain routes for every image.
+	fingerprintHosts map[string]bool
+	size             int64
+	limit            int64
 }
 
 func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverCache {
@@ -57,6 +62,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		slots: make(chan struct{}, 4), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
+		fingerprintHosts: map[string]bool{},
 	}
 	files, _ := os.ReadDir(cache.directory)
 	for _, file := range files {
@@ -188,6 +194,18 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 }
 
 func (cache *nativeCoverCache) download(ctx context.Context, address, referer string) ([]byte, error) {
+	host := ""
+	if parsed, parseErr := url.Parse(address); parseErr == nil {
+		host = strings.ToLower(parsed.Host)
+	}
+	if host != "" && cache.coverHostNeedsFingerprint(host) {
+		if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
+			return data, nil
+		}
+		// Fingerprint route stopped working for this host: forget
+		// it and fall through to the normal routes below.
+		cache.setCoverHostFingerprint(host, false)
+	}
 	data, err := cache.downloadOnce(ctx, address, referer, true)
 	if err == nil {
 		return data, nil
@@ -207,7 +225,41 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 	if plain, plainErr := cache.downloadOnce(plainCtx, address, referer, false); plainErr == nil {
 		return plain, nil
 	}
+	// Last resort: some cover CDNs reject Go's TLS fingerprint with
+	// HTTP 400 on every plain route above while browsers get 200.
+	// Retry through the Chrome-fingerprint transport; remember the
+	// host so later covers from it go straight there.
+	if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
+		if host != "" {
+			cache.setCoverHostFingerprint(host, true)
+		}
+		return data, nil
+	}
 	return nil, err
+}
+
+func (cache *nativeCoverCache) downloadFingerprint(ctx context.Context, address, referer string) ([]byte, error) {
+	fpCtx := context.WithValue(ctx, nativeCoverFingerprintKey{}, true)
+	return cache.downloadOnce(fpCtx, address, referer, true)
+}
+
+func (cache *nativeCoverCache) coverHostNeedsFingerprint(host string) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.fingerprintHosts[host]
+}
+
+func (cache *nativeCoverCache) setCoverHostFingerprint(host string, needed bool) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.fingerprintHosts == nil {
+		cache.fingerprintHosts = map[string]bool{}
+	}
+	if needed {
+		cache.fingerprintHosts[host] = true
+	} else {
+		delete(cache.fingerprintHosts, host)
+	}
 }
 
 func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, referer string, browserHeaders bool) ([]byte, error) {
