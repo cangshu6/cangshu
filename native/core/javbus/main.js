@@ -1153,7 +1153,15 @@ module.exports = {
 // 實測 200，主域名網絡/限流失敗時輪換。封面 c0.jdbstatic.com
 // 800x539 橫圖，列表直圖 coverAlign right 裁右側同 JavBus 一致。
 // 磁力：HTML 一攞到剔走 magnet 連結同磁鏈標籤，解析層唔接觸。
-var DB_BASES = ["https://javdb.com", "https://javdb581.com"];
+// 備用域名清單（主域失敗自動輪換）：javdb.com 主域、
+// javdb581.com、javdb582.com 鏡像。實測 2026-12-15 三個
+// 域名列表 /censored 同詳情 /v/r3YvRA 都 200、封面
+// c0.jdbstatic.com 200；無碼 tag 頁三邊都係登入牆。
+var DB_BASES = [
+  "https://javdb.com",
+  "https://javdb581.com",
+  "https://javdb582.com"
+];
 
 function fetchDBOnce(base, path) {
   var res;

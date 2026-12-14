@@ -38,7 +38,7 @@ func javBusModule() (*jsModule, error) {
 		API:         moduleAPIVersion,
 		// allowsHost 係 exact match：www.javbus.com 必須逐字申報，
 		// 淨係 javbus.com 會擋晒所有 fetch。
-		Hosts:             []string{"javbus.com", "www.javbus.com", "javdb.com", "javdb581.com", "c0.jdbstatic.com"},
+		Hosts:             []string{"javbus.com", "www.javbus.com", "javdb.com", "javdb581.com", "javdb582.com", "c0.jdbstatic.com"},
 		Capabilities:      []string{"search", "metadata"},
 		Adult:             &adult,
 		AllowEmptyCatalog: true,

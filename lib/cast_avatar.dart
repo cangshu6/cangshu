@@ -178,7 +178,11 @@ class CastAvatarResolver {
       ],
     };
     for (final variant in variants.take(4)) {
-      for (final base in const ['https://javdb.com', 'https://javdb581.com']) {
+      for (final base in const [
+          'https://javdb.com',
+          'https://javdb581.com',
+          'https://javdb582.com',
+        ]) {
         final uri = Uri.parse(
           '$base/search?q=${Uri.encodeQueryComponent(variant)}&f=actor',
         );
