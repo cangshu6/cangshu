@@ -577,6 +577,11 @@ class _FollowPageState extends State<FollowPage> {
   Widget _followBody(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.store, _query]),
     builder: (context, _) {
+      // 女優格開緊嗰陣門檻關咗（綠色模式／贊助失效）：跌返追劇格，
+      // 追蹤記錄保留。
+      if (_tab == _FollowTab.actresses && !javbusGateOpen(widget.store)) {
+        _tab = _FollowTab.dramas;
+      }
       final follows = widget.store.favorites;
       final tags = widget.store.favoriteTags;
       final inLibrary = _tab == _FollowTab.library;

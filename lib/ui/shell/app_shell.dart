@@ -671,6 +671,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // 當前 tab 被收納／變不可用（例如關綠色模式收起日本AV）：
+    // 先兜底返發現，先至建 IndexedStack，唔好 stack 同導覽列
+    // 顯示唔同 tab。
+    final tabs = _tabs;
+    if (!tabs.contains(_tab)) _tab = AppTab.explore;
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
@@ -709,8 +714,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       child: ShellVisibleTab(tab: _tab, child: stack),
     );
     final television = AppScope.of(context).television;
-    final tabs = _tabs;
-    if (!tabs.contains(_tab)) _tab = AppTab.explore;
     final covered = _navigator?.canPop() ?? false;
     return PopScope(
       canPop:

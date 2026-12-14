@@ -241,9 +241,14 @@ class MinePage extends StatelessWidget {
       televisionInset,
       27,
     );
+    final stowed = _stowedEntries(context);
     final page = SingleChildScrollView(
       padding: padding,
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14,
+        children: [
+          Row(
         spacing: 20,
         children: [
           Expanded(
@@ -272,6 +277,13 @@ class MinePage extends StatelessWidget {
               onTap: () => _openSettings(context),
             ),
           ),
+          ],
+          ),
+          if (stowed.isNotEmpty)
+            Wrap(spacing: 12, runSpacing: 12, children: [
+              for (final entry in stowed)
+                SizedBox(width: 320, child: entry),
+            ]),
         ],
       ),
     );
