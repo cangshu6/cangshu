@@ -468,7 +468,10 @@ class _JavbusCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       onTap: () => openJavbusDrama(context, store, drama),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        // 女優卡名／作品數置中對齊圓頭像；番號卡維持靠左。
+        crossAxisAlignment: actress
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           Expanded(
             child: actress
@@ -498,6 +501,7 @@ class _JavbusCard extends StatelessWidget {
           Text(
             zhContent(_cardTitle(drama, actress)),
             maxLines: 1,
+            textAlign: actress ? TextAlign.center : TextAlign.start,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleSmall?.copyWith(
               fontWeight: FontWeight.w700,
@@ -507,6 +511,7 @@ class _JavbusCard extends StatelessWidget {
             Text(
               zhContent(subtitle),
               maxLines: 1,
+              textAlign: actress ? TextAlign.center : TextAlign.start,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
@@ -562,12 +567,17 @@ class _JavbusListRow extends StatelessWidget {
       title: Text(
         zhContent(_cardTitle(drama, actress)),
         maxLines: 1,
+        textAlign: actress ? TextAlign.center : TextAlign.start,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w700),
       ),
       subtitle: subtitle.isEmpty
           ? null
-          : Text(zhContent(subtitle), maxLines: 1),
+          : Text(
+              zhContent(subtitle),
+              maxLines: 1,
+              textAlign: actress ? TextAlign.center : TextAlign.start,
+            ),
       trailing: const Icon(Icons.chevron_right_rounded),
       onTap: () => openJavbusDrama(context, store, drama),
     );
@@ -1149,6 +1159,7 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                           child: SizedBox(
                             width: 84,
                             child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 SizedBox(
                                   width: 60,
@@ -2021,6 +2032,7 @@ class JavbusFollowList extends StatelessWidget {
               ),
               title: Text(
                 zhContent(actressDisplayName(follow.name)),
+                textAlign: TextAlign.center,
                 style: follow.hasNew
                     ? const TextStyle(
                         color: Colors.red,
@@ -2031,6 +2043,7 @@ class JavbusFollowList extends StatelessWidget {
               subtitle: follow.hasNew
                   ? Text(
                       zh('有 ${follow.newSlugs.length} 部新作'),
+                      textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.red),
                     )
                   : null,

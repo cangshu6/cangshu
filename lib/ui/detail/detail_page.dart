@@ -1896,6 +1896,7 @@ class _DetailPageState extends State<DetailPage> {
                     final content = SizedBox(
                       width: 76,
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           ClipOval(
                             child: SizedBox(
