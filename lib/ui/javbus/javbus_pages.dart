@@ -179,18 +179,29 @@ class _PagedGridState extends State<_PagedGrid> {
     }
     if (_items.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(zh(_error.isEmpty ? widget.emptyText : '载入失败')),
-            if (_error.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              FilledButton(
-                onPressed: () => unawaited(_loadMore()),
-                child: Text(zh('重试')),
-              ),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(zh(_error.isEmpty ? widget.emptyText : '载入失败')),
+              if (_error.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  zh(_error),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => unawaited(_loadMore()),
+                  child: Text(zh('重试')),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       );
     }
@@ -477,19 +488,35 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
           ? Center(
               child: _error.isEmpty
                   ? const CircularProgressIndicator()
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(zh('载入失败')),
-                        const SizedBox(height: 8),
-                        FilledButton(
-                          onPressed: () {
-                            setState(() => _error = '');
-                            unawaited(_load());
-                          },
-                          child: Text(zh('重试')),
-                        ),
-                      ],
+                  : Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(zh('载入失败')),
+                          const SizedBox(height: 8),
+                          // 顯示錯誤原文（網絡／驗證／內容／權益），
+                          // 唔好淨係「載入失敗」令用戶唔知咩事。
+                          Text(
+                            zh(_error),
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                          const SizedBox(height: 12),
+                          FilledButton(
+                            onPressed: () {
+                              setState(() => _error = '');
+                              unawaited(_load());
+                            },
+                            child: Text(zh('重试')),
+                          ),
+                        ],
+                      ),
                     ),
             )
           : ListView(

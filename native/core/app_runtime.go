@@ -894,8 +894,14 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 	if err != nil {
 		return nil, err
 	}
-	if len(chapters) == 0 {
+	// MetadataOnly 源（例如 JavBus 日本AV）只做資料展示、唔提供
+	// 播放，detail 本來就冇分集；唔可以當「冇可播放分集」擋走，
+	// 否則列表入到、詳情永遠載入失敗。一般播放源維持原守衛。
+	if len(chapters) == 0 && !p.Descriptor().MetadataOnly {
 		return nil, errors.New("该剧暂时没有可播放的分集")
+	}
+	if chapters == nil {
+		chapters = []Chapter{}
 	}
 	if raw.ID == drama.ID {
 		drama = MergeNativeDrama(drama, NativeNormalize(raw))

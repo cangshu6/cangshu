@@ -103,6 +103,9 @@ type ModuleManifest struct {
 	// TabOnly 是核心內建源申報「只喺專屬 tab 出現」（見
 	// SourceDescriptor.TabOnly）；一般模組唔申報。
 	TabOnly bool `json:"tabOnly"`
+	// MetadataOnly 是源申報「只做資料展示、唔提供播放」（見
+	// SourceDescriptor.MetadataOnly）：detail 冇分集係正常。
+	MetadataOnly bool `json:"metadataOnly"`
 
 	Rankings       []ModuleRanking `json:"rankings"`
 	MediaAuthPaths []string        `json:"mediaAuthPaths"`
@@ -244,6 +247,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		SameCodeVersions:   module.manifest.SameCodeVersions,
 		NoDownload:         !module.manifest.downloadAllowed(),
 		TabOnly:            module.manifest.TabOnly,
+		MetadataOnly:       module.manifest.MetadataOnly,
 	}
 }
 

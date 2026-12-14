@@ -106,14 +106,18 @@ function refOfHref(href) {
 // ---------- fetch ----------
 // 回 HTML 字串；404 回 null（搜尋/女優搜尋無結果係正常空結果）。
 // 磁力區一攞到就剔走，解析層永遠唔接觸磁力表/magnet URI。
-function fetchPage(path) {
+// Accept-Language 必須係中文：實測 en/ja/無語言會被導去
+// /doc/driver-verify，zh-TW 同 zh-CN 都直接回內容。所以第一路
+// zh-TW 撞驗證頁/內容唔啱 marker 時，後備路換 zh-CN 再試一次；
+// 兩路都唔得先 throw，錯誤訊息分明網絡/驗證/內容三類。
+function fetchAttempt(path, language) {
   var res;
   try {
     res = host.fetch({
       url: BASE + path,
       headers: {
         "User-Agent": USER_AGENT,
-        "Accept-Language": "zh-TW,zh;q=0.9",
+        "Accept-Language": language,
         Referer: BASE + "/"
       },
       timeoutMs: 25000,
@@ -127,25 +131,66 @@ function fetchPage(path) {
       status = matched ? Number(matched[1]) : 0;
     }
     if (status === 404) {
-      return null;
+      return { kind: "missing" };
     }
-    throw new Error("JavBus 请求失败：" + str((error && error.message) || error));
+    var errBody = str(error && error.body);
+    if ((error && error.blocked) || errBody.indexOf("driver-verify") >= 0) {
+      return { kind: "verify" };
+    }
+    return {
+      kind: "network",
+      message: str((error && error.message) || error)
+    };
   }
   if (res && Number(res.status) === 404) {
-    return null;
+    return { kind: "missing" };
   }
   var body = str(res && res.body);
   if ((res && res.blocked) || body.indexOf("driver-verify") >= 0) {
-    throw new Error("JavBus 需要先完成网站验证，暂时无法读取资料");
+    return { kind: "verify" };
   }
-  return body
-    .replace(/<table[^>]+id="magnet-table"[\s\S]*?<\/table>/gi, "")
-    .replace(/magnet:\?[^\s"'<>]+/gi, "");
+  return {
+    kind: "ok",
+    body: body
+      .replace(/<table[^>]+id="magnet-table"[\s\S]*?<\/table>/gi, "")
+      .replace(/magnet:\?[^\s"'<>]+/gi, "")
+  };
+}
+
+function fetchPage(path, marker) {
+  var first = fetchAttempt(path, "zh-TW,zh;q=0.9");
+  if (first.kind === "missing") {
+    return null;
+  }
+  if (first.kind === "ok" && (!marker || first.body.indexOf(marker) >= 0)) {
+    return first.body;
+  }
+  // 後備路：換 zh-CN 再試一次（驗證頁/內容異常先行，網絡錯誤
+  // 唔重試，避免兩次 25 秒 timeout 撞模組 60 秒上限）。
+  if (first.kind === "network") {
+    throw new Error("JavBus 网络请求失败：" + first.message);
+  }
+  var second = fetchAttempt(path, "zh-CN,zh;q=0.9");
+  if (second.kind === "missing") {
+    return null;
+  }
+  if (second.kind === "ok" && (!marker || second.body.indexOf(marker) >= 0)) {
+    return second.body;
+  }
+  if (second.kind === "network") {
+    throw new Error("JavBus 网络请求失败：" + second.message);
+  }
+  if (first.kind === "verify" || second.kind === "verify") {
+    throw new Error("JavBus 需要先完成网站验证，暂时无法读取资料，请稍后再试");
+  }
+  // 兩路都攞到頁但冇預期內容：交返第二路俾 requireContent
+  // 出內容異常錯誤（解析/站方改版類，唔同驗證混埋）。
+  return second.body;
 }
 
 function requireContent(html, marker) {
   if (html.indexOf(marker) < 0) {
-    throw new Error("JavBus 页面内容异常（可能需要年龄或网站验证），请稍后再试");
+    throw new Error("JavBus 页面内容异常：未找到预期资料（可能需要年龄验证或网站已改版），请稍后再试");
   }
 }
 
@@ -434,7 +479,7 @@ function catalogPage(page, category) {
   if (target.empty) {
     return { items: [], hasMore: false };
   }
-  var html = fetchPage(target.path);
+  var html = fetchPage(target.path, 'id="waterfall"');
   if (html === null) {
     return { items: [], hasMore: false };
   }
@@ -450,7 +495,7 @@ function search(page, query) {
     return { items: [], hasMore: false };
   }
   var path = "/search/" + encodeURIComponent(q) + (current > 1 ? "/" + current : "");
-  var html = fetchPage(path);
+  var html = fetchPage(path, 'id="waterfall"');
   if (html === null) {
     return { items: [], hasMore: false };
   }
@@ -469,7 +514,7 @@ function detail(sourceId) {
     if (!/^[A-Za-z0-9_-]+$/.test(starId)) {
       throw new Error("JavBus 女优 ID 无效");
     }
-    var starHtml = fetchPage("/star/" + starId);
+    var starHtml = fetchPage("/star/" + starId, 'class="pb10"');
     if (starHtml === null) {
       throw new Error("JavBus 找不到这位女优");
     }
@@ -501,7 +546,7 @@ function detail(sourceId) {
   if (/[\/\s]/.test(sid)) {
     throw new Error("JavBus 条目 ID 无效");
   }
-  var html = fetchPage("/" + encodeURIComponent(sid));
+  var html = fetchPage("/" + encodeURIComponent(sid), "bigImage");
   if (html === null) {
     throw new Error("JavBus 找不到这部作品");
   }

@@ -25,6 +25,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		t.Fatal("javbus descriptor missing")
 	}
 	if descriptor.Name != "日本AV" || !descriptor.Adult || !descriptor.TabOnly ||
+		!descriptor.MetadataOnly ||
 		descriptor.BaseURL != "https://www.javbus.com" || descriptor.CoverAlign != "right" ||
 		!descriptor.AllowEmptyCatalog || !descriptor.NoDownload {
 		t.Fatalf("descriptor = %+v", descriptor)
@@ -102,5 +103,66 @@ func TestJavBusSourceRegistration(t *testing.T) {
 	engine.registerJavBusSource()
 	if !nativeSourceAvailable(javBusSourceID) {
 		t.Fatal("javbus source lost after re-register")
+	}
+}
+
+// metadataOnlyDetailProvider 係 detail 冇分集嘅假 provider，
+// 用嚟驗 nativeDetail 嘅空分集守衛分流。
+type metadataOnlyDetailProvider struct {
+	descriptor SourceDescriptor
+}
+
+func (p metadataOnlyDetailProvider) Descriptor() SourceDescriptor { return p.descriptor }
+func (p metadataOnlyDetailProvider) Categories(context.Context, bool) ([]Category, error) {
+	return nil, nil
+}
+func (p metadataOnlyDetailProvider) CatalogPage(context.Context, int, string) ([]Drama, bool, error) {
+	return nil, false, nil
+}
+func (p metadataOnlyDetailProvider) Detail(_ context.Context, sourceID string) (Drama, []Chapter, error) {
+	return Drama{ID: ProviderDramaID(p.descriptor.ID, sourceID), Title: "TIKB-231"}, nil, nil
+}
+func (p metadataOnlyDetailProvider) ResolveMedia(context.Context, Task) (ProviderMedia, error) {
+	return ProviderMedia{}, nil
+}
+
+// JavBus 詳情永遠冇分集（只做資料）：nativeDetail 唔可以因
+// chapters 為空回「该剧暂时没有可播放的分集」——嗰個係列表入到、
+// 詳情永遠載入失敗嘅根因。一般播放源空分集照舊擋。
+func TestNativeDetailMetadataOnlyEmptyChapters(t *testing.T) {
+	engine := &nativeEngine{downloader: &Downloader{cfg: Config{dataDir: t.TempDir()}}}
+	for _, tc := range []struct {
+		id           string
+		metadataOnly bool
+		wantErr      bool
+	}{
+		{"javbus-detail-test", true, false},
+		{"playback-detail-test", false, true},
+	} {
+		descriptor := SourceDescriptor{ID: tc.id, Name: tc.id, MetadataOnly: tc.metadataOnly}
+		Replace(descriptor, func(Host) Provider {
+			return metadataOnlyDetailProvider{descriptor: descriptor}
+		})
+		t.Cleanup(func() { Unregister(tc.id) })
+		result, err := engine.nativeDetail(context.Background(), LibraryDrama{
+			ID: ProviderDramaID(tc.id, "TIKB-231"), Source: tc.id, SourceID: "TIKB-231",
+		})
+		if tc.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "没有可播放的分集") {
+				t.Fatalf("%s: err = %v, want empty-chapters guard", tc.id, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: nativeDetail err = %v", tc.id, err)
+		}
+		payload, ok := result.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: result = %T", tc.id, result)
+		}
+		chapters, ok := payload["chapters"].([]Chapter)
+		if !ok || chapters == nil || len(chapters) != 0 {
+			t.Fatalf("%s: chapters = %#v, want empty non-nil slice", tc.id, payload["chapters"])
+		}
 	}
 }

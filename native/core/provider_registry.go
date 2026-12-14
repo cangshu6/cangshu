@@ -111,7 +111,11 @@ type SourceDescriptor struct {
 	// TabOnly 是核心內建源申報「只喺專屬 tab 出現」：前端唔將佢
 	// 放入探索頁來源清單/模組頁，只喺專屬 tab 用（例如 JavBus
 	// 日本AV）。一般模組未申報時為 false，行為不變。
-	TabOnly       bool
+	TabOnly bool
+	// MetadataOnly 是源申報「只做資料展示、唔提供播放」：detail
+	// 冇分集係正常，nativeDetail 唔可以因 chapters 為空擋走
+	// （例如 JavBus 日本AV）。未申報時為 false，播放源行為不變。
+	MetadataOnly  bool
 	ValidCategory func(category string) bool
 	Rankings      []RankingBoard
 }

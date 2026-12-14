@@ -46,6 +46,10 @@ func javBusModule() (*jsModule, error) {
 		CoverAlign:        "right",
 		Download:          &download,
 		TabOnly:           true,
+		// 只做資料、唔播放：detail chapters 為空係正常，唔好俾
+		// nativeDetail 嘅「冇可播放分集」守衛擋走（列表入到、
+		// 詳情永遠失敗嘅根因）。
+		MetadataOnly: true,
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
