@@ -133,6 +133,31 @@ void main() {
       expect(rows.first.label, '识别码');
       expect(rows.first.value, 'ABC-123');
     });
+    test('女優簡介兩欄配對', () {
+      final rows = actressBioRows(
+        '生日: 1996-03-07\n年龄: 29\n身高: 160cm\n罩杯: F\n'
+        '三围: B88 W58 H85\n出生地: 日本 东京\n爱好: 旅行、料理\n'
+        '血型: A\n星座: 双鱼座',
+      );
+      expect(rows.map((row) => row.map((f) => f.label).join('/')).toList(), [
+        '生日/年龄',
+        '身高/罩杯',
+        '三围',
+        '出生地/爱好',
+        '血型/星座',
+      ]);
+    });
+    test('女優簡介長值獨佔一行、缺欄唔留空位', () {
+      final rows = actressBioRows(
+        '生日: 1996-03-07\n备注: 这是一个很长的备注文字超过十四个字\n身高: 160cm',
+      );
+      expect(rows.map((row) => row.map((f) => f.label).join('/')).toList(), [
+        '生日',
+        '身高',
+        '备注',
+      ]);
+      expect(actressBioRows(''), isEmpty);
+    });
   });
 
   group('演員名變體', () {
@@ -145,6 +170,72 @@ void main() {
     test('精確配對繁簡統一', () {
       expect(actressNameMatches('亚泽', '亞澤'), isTrue);
       expect(actressNameMatches('亚泽子', '亞澤'), isFalse);
+    });
+  });
+
+  group('中文名對 JavBus 日文名', () {
+    Drama actress(String id, String title) => Drama(
+      id: 'javbus:actress:$id',
+      source: 'javbus',
+      sourceId: 'actress:$id',
+      title: title,
+    );
+
+    test('括號內日文名排第一', () {
+      final candidates = actressSearchNames('瀬户环奈 (瀬戸環奈)');
+      expect(candidates.first, '瀬戸環奈');
+      expect(actressTitleMatches('瀬戸環奈', candidates), isTrue);
+    });
+    test('簡體中文名繁體化對日文漢字名', () {
+      final candidates = actressSearchNames('彩月七绪');
+      expect(candidates.first, '彩月七緒');
+      expect(actressTitleMatches('彩月七緒', candidates), isTrue);
+      expect(actressTitleMatches('彩月七绪', candidates), isTrue);
+    });
+    test('異體字變體（櫻→桜）', () {
+      final candidates = actressSearchNames('今田美櫻');
+      expect(candidates, contains('今田美桜'));
+      expect(actressTitleMatches('今田美桜', candidates), isTrue);
+    });
+    test('AVDB 別名日文名經 extra 入候選', () {
+      final candidates = actressSearchNames('椎名由奈', extra: const ['椎名ゆな']);
+      expect(candidates.first, '椎名ゆな');
+      expect(actressTitleMatches('椎名ゆな', candidates), isTrue);
+    });
+    test('精確唯一先算配對，同人重複去重', () {
+      final candidates = actressSearchNames('三上悠亞', extra: const ['三上悠亜']);
+      final matches = javbusActressMatches([
+        actress('a1', '三上悠亜'),
+        actress('a1', '三上悠亜'),
+        actress('a2', '三上悠'),
+      ], candidates);
+      expect(matches.length, 1);
+      expect(matches.first.sourceId, 'actress:a1');
+    });
+    test('同名多人唔跳（多過一個配對）', () {
+      final candidates = actressSearchNames('田中美咲');
+      final matches = javbusActressMatches([
+        actress('a1', '田中美咲'),
+        actress('a2', '田中美咲'),
+      ], candidates);
+      expect(matches.length, 2);
+    });
+    test('女優格搜尋過濾（繁簡／日文原文）', () {
+      expect(actressFollowMatches('三上悠亜', ''), isTrue);
+      expect(actressFollowMatches('三上悠亜', '三上'), isTrue);
+      expect(actressFollowMatches('彩月七緒', '七绪'), isTrue);
+      expect(actressFollowMatches('彩月七緒', '七緒'), isTrue);
+      expect(actressFollowMatches('椎名ゆな', 'ゆな'), isTrue);
+      expect(actressFollowMatches('椎名ゆな', '明里'), isFalse);
+    });
+    test('搵唔到精確名回空，跌返舊行為', () {
+      final candidates = actressSearchNames('圓城瞳');
+      final matches = javbusActressMatches([
+        actress('a1', '円城瞳子'),
+        actress('a2', '瞳'),
+      ], candidates);
+      expect(matches, isEmpty);
+      expect(actressSearchNames(''), isEmpty);
     });
   });
 }

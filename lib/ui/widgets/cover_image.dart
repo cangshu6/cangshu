@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -171,7 +172,11 @@ class DramaCover extends StatelessWidget {
               left: 9,
               bottom: 9,
               child: Text(
-                zhContent(drama.badge.isNotEmpty ? drama.badge : '共 ${drama.episodes} 集'),
+                zhContent(
+                  drama.badge.isNotEmpty
+                      ? drama.badge
+                      : '共 ${drama.episodes} 集',
+                ),
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),
             ),
@@ -275,8 +280,20 @@ class CoverImage extends StatefulWidget {
   State<CoverImage> createState() => _CoverImageState();
 }
 
+/// 封面解碼闊度：跟顯示闊度 × DPR，下限 440（細卡維持細解碼，
+/// 同舊寫死值一樣），上限 1600（詳情大圖唔再被 440 拖糊）。
+/// 按 64 分桶，視窗拉闊拉窄唔會逐像素重解碼。
+@visibleForTesting
+int coverDecodeWidth(double displayWidth, double devicePixelRatio) {
+  if (!displayWidth.isFinite || displayWidth <= 0) return 440;
+  final ratio = devicePixelRatio.isFinite && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1.0;
+  final bucketed = (displayWidth * ratio / 64).ceil() * 64;
+  return math.min(1600, math.max(440, bucketed));
+}
+
 class _CoverImageState extends State<CoverImage> {
-  static const _decodeWidth = 440;
   CoverRequest? _request;
   Future<String>? _file;
   String? _known;
@@ -356,11 +373,19 @@ class _CoverImageState extends State<CoverImage> {
 
   Future<void> _retry(String? path) async {
     if (path != null) {
-      await ResizeImage.resizeIfNeeded(
-        _decodeWidth,
-        null,
-        FileImage(File(path)),
-      ).evict();
+      // 解碼闊度跟顯示尺寸分桶，同一檔案可能以多個桶入快取，
+      // 重試時逐桶 evict，唔好留低舊圖。
+      for (
+        var width = 440;
+        width <= 1600;
+        width = width == 440 ? 448 : width + 64
+      ) {
+        await ResizeImage.resizeIfNeeded(
+          width,
+          null,
+          FileImage(File(path)),
+        ).evict();
+      }
     }
     if (!mounted) return;
     _request?.cancel();
@@ -406,13 +431,18 @@ class _CoverImageState extends State<CoverImage> {
     },
   );
 
-  Widget _image(String path) => Image.file(
-    File(path),
-    fit: BoxFit.cover,
-    alignment: widget.alignment,
-    cacheWidth: _decodeWidth,
-    excludeFromSemantics: true,
-    frameBuilder: fadeInFrameBuilder,
-    errorBuilder: (_, _, _) => _failure(path),
+  Widget _image(String path) => LayoutBuilder(
+    builder: (context, constraints) => Image.file(
+      File(path),
+      fit: BoxFit.cover,
+      alignment: widget.alignment,
+      cacheWidth: coverDecodeWidth(
+        constraints.hasBoundedWidth ? constraints.maxWidth : 0,
+        MediaQuery.devicePixelRatioOf(context),
+      ),
+      excludeFromSemantics: true,
+      frameBuilder: fadeInFrameBuilder,
+      errorBuilder: (_, _, _) => _failure(path),
+    ),
   );
 }

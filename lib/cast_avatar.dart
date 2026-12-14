@@ -90,8 +90,11 @@ class CastAvatarResolver {
     if (name.isEmpty) return Future<String?>.value(null);
     // 佇列合併同負快取重查守衛按「名＋鏈」分開：同一演員
     // 喺限制級同正常內容出現時，兩條鏈各自查一次。
-    final key =
-        webdav ? 'webdav:$name' : adult ? 'adult:$name' : 'normal:$name';
+    final key = webdav
+        ? 'webdav:$name'
+        : adult
+        ? 'adult:$name'
+        : 'normal:$name';
     final cached = store.castAvatarCached(name, webdav: webdav);
     if (cached != null && cached.isNotEmpty) {
       return Future<String?>.value(cached);
@@ -103,8 +106,9 @@ class CastAvatarResolver {
       }
     }
     return _inFlight.putIfAbsent(key, () {
-      final task =
-          _queue.then((_) => _resolve(name, adult: adult, webdav: webdav));
+      final task = _queue.then(
+        (_) => _resolve(name, adult: adult, webdav: webdav),
+      );
       _queue = task.then(
         (_) => Future<void>.delayed(const Duration(milliseconds: 120)),
         onError: (_) {},
@@ -120,8 +124,11 @@ class CastAvatarResolver {
     });
   }
 
-  Future<String?> _resolve(String name,
-      {required bool adult, bool webdav = false}) async {
+  Future<String?> _resolve(
+    String name, {
+    required bool adult,
+    bool webdav = false,
+  }) async {
     String? url;
     if (webdav) {
       // WebDAV 專用鏈：gfriends → TMDB（有 key 先行），兩邊都
@@ -245,7 +252,7 @@ class CastAvatarResolver {
         base,
         base.replaceAll(RegExp(r'\s+'), ''),
         base.replaceAll(RegExp(r'[（(][^）)]*[）)]'), '').trim(),
-        _toJapaneseKanji(base),
+        toJapaneseKanji(base),
       ]) {
         yield* withAlias(variant);
         final inner = _bracketContent(variant);
@@ -267,28 +274,125 @@ class CastAvatarResolver {
 
   /// 繁體→日文新字體常用字對照（只收人名常見嘅差異字）。
   static const _tcToJp = {
-    '櫻': '桜', '澤': '沢', '國': '国', '龍': '竜', '廣': '広', '關': '関',
-    '齋': '斎', '濱': '浜', '邊': '辺', '澀': '渋', '瀨': '瀬', '戶': '戸', '嶋': '島',
-    '嵜': '崎', '鐵': '鉄', '鹽': '塩', '藝': '芸', '藥': '薬', '讓': '譲',
-    '豐': '豊', '顏': '顔', '顯': '顕', '龜': '亀', '圓': '円', '萬': '万',
-    '與': '与', '寫': '写', '畫': '画', '會': '会', '對': '対', '應': '応',
-    '壓': '圧', '圍': '囲', '團': '団', '圖': '図', '聲': '声', '聽': '聴',
-    '舊': '旧', '來': '来', '樂': '楽', '歲': '歳', '歷': '歴', '歸': '帰',
-    '殘': '残', '氣': '気', '淨': '浄', '滿': '満', '灣': '湾', '燈': '灯',
-    '燒': '焼', '營': '営', '爭': '争', '產': '産', '當': '当', '發': '発',
-    '禮': '礼', '禪': '禅', '稻': '稲', '穗': '穂', '絲': '糸', '經': '経', '總': '総',
-    '繪': '絵', '續': '続', '纖': '繊', '聯': '連', '腦': '脳', '莊': '荘',
-    '處': '処', '號': '号', '裝': '装', '觀': '観', '觸': '触', '譯': '訳',
-    '證': '証', '讀': '読', '變': '変', '輕': '軽', '輛': '両', '醫': '医',
-    '釋': '釈', '錄': '録', '鑄': '鋳', '鑒': '鑑', '隨': '随', '險': '険',
-    '隱': '隠', '雜': '雑', '雞': '鶏', '靜': '静', '髮': '髪', '鬥': '闘',
-    '麥': '麦', '黃': '黄', '黑': '黒', '點': '点', '黨': '党', '齊': '斉',
-    '齒': '歯', '齡': '齢', '頰': '頬', '驗': '験', '驅': '駆', '賣': '売',
-    '賴': '頼', '贊': '賛', '竊': '窃', '獸': '獣', '盜': '盗', '犧': '犠',
-    '舘': '館', '髙': '高', '淸': '清', '凉': '涼',
+    '櫻': '桜',
+    '澤': '沢',
+    '國': '国',
+    '龍': '竜',
+    '廣': '広',
+    '關': '関',
+    '齋': '斎',
+    '濱': '浜',
+    '邊': '辺',
+    '澀': '渋',
+    '瀨': '瀬',
+    '戶': '戸',
+    '嶋': '島',
+    '嵜': '崎',
+    '鐵': '鉄',
+    '鹽': '塩',
+    '藝': '芸',
+    '藥': '薬',
+    '讓': '譲',
+    '豐': '豊',
+    '顏': '顔',
+    '顯': '顕',
+    '龜': '亀',
+    '圓': '円',
+    '萬': '万',
+    '與': '与',
+    '寫': '写',
+    '畫': '画',
+    '會': '会',
+    '對': '対',
+    '應': '応',
+    '壓': '圧',
+    '圍': '囲',
+    '團': '団',
+    '圖': '図',
+    '聲': '声',
+    '聽': '聴',
+    '舊': '旧',
+    '來': '来',
+    '樂': '楽',
+    '歲': '歳',
+    '歷': '歴',
+    '歸': '帰',
+    '殘': '残',
+    '氣': '気',
+    '淨': '浄',
+    '滿': '満',
+    '灣': '湾',
+    '燈': '灯',
+    '燒': '焼',
+    '營': '営',
+    '爭': '争',
+    '產': '産',
+    '當': '当',
+    '發': '発',
+    '禮': '礼',
+    '禪': '禅',
+    '稻': '稲',
+    '穗': '穂',
+    '絲': '糸',
+    '經': '経',
+    '總': '総',
+    '繪': '絵',
+    '續': '続',
+    '纖': '繊',
+    '聯': '連',
+    '腦': '脳',
+    '莊': '荘',
+    '處': '処',
+    '號': '号',
+    '裝': '装',
+    '觀': '観',
+    '觸': '触',
+    '譯': '訳',
+    '證': '証',
+    '讀': '読',
+    '變': '変',
+    '輕': '軽',
+    '輛': '両',
+    '醫': '医',
+    '釋': '釈',
+    '錄': '録',
+    '鑄': '鋳',
+    '鑒': '鑑',
+    '隨': '随',
+    '險': '険',
+    '隱': '隠',
+    '雜': '雑',
+    '雞': '鶏',
+    '靜': '静',
+    '髮': '髪',
+    '鬥': '闘',
+    '麥': '麦',
+    '黃': '黄',
+    '黑': '黒',
+    '點': '点',
+    '黨': '党',
+    '齊': '斉',
+    '齒': '歯',
+    '齡': '齢',
+    '頰': '頬',
+    '驗': '験',
+    '驅': '駆',
+    '賣': '売',
+    '賴': '頼',
+    '贊': '賛',
+    '竊': '窃',
+    '獸': '獣',
+    '盜': '盗',
+    '犧': '犠',
+    '舘': '館',
+    '髙': '高',
+    '淸': '清',
+    '凉': '涼',
   };
 
-  static String _toJapaneseKanji(String name) {
+  /// 繁體→日文新字體（櫻→桜、澤→沢、戶→戸…），公開俾
+  /// JavBus 女優名對照做候選名。
+  static String toJapaneseKanji(String name) {
     final buffer = StringBuffer();
     for (final rune in name.runes) {
       final char = String.fromCharCode(rune);
@@ -339,6 +443,46 @@ class CastAvatarResolver {
     return nameVariants(name, aliases: await _loadAliasMap()).toList();
   }
 
+  /// 中文名 → 日文名候選（俾 JavBus 女優對照用）：AVDB 別名表
+  /// 查到嘅日文名（例：椎名由奈 → 椎名ゆな、濑户环奈 →
+  /// 瀬戸環奈），加 gfriends 索引入面同名條目嘅實際檔名
+  /// （相用日文名登記嗰啲，檔名就係日文名）。查唔到回空，
+  /// 唔估。gfriends 索引未載入又下載慢就跳過嗰部分，
+  /// 唔阻撳頭像跳轉（別名表係 bundle asset，即時有）。
+  Future<List<String>> japaneseNameCandidates(String name) async {
+    final seen = <String>{};
+    final out = <String>[];
+    void add(String value) {
+      final text = value.trim().replaceAll(RegExp(r'\s+'), '');
+      if (text.isNotEmpty && seen.add(text)) out.add(text);
+    }
+
+    final aliases = await _loadAliasMap();
+    for (final variant in nameVariants(name)) {
+      final alias = aliases[variant];
+      if (alias != null) add(alias);
+    }
+    final index = await _loadGfriendsIndex().timeout(
+      const Duration(seconds: 6),
+      onTimeout: () => null,
+    );
+    if (index != null && index.isNotEmpty) {
+      for (final variant in nameVariants(name, aliases: aliases)) {
+        final url = index[variant];
+        if (url == null) continue;
+        // URL 尾段係實際檔名（<日文名>.jpg），解碼後剝副檔名。
+        final segment = Uri.decodeComponent(
+          url.split('/').last.split('?').first,
+        );
+        final stem = segment.toLowerCase().endsWith('.jpg')
+            ? segment.substring(0, segment.length - 4)
+            : segment;
+        add(stem.replaceAll(RegExp(r'[（(][^）)]*[）)]'), ''));
+      }
+    }
+    return out;
+  }
+
   Future<Map<String, String>?> _loadGfriendsIndex() {
     final ready = _gfriendsIndex;
     if (ready != null) return Future<Map<String, String>?>.value(ready);
@@ -360,8 +504,7 @@ class CastAvatarResolver {
         final stat = await cacheFile.stat();
         if (stat.type == FileSystemEntityType.file && stat.size > 0) {
           body = await cacheFile.readAsString();
-          stale =
-              DateTime.now().difference(stat.modified) > _gfriendsMaxAge;
+          stale = DateTime.now().difference(stat.modified) > _gfriendsMaxAge;
         }
       } catch (_) {}
     }
@@ -506,8 +649,7 @@ class CastAvatarResolver {
         if (row is! Map) continue;
         first ??= row;
         final rowName = row['name'];
-        if (rowName is String &&
-            rowName.toLowerCase() == name.toLowerCase()) {
+        if (rowName is String && rowName.toLowerCase() == name.toLowerCase()) {
           exact = row;
           break;
         }

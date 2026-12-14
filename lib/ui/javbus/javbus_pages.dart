@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../cast_avatar.dart';
 import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -10,6 +11,7 @@ import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../shell/app_shell.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/drama_grid.dart';
 
 /// 日本AV（JavBus 內建源）全部畫面：tab 根頁（番號有碼／無碼／
 /// 女優）、tag 作品列表、番號詳情（⇄ 跨模組同番號）、女優詳情
@@ -205,29 +207,67 @@ class _PagedGridState extends State<_PagedGrid> {
         ),
       );
     }
-    final width = MediaQuery.sizeOf(context).width;
-    final columns = widget.actresses
-        ? (width / 110).floor().clamp(3, 8)
-        : (width / 150).floor().clamp(2, 6);
-    return GridView.builder(
-      controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: columns,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 16,
-        childAspectRatio: widget.actresses ? 0.72 : 0.52,
-      ),
-      itemCount: _items.length + (_loading || _hasMore ? 1 : 0),
-      itemBuilder: (context, index) {
-        if (index >= _items.length) {
-          return const Center(child: CircularProgressIndicator());
+    // 網格密度同模組目錄頁一致：番號列表直接用 dramaGridDelegate
+    // 嘅欄數／間距（手機直圖 3 欄、pad／window 按卡闊約 168–170
+    // 響應式加欄、TV 約 124），inset 亦跟目錄頁（手機 16、
+    // pad／window 24、TV televisionInset）。mainAxisExtent 按
+    // 本頁卡片文字（番號＋日期＋tag 三行）另計，封面同卡闊。
+    // 女優頭像格密啲：按約 96 卡闊響應式，唔寫死欄數。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final form = AppScope.formFactorOf(context);
+        final inset = switch (form) {
+          FormFactor.phone => 16.0,
+          FormFactor.pad || FormFactor.window => 24.0,
+          FormFactor.television => televisionInset,
+        };
+        final width = constraints.maxWidth - inset * 2;
+        final SliverGridDelegate delegate;
+        if (widget.actresses) {
+          final target = form == FormFactor.television ? 128.0 : 96.0;
+          final columns = (width / target).floor().clamp(
+            form == FormFactor.phone ? 3 : 4,
+            form == FormFactor.phone ? 5 : 14,
+          );
+          final tile = (width - (columns - 1) * 12) / columns;
+          delegate = SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 16,
+            // 圓頭像（卡闊）＋名一行＋tag 一行。
+            mainAxisExtent: tile + 54,
+          );
+        } else {
+          final base = dramaGridDelegate(
+            context,
+            width,
+          ) as SliverGridDelegateWithFixedCrossAxisCount;
+          final tile = dramaTileWidth(context, width);
+          final scaler = MediaQuery.textScalerOf(context);
+          delegate = SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: base.crossAxisCount,
+            crossAxisSpacing: base.crossAxisSpacing,
+            mainAxisSpacing: base.mainAxisSpacing,
+            mainAxisExtent:
+                tile * 3 / 2 + 6 + scaler.scale(20) + scaler.scale(16) * 2,
+          );
         }
-        final drama = _items[index];
-        return _JavbusCard(
-          store: widget.store,
-          drama: drama,
-          actress: widget.actresses,
+        return GridView.builder(
+          controller: _scroll,
+          padding: EdgeInsets.fromLTRB(inset, 12, inset, 96),
+          gridDelegate: delegate,
+          itemCount: _items.length + (_loading || _hasMore ? 1 : 0),
+          itemBuilder: (context, index) {
+            if (index >= _items.length) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final drama = _items[index];
+            return _JavbusCard(
+              store: widget.store,
+              drama: drama,
+              actress: widget.actresses,
+            );
+          },
         );
       },
     );
@@ -502,9 +542,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                           ),
                           const SizedBox(height: 12),
@@ -899,17 +939,40 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
           final following = widget.store.actressFollows.any(
             (follow) => follow.id == widget.actressId,
           );
+          // 緊湊 header：細頭像＋名＋細追蹤掣一行，簡介兩欄
+          // 並排（actressBioRows 配對），作品列表盡快出。
+          final bioRows = drama == null
+              ? const <List<({String label, String value})>>[]
+              : actressBioRows(drama.description);
+          Widget bioCell(({String label, String value}) field) {
+            final theme = Theme.of(context);
+            return Text.rich(
+              TextSpan(
+                children: [
+                  if (field.label.isNotEmpty)
+                    TextSpan(
+                      text: '${zhContent(field.label)} ',
+                      style: TextStyle(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  TextSpan(text: zhContent(field.value)),
+                ],
+              ),
+              style: theme.textTheme.bodySmall,
+            );
+          }
+
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 84,
-                      height: 84,
+                      width: 56,
+                      height: 56,
                       child: ClipOval(
                         child: DramaCover(
                           drama: _actressDrama(widget.actressId, name, avatar),
@@ -918,48 +981,72 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 12),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            zhContent(name),
-                            style: Theme.of(context).textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          if (drama != null &&
-                              drama.description.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              zhContent(drama.description),
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          FilledButton.icon(
-                            icon: Icon(
-                              following
-                                  ? Icons.bookmark_rounded
-                                  : Icons.bookmark_border_rounded,
-                            ),
-                            label: Text(zh(following ? '已追踪' : '追踪')),
-                            onPressed: () => unawaited(
-                              widget.store.toggleActressFollow(
-                                id: widget.actressId,
-                                name: name,
-                                avatar: avatar,
-                              ),
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        zhContent(name),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      icon: Icon(
+                        following
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 16,
+                      ),
+                      label: Text(zh(following ? '已追踪' : '追踪')),
+                      onPressed: () => unawaited(
+                        widget.store.toggleActressFollow(
+                          id: widget.actressId,
+                          name: name,
+                          avatar: avatar,
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
+              if (bioRows.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final row in bioRows)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 3),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: bioCell(row.first)),
+                              if (row.length > 1) ...[
+                                const SizedBox(width: 16),
+                                Expanded(child: bioCell(row[1])),
+                              ],
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
                   zh('作品'),
                   style: Theme.of(context).textTheme.titleSmall
@@ -1081,8 +1168,17 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
 // ---- 追劇頁女優格 ----
 
 class JavbusFollowList extends StatelessWidget {
-  const JavbusFollowList({super.key, required this.store});
+  const JavbusFollowList({
+    super.key,
+    required this.store,
+    this.query = '',
+    this.inset = 16,
+  });
   final LocalStore store;
+
+  /// 追劇頁搜尋框關鍵字，過濾追蹤女優列表。
+  final String query;
+  final double inset;
 
   @override
   Widget build(BuildContext context) {
@@ -1094,12 +1190,16 @@ class JavbusFollowList extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        final follows = sortedActressFollows(store.actressFollows);
+        final all = sortedActressFollows(store.actressFollows);
+        final follows = [
+          for (final follow in all)
+            if (actressFollowMatches(follow.name, query)) follow,
+        ];
         if (follows.isEmpty) {
-          return Center(child: Text(zh('尚未追踪女优')));
+          return Center(child: Text(zh(all.isEmpty ? '尚未追踪女优' : '没有匹配的女优')));
         }
         return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+          padding: EdgeInsets.fromLTRB(inset, 8, inset, 96),
           itemCount: follows.length,
           itemBuilder: (context, index) {
             final follow = follows[index];
@@ -1159,33 +1259,51 @@ Future<bool> tryOpenJavbusActressByName(
 ) async {
   if (!javbusGateOpen(store)) return false;
   final repository = AppScope.of(context).repository;
-  final matches = <String, Drama>{};
-  for (final variant in actressNameVariants(name)) {
+  // 模組演員名多數係中文名（MissAV 簡體／「中文名（日文名）」），
+  // JavBus 女優庫係日文名：候選名按括號內日文名、AVDB 別名表／
+  // gfriends 檔名查到嘅日文名、繁→日漢字形、繁簡變體、異體字
+  // 變體排序（actressSearchNames）。逐個 searchstar，精確唯一
+  // 先跳；同名多人唔跳；全部搵唔到回 false 跌返舊行為。
+  var extra = const <String>[];
+  try {
+    extra = await castAvatarResolver(store)
+        .japaneseNameCandidates(name)
+        .timeout(const Duration(seconds: 8), onTimeout: () => const []);
+  } catch (_) {
+    // 別名／索引查唔到，照用變體候選。
+  }
+  final candidates = actressSearchNames(
+    name,
+    extra: [
+      ...extra,
+      CastAvatarResolver.toJapaneseKanji(zhCanonical(name)),
+      CastAvatarResolver.toJapaneseKanji(name),
+    ],
+  );
+  for (final candidate in candidates.take(8)) {
     try {
       final page = await repository
-          .catalog(javbusSourceId, category: 'searchstar:$variant', page: 1)
+          .catalog(javbusSourceId, category: 'searchstar:$candidate', page: 1)
           .timeout(const Duration(seconds: 12));
-      for (final item in page.items) {
-        if (actressNameMatches(item.title, name) ||
-            actressNameMatches(item.title, variant)) {
-          matches[_actressIdOf(item)] = item;
-        }
+      final matches = javbusActressMatches(page.items, candidates);
+      if (matches.length > 1) return false;
+      if (matches.length == 1) {
+        if (!context.mounted) return false;
+        final item = matches.first;
+        openPage<void>(
+          context,
+          (_) => JavbusActressPage(
+            store: store,
+            actressId: _actressIdOf(item),
+            name: item.title,
+            avatar: item.cover,
+          ),
+        );
+        return true;
       }
-      if (matches.isNotEmpty) break;
     } catch (_) {
-      // 呢個變體查唔到，試下一個。
+      // 呢個候選名查唔到，試下一個。
     }
   }
-  if (matches.length != 1 || !context.mounted) return false;
-  final item = matches.values.first;
-  openPage<void>(
-    context,
-    (_) => JavbusActressPage(
-      store: store,
-      actressId: _actressIdOf(item),
-      name: item.title,
-      avatar: item.cover,
-    ),
-  );
-  return true;
+  return false;
 }

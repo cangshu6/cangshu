@@ -166,3 +166,55 @@ func TestNativeDetailMetadataOnlyEmptyChapters(t *testing.T) {
 		}
 	}
 }
+
+// javbusListHost 回固定列表 HTML，驗 parseMovieList 封面改寫。
+type javbusListHost struct {
+	moduleTestHost
+	body string
+}
+
+func (host *javbusListHost) Fetch(_ context.Context, _ HTTPRequest) (HTTPResponse, error) {
+	return HTTPResponse{Status: 200, Body: []byte(host.body)}, nil
+}
+
+// 列表 thumb（147×200）要改寫做 /pics/cover/<code>_b.jpg 大圖，
+// 唔符合 thumb 形態嘅原樣保留；搜尋／女優作品／tag 列表共用
+// parseMovieList，呢度以 catalogPage 一併覆蓋。
+func TestJavBusListCoverLarge(t *testing.T) {
+	html := `<div id="waterfall">` +
+		`<a class="movie-box" href="https://www.javbus.com/ABC-123">` +
+		`<img src="https://www.javbus.com/pics/thumb/abc123.jpg" title="t1">` +
+		`<date>ABC-123</date><date>2026-01-01</date></a>` +
+		`<a class="movie-box" href="https://www.javbus.com/DEF-456">` +
+		`<img src="/pics/thumb/def456.jpg?v=2" title="t2">` +
+		`<date>DEF-456</date><date>2026-01-02</date></a>` +
+		`<a class="movie-box" href="https://www.javbus.com/GHI-789">` +
+		`<img src="https://www.javbus.com/pics/cover/ghi789_b.jpg" title="t3">` +
+		`<date>GHI-789</date><date>2026-01-03</date></a>` +
+		`<a class="movie-box" href="https://www.javbus.com/JKL-012">` +
+		`<img src="https://cdn.example.invalid/other/jkl012.png" title="t4">` +
+		`<date>JKL-012</date><date>2026-01-04</date></a></div>`
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := module.provider(&javbusListHost{body: html}).
+		CatalogPage(context.Background(), 1, "censored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"https://www.javbus.com/pics/cover/abc123_b.jpg",
+		"https://www.javbus.com/pics/cover/def456_b.jpg?v=2",
+		"https://www.javbus.com/pics/cover/ghi789_b.jpg",
+		"https://cdn.example.invalid/other/jkl012.png",
+	}
+	if len(items) != len(want) {
+		t.Fatalf("items = %d, want %d (%+v)", len(items), len(want), items)
+	}
+	for i := range want {
+		if items[i].Cover != want[i] {
+			t.Errorf("items[%d].Cover = %q, want %q", i, items[i].Cover, want[i])
+		}
+	}
+}

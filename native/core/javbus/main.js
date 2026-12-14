@@ -195,6 +195,17 @@ function requireContent(html, marker) {
 }
 
 // ---------- 解析（純函數，可獨立測試） ----------
+// 列表 img 係 /pics/thumb/<code>.jpg 細縮圖（147×200），直圖卡
+// 放大必糊；同一張圖嘅大版係 /pics/cover/<code>_b.jpg（800×536
+// 橫圖），列表直圖經 coverAlign right 裁右側主體。只改符合 thumb
+// 形態嘅 URL，唔符合（其他路徑／副檔名）原樣保留。
+function largeCover(url) {
+  return str(url).replace(
+    /\/pics\/thumb\/([^/?#]+)\.jpg(?=$|[?#])/i,
+    "/pics/cover/$1_b.jpg"
+  );
+}
+
 function parseMovieList(html) {
   var items = [];
   var re = /<a\b([^>]*\bclass="movie-box"[^>]*)>([\s\S]*?)<\/a>/g;
@@ -214,7 +225,7 @@ function parseMovieList(html) {
     }
     var img = /<img\b[^>]*>/i.exec(body);
     var title = img ? attrOf(img[0], "title") : "";
-    var cover = img ? absUrl(attrOf(img[0], "src")) : "";
+    var cover = img ? largeCover(absUrl(attrOf(img[0], "src"))) : "";
     var tags = [];
     var tagDiv = /class="item-tag">([\s\S]*?)<\/div>/.exec(body);
     if (tagDiv) {

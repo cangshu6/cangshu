@@ -12,6 +12,7 @@ import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../history/history_page.dart';
+import '../../javbus.dart';
 import '../javbus/javbus_pages.dart';
 import '../search/search_page.dart';
 import '../settings/settings_rows.dart';
@@ -129,8 +130,7 @@ class _FollowPageState extends State<FollowPage> {
       _tab = _FollowTab.library;
       _librarySource = sourceId;
       _libraryKindId =
-          SourceSite.byId(sourceId).effectiveLibraryKinds.firstOrNull?.id ??
-          '';
+          SourceSite.byId(sourceId).effectiveLibraryKinds.firstOrNull?.id ?? '';
       _source = '';
       _filter = '';
       _selection = null;
@@ -149,7 +149,8 @@ class _FollowPageState extends State<FollowPage> {
     if (kind != null && !kind.isFavorites) _ensureLive(_librarySource, kind);
   }
 
-  static String _liveKey(String source, String kindId) => '$source\u0000$kindId';
+  static String _liveKey(String source, String kindId) =>
+      '$source\u0000$kindId';
 
   void _ensureLive(String source, LibraryKind kind) {
     final key = _liveKey(source, kind.id);
@@ -325,8 +326,7 @@ class _FollowPageState extends State<FollowPage> {
     final query = rawQuery.trim().toLowerCase();
     if (query.isEmpty) return true;
     final sourceName = SourceSite.byId(item.source).name.toLowerCase();
-    return item.tag.toLowerCase().contains(query) ||
-        sourceName.contains(query);
+    return item.tag.toLowerCase().contains(query) || sourceName.contains(query);
   }
 
   static List<SourceSite> _tagSources(List<FavoriteTag> tags) {
@@ -347,11 +347,7 @@ class _FollowPageState extends State<FollowPage> {
     final wide = form == FormFactor.pad || form == FormFactor.window;
     final body = _section == 0
         ? _followBody(context)
-        : HistoryPage(
-            store: widget.store,
-            root: true,
-            embedded: true,
-          );
+        : HistoryPage(store: widget.store, root: true, embedded: true);
     return PopScope(
       canPop: _selection == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -446,7 +442,12 @@ class _FollowPageState extends State<FollowPage> {
       ),
     );
     return Padding(
-      padding: EdgeInsets.fromLTRB(wide ? 24 : 16, wide ? 10 : 6, wide ? 24 : 16, 2),
+      padding: EdgeInsets.fromLTRB(
+        wide ? 24 : 16,
+        wide ? 10 : 6,
+        wide ? 24 : 16,
+        2,
+      ),
       child: wide
           ? Align(
               alignment: Alignment.centerLeft,
@@ -480,51 +481,51 @@ class _FollowPageState extends State<FollowPage> {
                 ),
           child: Material(
             type: MaterialType.transparency,
-          child: InkWell(
-            key: ValueKey('library-$label'),
-            borderRadius: BorderRadius.circular(12),
-            onTap: onTap,
-            child: SizedBox(
-              height: 44,
-              child: Row(
-                children: [
-                  AnimatedContainer(
-                    duration: Motion.short,
-                    width: 3,
-                    height: 20,
-                    decoration: BoxDecoration(
-                      color: selected ? colors.primary : Colors.transparent,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    icon,
-                    size: 18,
-                    color: selected
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      zh(label),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: selected
-                            ? FontWeight.w800
-                            : FontWeight.w500,
-                        color: selected ? colors.primary : colors.onSurface,
+            child: InkWell(
+              key: ValueKey('library-$label'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: onTap,
+              child: SizedBox(
+                height: 44,
+                child: Row(
+                  children: [
+                    AnimatedContainer(
+                      duration: Motion.short,
+                      width: 3,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: selected ? colors.primary : Colors.transparent,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
+                    const SizedBox(width: 8),
+                    Icon(
+                      icon,
+                      size: 18,
+                      color: selected
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        zh(label),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: selected
+                              ? FontWeight.w800
+                              : FontWeight.w500,
+                          color: selected ? colors.primary : colors.onSurface,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ),
               ),
             ),
-          ),
           ),
         ),
       ),
@@ -595,9 +596,7 @@ class _FollowPageState extends State<FollowPage> {
       // 同步拉入），與本地追劇完全分開；主 tab 照舊顯示本地追劇。
       final shown = inLibrary
           ? [
-              for (final drama in widget.store.librarySiteItems(
-                _librarySource,
-              ))
+              for (final drama in widget.store.librarySiteItems(_librarySource))
                 if (matchesFollowTitle(drama, _query.text)) drama,
             ]
           : [
@@ -625,16 +624,6 @@ class _FollowPageState extends State<FollowPage> {
         shownTags: shownTags,
         selection: _selection?.intersection(activeIds),
       );
-      if (_tab == _FollowTab.actresses && javbusGateOpen(widget.store)) {
-        final wide = AppScope.formFactorOf(context) != FormFactor.phone;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _tabSwitch(view, inset: wide ? 24 : 16),
-            Expanded(child: JavbusFollowList(store: widget.store)),
-          ],
-        );
-      }
       return switch (AppScope.formFactorOf(context)) {
         FormFactor.phone => _phone(context, view),
         FormFactor.pad || FormFactor.window => _wide(context, view),
@@ -651,20 +640,30 @@ class _FollowPageState extends State<FollowPage> {
       _tab == _FollowTab.tags ? view.shownTags.isEmpty : view.shown.isEmpty;
 
   Widget _search({FocusNode? focusNode}) => SearchField(
-    hint: _tab == _FollowTab.tags ? '搜索收藏标签' : '搜索追剧',
+    hint: switch (_tab) {
+      _FollowTab.tags => '搜索收藏标签',
+      _FollowTab.actresses => '搜索女优',
+      _ => '搜索追剧',
+    },
     controller: _query,
     focusNode: focusNode,
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
-    matches: (query) async => _tab == _FollowTab.tags
+    matches: (query) async => _tab == _FollowTab.actresses
+        ? {
+            for (final follow in widget.store.actressFollows)
+              if (actressFollowMatches(follow.name, query)) follow.name,
+          }.toList()
+        : _tab == _FollowTab.tags
         ? {
             for (final item in widget.store.favoriteTags)
               if (_matchesTag(item, query)) item.tag,
           }.toList()
         : {
-            for (final drama in _tab == _FollowTab.library
-                ? widget.store.librarySiteItems(_librarySource)
-                : widget.store.favorites)
+            for (final drama
+                in _tab == _FollowTab.library
+                    ? widget.store.librarySiteItems(_librarySource)
+                    : widget.store.favorites)
               if (matchesFollowTitle(drama, query)) drama.title,
           }.toList(),
   );
@@ -741,9 +740,8 @@ class _FollowPageState extends State<FollowPage> {
     final message = failure != null
         ? '同步失败：$failure'
         : '同步完成：新增 $added、移除 $removed';
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(zh(message))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(zh(message))));
   }
 
   Widget _selectAll(_View view) {
@@ -796,60 +794,74 @@ class _FollowPageState extends State<FollowPage> {
     padding: EdgeInsets.fromLTRB(inset, 2, inset, 8),
     child: HorizontalScrollArrows(
       builder: (context, controller) => SingleChildScrollView(
-      controller: controller,
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        spacing: 8,
-        children: [
-          FocusRing(
-            radius: 999,
-            child: GlassChip(
-              key: const ValueKey('follow-tab-dramas'),
-              label: zh('追剧'),
-              badge: view.follows.isEmpty ? null : '${view.follows.length}',
-              selected: _tab == _FollowTab.dramas,
-              onTap: () => _switchTab(_FollowTab.dramas),
-            ),
-          ),
-          if (javbusGateOpen(widget.store))
+        controller: controller,
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          spacing: 8,
+          children: [
             FocusRing(
               radius: 999,
               child: GlassChip(
-                key: const ValueKey('follow-tab-actresses'),
-                label: zh('女优'),
-                badge: widget.store.actressFollows.isEmpty
-                    ? null
-                    : '${widget.store.actressFollows.length}',
-                selected: _tab == _FollowTab.actresses,
-                onTap: () => _switchTab(_FollowTab.actresses),
+                key: const ValueKey('follow-tab-dramas'),
+                label: zh('追剧'),
+                badge: view.follows.isEmpty ? null : '${view.follows.length}',
+                selected: _tab == _FollowTab.dramas,
+                onTap: () => _switchTab(_FollowTab.dramas),
               ),
             ),
-          FocusRing(
-            radius: 999,
-            child: GlassChip(
-              key: const ValueKey('follow-tab-tags'),
-              label: zh('收藏标签'),
-              badge: view.tags.isEmpty ? null : '${view.tags.length}',
-              selected: _tab == _FollowTab.tags,
-              onTap: () => _switchTab(_FollowTab.tags),
-            ),
-          ),
-          for (final site in _librarySites)
+            if (javbusGateOpen(widget.store))
+              FocusRing(
+                radius: 999,
+                child: GlassChip(
+                  key: const ValueKey('follow-tab-actresses'),
+                  label: zh('女优'),
+                  badge: widget.store.actressFollows.isEmpty
+                      ? null
+                      : '${widget.store.actressFollows.length}',
+                  selected: _tab == _FollowTab.actresses,
+                  onTap: () => _switchTab(_FollowTab.actresses),
+                ),
+              ),
             FocusRing(
               radius: 999,
               child: GlassChip(
-                key: ValueKey('follow-tab-library-${site.id}'),
-                label: zh('${site.displayName} 收藏'),
-                selected:
-                    _tab == _FollowTab.library && _librarySource == site.id,
-                onTap: () => _switchLibraryTab(site.id),
+                key: const ValueKey('follow-tab-tags'),
+                label: zh('收藏标签'),
+                badge: view.tags.isEmpty ? null : '${view.tags.length}',
+                selected: _tab == _FollowTab.tags,
+                onTap: () => _switchTab(_FollowTab.tags),
               ),
             ),
-        ],
-      ),
+            for (final site in _librarySites)
+              FocusRing(
+                radius: 999,
+                child: GlassChip(
+                  key: ValueKey('follow-tab-library-${site.id}'),
+                  label: zh('${site.displayName} 收藏'),
+                  selected:
+                      _tab == _FollowTab.library && _librarySource == site.id,
+                  onTap: () => _switchLibraryTab(site.id),
+                ),
+              ),
+          ],
+        ),
       ),
     ),
   );
+
+  int get _shownActressCount => widget.store.actressFollows
+      .where((follow) => actressFollowMatches(follow.name, _query.text))
+      .length;
+
+  /// 各格大標題跟返自己格名：追劇／女優／收藏標籤／模組收藏，
+  /// 數量跟搜尋過濾後嘅顯示數（同追劇格一致）。
+  String _headerTitle(_View view, {bool wide = false}) => switch (_tab) {
+    _FollowTab.dramas =>
+      wide ? '我的追剧 · ${view.shown.length}' : '追剧 · ${view.shown.length}',
+    _FollowTab.actresses => '女优 · $_shownActressCount',
+    _FollowTab.tags => '收藏标签 · ${view.shownTags.length}',
+    _FollowTab.library => _libraryTitle(view),
+  };
 
   String _libraryTitle(_View view) {
     final name = SourceSite.byId(_librarySource).name;
@@ -881,8 +893,7 @@ class _FollowPageState extends State<FollowPage> {
         ],
         selected: {_currentKind?.id ?? kinds.first.id},
         showSelectedIcon: false,
-        onSelectionChanged: (selection) =>
-            _switchLibraryKind(selection.first),
+        onSelectionChanged: (selection) => _switchLibraryKind(selection.first),
       ),
     );
   }
@@ -946,7 +957,8 @@ class _FollowPageState extends State<FollowPage> {
     if (view.sources.length < 2) return null;
     final chips = [
       _sourceChip('', '全部', view),
-      for (final site in view.sources) _sourceChip(site.id, site.displayName, view),
+      for (final site in view.sources)
+        _sourceChip(site.id, site.displayName, view),
     ];
     if (scroll) {
       return HorizontalScrollArrows(
@@ -982,14 +994,11 @@ class _FollowPageState extends State<FollowPage> {
               child: selection == null
                   ? PageHeader(
                       key: const ValueKey(false),
-                      title: _tab == _FollowTab.dramas
-                          ? '追剧 · ${view.shown.length}'
-                          : _tab == _FollowTab.library
-                          ? _libraryTitle(view)
-                          : '追剧',
+                      title: _headerTitle(view),
                       actions: [
                         ?_syncButton(),
-                        if (_tab != _FollowTab.library)
+                        if (_tab != _FollowTab.library &&
+                            _tab != _FollowTab.actresses)
                           _editButtonFor(view, icon: false),
                       ],
                     )
@@ -1054,11 +1063,7 @@ class _FollowPageState extends State<FollowPage> {
                             children: [
                               Expanded(
                                 child: _title(
-                                  _tab == _FollowTab.dramas
-                                      ? '我的追剧 · ${view.shown.length}'
-                                      : _tab == _FollowTab.library
-                                      ? _libraryTitle(view)
-                                      : '追剧',
+                                  _headerTitle(view, wide: true),
                                   24,
                                 ),
                               ),
@@ -1071,7 +1076,9 @@ class _FollowPageState extends State<FollowPage> {
                                   child: _search(),
                                 ),
                               ?_syncButton(),
-                              if (_tab != _FollowTab.library) _editButtonFor(view),
+                              if (_tab != _FollowTab.library &&
+                                  _tab != _FollowTab.actresses)
+                                _editButtonFor(view),
                             ],
                           ),
                         )
@@ -1099,8 +1106,7 @@ class _FollowPageState extends State<FollowPage> {
           ),
           _tabSwitch(view, inset: 24),
           if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 24),
-          if (_tab == _FollowTab.dramas)
-            _filterChips(inset: 24),
+          if (_tab == _FollowTab.dramas) _filterChips(inset: 24),
           ?_sources(view, inset: 24),
         ],
       ),
@@ -1162,7 +1168,9 @@ class _FollowPageState extends State<FollowPage> {
                                 ),
                               const Spacer(),
                               ?_syncButton(),
-                              if (_tab != _FollowTab.library) _editButtonFor(view),
+                              if (_tab != _FollowTab.library &&
+                                  _tab != _FollowTab.actresses)
+                                _editButtonFor(view),
                             ]
                           : [
                               Expanded(
@@ -1177,8 +1185,7 @@ class _FollowPageState extends State<FollowPage> {
                   ),
                 ),
               ),
-            if (_tab == _FollowTab.dramas)
-              _filterChips(inset: televisionInset),
+            if (_tab == _FollowTab.dramas) _filterChips(inset: televisionInset),
             ?_sources(view, inset: televisionInset),
           ],
         ),
@@ -1309,6 +1316,29 @@ class _FollowPageState extends State<FollowPage> {
     double top = 0,
     required List<Widget> header,
   }) {
+    if (_tab == _FollowTab.actresses) {
+      // 女優格同其他格同一套 header（大標題＋chips＋搜尋框），
+      // 下面先係頭像列表；搜尋關鍵字過濾列表。
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: top),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: header,
+            ),
+          ),
+          Expanded(
+            child: JavbusFollowList(
+              store: widget.store,
+              query: _query.text,
+              inset: inset,
+            ),
+          ),
+        ],
+      );
+    }
     if (_tab == _FollowTab.library) {
       final kind = _currentKind;
       if (kind != null && !kind.isFavorites) {
@@ -1440,9 +1470,9 @@ class _FollowPageState extends State<FollowPage> {
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w500,
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                               ),
                             ],
@@ -1491,8 +1521,9 @@ class _FollowPageState extends State<FollowPage> {
                             drama,
                             tile,
                             view.selection,
-                            focusNode:
-                                drama == first ? widget.entryFocus : null,
+                            focusNode: drama == first
+                                ? widget.entryFocus
+                                : null,
                           ),
                         ),
                       );
