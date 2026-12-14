@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:duanju_app/javbus.dart';
+import 'package:duanju_app/app_update.dart';
 import 'package:duanju_app/cast_avatar.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/module_errors.dart';
@@ -68,6 +69,12 @@ void main() {
       expect(actressDisplayName('三上悠亜，三上悠亞'), '三上悠亜');
       expect(actressDisplayName('椎名ゆな'), '椎名ゆな');
       expect(actressDisplayName(''), '');
+    });
+    test('對外版本剝走內部 build 號', () {
+      expect(displayAppVersion('2.0.0+221'), '2.0.0');
+      expect(displayAppVersion('2.0.1+222'), '2.0.1');
+      expect(displayAppVersion('2.0.0'), '2.0.0');
+      expect(baseBuildNumber('221'), 221);
     });
     test('限流錯誤唔當登入', () {
       expect(isRateLimitError('HTTP 503 请求太频繁'), isTrue);

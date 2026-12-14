@@ -38,7 +38,9 @@ int baseBuildNumber(String buildNumber) =>
 
 int? _cachedBuildNumber;
 
-/// App build 號（pubspec +197 嗰個數字），同步伺服器逼更新檢查用。
+/// App 內部 build 號（pubspec +221 嗰個數字），同步伺服器
+/// 逼更新門檻用，唔對外顯示。對外版本號係 2.0.0、2.0.1…
+/// 咁落去，build 號照遞增（221、222…）。
 /// 第一次攞要行 platform channel，之後用快取；攞唔到回 0
 ///（伺服器開咗檢查嗰陣會當成未知版本拒絕）。
 Future<int> currentBuildNumber() async {
@@ -52,7 +54,15 @@ Future<int> currentBuildNumber() async {
   }
 }
 
+/// 完整內部版本（例如 2.0.0+221）：更新檢查比較用，build 號
+/// 係比較基準（舊版 1.1.0+220 < 2.0.0+221，認到新版）。
+/// 唔好直接顯示俾用戶，顯示用 [displayAppVersion]。
 Future<String> currentAppVersion() async {
   final info = await PackageInfo.fromPlatform();
   return '${info.version}+${baseBuildNumber(info.buildNumber)}';
 }
+
+/// 對外顯示版本：剝走內部 build 號（2.0.0+221 → 2.0.0）。
+/// App 介面／關於頁／更新提示只顯示呢個。
+String displayAppVersion(String version) =>
+    version.trim().split('+').first;

@@ -118,9 +118,13 @@ Future<_UpdateChoice?> _askUpdate(
   return showDialog<_UpdateChoice>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: Text(zh('发现新版本 ${update.version}')),
+      title: Text(zh('发现新版本 ${displayAppVersion(update.version)}')),
       content: Text(
-        manual ? zh('当前版本 $current。') : zh('当前版本 $current。选「不再提醒」后可在设置 › 关于中重新打开检查更新。'),
+        manual
+            ? zh('当前版本 ${displayAppVersion(current)}。')
+            : zh(
+                '当前版本 ${displayAppVersion(current)}。选「不再提醒」后可在设置 › 关于中重新打开检查更新。',
+              ),
       ),
       actions: [
         for (final (choice, label) in [
