@@ -389,21 +389,19 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	return drama.DisplayTitle(), chapters, err
 }
 
-// repairJavBusCover：舊版無碼封面 URL 係 www.javbus.com/imgs/
-// thumbs|cover/...（實測 404，真檔喺 /pics/ 之下）。目錄快取/
-// 追劇/歷史入面嘅舊 URL 讀出嗰陣即時正規化，唔使等快取過期。
+// repairJavBusCover：無碼封面 /imgs/thumbs|cover/<id> 嘅 id
+// 空間同有碼 /pics/ 唔同（實測無碼 121026_001 id 22xy 嘅
+// /pics/cover/22xy_b.jpg 係另一部有碼作品），而 /imgs/ 本身
+// 回 404。舊快取／歷史入面嘅 /imgs/ 封面一律清走，寧願
+// placeholder 都唔好出錯圖。有碼縮圖改大圖同 JS 一致。
 func repairJavBusCover(cover string) string {
-	for _, pair := range [][2]string{
-		{"/imgs/thumbs/", "/pics/thumb/"},
-		{"/imgs/cover/", "/pics/cover/"},
-	} {
-		if index := strings.Index(cover, pair[0]); index >= 0 &&
-			strings.Contains(cover[:index], "javbus.com") {
-			cover = cover[:index] + pair[1] + cover[index+len(pair[0]):]
-			break
-		}
+	if strings.Contains(cover, "javbus.com") &&
+		(strings.Contains(cover, "/imgs/thumbs/") ||
+			strings.Contains(cover, "/imgs/cover/") ||
+			strings.Contains(cover, "/imgs/sample/") ||
+			strings.Contains(cover, "/imgs/bigsample/")) {
+		return ""
 	}
-	// 縮圖再改大圖，同 JS largeCover 一致。
 	if index := strings.Index(cover, "/pics/thumb/"); index >= 0 &&
 		strings.Contains(cover[:index], "javbus.com") &&
 		strings.HasSuffix(strings.SplitN(cover, "?", 2)[0], ".jpg") {

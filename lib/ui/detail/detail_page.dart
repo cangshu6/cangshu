@@ -1917,7 +1917,7 @@ class _DetailPageState extends State<DetailPage> {
                           const SizedBox(height: 6),
                           Text(
                             zhContent(member.name),
-                            maxLines: 1,
+                            maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: TextStyle(

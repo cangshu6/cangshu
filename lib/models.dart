@@ -580,10 +580,7 @@ class CatalogCategory {
   final String name;
   final bool local;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
-      CatalogCategory(
-        stringValue(json['id']),
-        stringOr(json['name'], '全部'),
-      );
+      CatalogCategory(stringValue(json['id']), stringOr(json['name'], '全部'));
 }
 
 class CatalogFilterOption {
@@ -591,10 +588,7 @@ class CatalogFilterOption {
   final String id;
   final String name;
   factory CatalogFilterOption.fromJson(Map<String, dynamic> json) =>
-      CatalogFilterOption(
-        stringValue(json['id']),
-        stringValue(json['name']),
-      );
+      CatalogFilterOption(stringValue(json['id']), stringValue(json['name']));
 }
 
 class CatalogFilterGroup {
@@ -603,14 +597,10 @@ class CatalogFilterGroup {
   final String name;
   final List<CatalogFilterOption> options;
   factory CatalogFilterGroup.fromJson(Map<String, dynamic> json) =>
-      CatalogFilterGroup(
-        stringValue(json['id']),
-        stringValue(json['name']),
-        [
-          for (final row in listValue(json['options']))
-            if (row is Map) CatalogFilterOption.fromJson(mapValue(row)),
-        ],
-      );
+      CatalogFilterGroup(stringValue(json['id']), stringValue(json['name']), [
+        for (final row in listValue(json['options']))
+          if (row is Map) CatalogFilterOption.fromJson(mapValue(row)),
+      ]);
 }
 
 int intValue(Object? value) =>
@@ -663,6 +653,7 @@ class Drama {
     this.seriesTitle = '',
     this.seriesSeasons = 0,
     this.peers = const [],
+    this.images = const [],
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -719,6 +710,9 @@ class Drama {
   /// 舊快照保留，界面會把帶 peers 的條目展開成獨立卡。
   /// 只存在于搜索会话的快照里，不写进 toJson（不进本机存储）。
   final List<Drama> peers;
+  // 模組在 detail() 回傳的劇照 URL 列表（可選）：詳情頁封面下
+  // 橫碌顯示、撳入全屏左右滑。未申報時為空。
+  final List<String> images;
   String get releaseLabel => zh(switch (releaseStatus) {
     'finished' || 'completed' => '已完结',
     'ongoing' => '连载中',
@@ -766,6 +760,10 @@ class Drama {
       for (final row in listValue(json['peers']))
         if (row is Map) Drama.fromJson(mapValue(row)),
     ],
+    images: [
+      for (final row in listValue(json['images']))
+        if (stringValue(row).isNotEmpty) stringValue(row),
+    ],
   );
   Map<String, dynamic> toJson() => {
     'metadataSchema': 1,
@@ -793,6 +791,7 @@ class Drama {
     if (novel) 'novel': true,
     if (seriesId.isNotEmpty) 'seriesId': seriesId,
     if (seriesTitle.isNotEmpty) 'seriesTitle': seriesTitle,
+    if (images.isNotEmpty) 'images': images,
   };
 
   Drama copyWith({
@@ -803,8 +802,7 @@ class Drama {
     bool? novel,
     int? seriesSeasons,
     List<Drama>? peers,
-  }) =>
-      Drama(
+  }) => Drama(
     id: id,
     source: source,
     sourceId: sourceId,
@@ -831,6 +829,7 @@ class Drama {
     seriesTitle: seriesTitle,
     seriesSeasons: seriesSeasons ?? this.seriesSeasons,
     peers: peers ?? this.peers,
+    images: images,
   );
 
   Drama merge(Drama fresh) {

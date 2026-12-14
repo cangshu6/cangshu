@@ -86,6 +86,10 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		{ID: "censored", Name: "有碼"},
 		{ID: "uncensored", Name: "無碼"},
 		{ID: "actresses", Name: "女優"},
+		{ID: "actresses-uncensored", Name: "無碼女優"},
+		{ID: "rank:daily", Name: "排行榜"},
+		{ID: "series-index", Name: "系列"},
+		{ID: "makers-index", Name: "片商"},
 	}
 	if len(categories) != len(want) {
 		t.Fatalf("categories = %+v", categories)
@@ -370,7 +374,10 @@ func (host *javbusURLHost) Fetch(_ context.Context, request HTTPRequest) (HTTPRe
 		return HTTPResponse{Status: 200, Body: []byte(
 			`<title> DV-1494 t | JavDB </title>` +
 				`<img class="video-cover" src="https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg">` +
-				`<div class="panel-block"><strong>番號:</strong><span class="value">DV-1494</span></div>`)}, nil
+				`<div class="panel-block"><strong>番號:</strong><span class="value">DV-1494</span></div>` +
+				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_1.jpg">` +
+				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg">` +
+				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg">`)}, nil
 	case strings.Contains(request.URL, "/uncensored"):
 		return HTTPResponse{Status: 200, Body: []byte(
 			`<div id="waterfall"><a class="movie-box" href="https://www.javbus.com/121026_001">` +
@@ -387,12 +394,13 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	host := &javbusURLHost{}
 	provider := module.provider(host)
 
-	// 無碼列表封面正規化做 /pics/cover/<id>_b.jpg。
+	// 無碼封面 /imgs/ id 空間同有碼 /pics/ 撞名（22xy 嘅
+	// /pics/cover 係另一部作品），一律回空唔出錯圖。
 	items, _, err := provider.CatalogPage(context.Background(), 1, "uncensored")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("uncensored items=%+v err=%v urls=%v", items, err, host.urls)
 	}
-	if got := items[0].Cover.(string); got != "https://www.javbus.com/pics/cover/22xy_b.jpg" {
+	if got := items[0].Cover.(string); got != "" {
 		t.Fatalf("uncensored cover = %q", got)
 	}
 
@@ -405,25 +413,29 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 		t.Fatalf("actresses url = %v", host.urls)
 	}
 
-	// filter：全部+含字幕、熱播單頁 hasMore=false。
+	// filter：含字幕、排行榜日榜單頁 hasMore=false。
 	if _, _, err := provider.CatalogPage(context.Background(), 1, "censored|sub"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(host.urls[len(host.urls)-1], "javdb.com/censored?vft=2") {
 		t.Fatalf("censored|sub url = %v", host.urls)
 	}
-	_, hasMore, err = provider.CatalogPage(context.Background(), 1, "censored|hot")
+	_, hasMore, err = provider.CatalogPage(context.Background(), 1, "rank:daily")
 	if err != nil || hasMore {
-		t.Fatalf("hot hasMore=%v err=%v urls=%v", hasMore, err, host.urls)
+		t.Fatalf("rank hasMore=%v err=%v urls=%v", hasMore, err, host.urls)
 	}
 	if !strings.Contains(host.urls[len(host.urls)-1], "/rankings/movies?p=daily&t=censored") {
-		t.Fatalf("hot url = %v", host.urls)
+		t.Fatalf("rank url = %v", host.urls)
 	}
 
 	// 女優作品點入：sourceId 帶 video id 直接攞詳情，唔靠搜尋。
 	detail, _, err := provider.Detail(context.Background(), "DV-1494|v:ZN3EA")
 	if err != nil || detail.SourceID != "DV-1494" {
 		t.Fatalf("detail = %+v err=%v urls=%v", detail, err, host.urls)
+	}
+	if len(detail.Images) != 2 ||
+		detail.Images[0] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg" {
+		t.Fatalf("detail images = %v", detail.Images)
 	}
 	for _, u := range host.urls {
 		if strings.Contains(u, "/search?q=DV-1494") {
@@ -439,11 +451,16 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	if got := nativeCoverReferer(downloader, "javbus", "https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg"); got != "https://javdb.com/" {
 		t.Fatalf("javdb referer = %q", got)
 	}
-	if got := repairJavBusCover("https://www.javbus.com/imgs/thumbs/22xy.jpg"); got != "https://www.javbus.com/pics/cover/22xy_b.jpg" {
+	// 無碼 /imgs/ id 空間同有碼 /pics/ 撞名，正規化會出錯圖，
+	// 一律清走（placeholder 好過錯圖）。
+	if got := repairJavBusCover("https://www.javbus.com/imgs/thumbs/22xy.jpg"); got != "" {
 		t.Fatalf("repair thumbs = %q", got)
 	}
-	if got := repairJavBusCover("https://www.javbus.com/imgs/cover/22xy_b.jpg"); got != "https://www.javbus.com/pics/cover/22xy_b.jpg" {
+	if got := repairJavBusCover("https://www.javbus.com/imgs/cover/22xy_b.jpg"); got != "" {
 		t.Fatalf("repair cover = %q", got)
+	}
+	if got := repairJavBusCover("https://www.javbus.com/pics/thumb/cr2q.jpg"); got != "https://www.javbus.com/pics/cover/cr2q_b.jpg" {
+		t.Fatalf("repair pics thumb = %q", got)
 	}
 	if got := javbusCoverFallback("https://www.javbus.com/pics/cover/22xy_b.jpg"); got != "https://www.javbus.com/pics/thumb/22xy.jpg" {
 		t.Fatalf("fallback = %q", got)

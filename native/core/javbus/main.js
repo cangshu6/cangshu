@@ -271,8 +271,15 @@ function requireContent(html, marker) {
 // 做絕對 /pics/cover/<id>_b.jpg；唔符合嘅 URL 原樣保留。
 function largeCover(url) {
   var value = str(url).trim();
-  var match = /\/(?:pics\/thumb|imgs\/thumbs)\/([^/?#]+)\.jpg(?=$|[?#])/i.exec(value) ||
-    /\/imgs\/cover\/([^/?#]+)_b\.jpg(?=$|[?#])/i.exec(value);
+  // 無碼 /imgs/thumbs|cover/<id> 嘅 id 空間同有碼 /pics/ 唔同：
+  // 實測 2026-12-14 無碼 121026_001 縮圖 id 22xy，正規化做
+  // /pics/cover/22xy_b.jpg 出嘅係另一部有碼作品（VNDS-974），
+  // 而 /imgs/ 本身喺 www.javbus.com 回 404。寧願無封面
+  // （placeholder）都唔好出錯圖，所以 /imgs/ 封面一律回空。
+  if (/\/imgs\/(?:thumbs|cover|sample|bigsample)\//i.test(value)) {
+    return "";
+  }
+  var match = /\/pics\/thumb\/([^/?#]+)\.jpg(?=$|[?#])/i.exec(value);
   if (!match) {
     return value;
   }
@@ -341,10 +348,12 @@ function parseActressList(html) {
   while ((match = re.exec(html)) !== null) {
     var href = attrOf(match[1], "href");
     var ref = refOfHref(href);
-    if (!ref || ref.kind !== "star" || seen[ref.id]) {
+    if (!ref || (ref.kind !== "star" && ref.kind !== "uncensored-star") ||
+        seen[ref.kind + ":" + ref.id]) {
       continue;
     }
-    seen[ref.id] = true;
+    seen[ref.kind + ":" + ref.id] = true;
+    var starId = ref.kind === "uncensored-star" ? "u-" + ref.id : ref.id;
     var body = match[2];
     var img = /<img\b[^>]*>/i.exec(body);
     var name = img ? attrOf(img[0], "title") : "";
@@ -352,13 +361,13 @@ function parseActressList(html) {
       // searchstar 個名夾住 button，剝走 button 先取文字。
       name = textOf(body.replace(/<button[\s\S]*?<\/button>/g, ""));
     }
-    var sourceId = "actress:" + ref.id;
+    var sourceId = "actress:" + starId;
     var item = {
       id: host.dramaId(sourceId),
       source: host.source,
       sourceId: sourceId,
-      title: name || ref.id,
-      name: name || ref.id,
+      title: name || starId,
+      name: name || starId,
       cover: img ? cleanAvatar(attrOf(img[0], "src")) : "",
       onlineDate: "",
       remark: "",
@@ -468,7 +477,23 @@ function parseDetail(html, slug) {
     void castEnd;
   }
 
-  return { title: title, cover: cover, fields: fields, genres: genres, cast: cast, slug: slug };
+  // 劇照：/pics/sample/<id>_<n>.jpg（有碼公開）；無碼
+  // /imgs/sample 404，largeCover 同理回空，唔出錯圖。
+  var images = [];
+  var imgSeen = {};
+  var sampleRe = /href="(\/pics\/sample\/[^"]+_(\d+)\.jpg)"/g;
+  var sample;
+  while ((sample = sampleRe.exec(html)) !== null) {
+    if (imgSeen[sample[1]]) continue;
+    imgSeen[sample[1]] = true;
+    images.push({ n: Number(sample[2]), url: absUrl(sample[1]) });
+  }
+  images.sort(function (a, b) { return a.n - b.n; });
+  return {
+    title: title, cover: cover, fields: fields, genres: genres,
+    cast: cast, slug: slug,
+    images: images.map(function (row) { return row.url; })
+  };
 }
 
 function parseStar(html, starId) {
@@ -503,7 +528,11 @@ function categories() {
   return [
     { id: "censored", name: "有碼" },
     { id: "uncensored", name: "無碼" },
-    { id: "actresses", name: "女優" }
+    { id: "actresses", name: "女優" },
+    { id: "actresses-uncensored", name: "無碼女優" },
+    { id: "rank:daily", name: "排行榜" },
+    { id: "series-index", name: "系列" },
+    { id: "makers-index", name: "片商" }
   ];
 }
 
@@ -511,12 +540,16 @@ var LIST_KINDS = { genre: 1, studio: 1, label: 1, series: 1, director: 1, star: 
 
 function validCategory(category) {
   var cat = str(category).trim();
-  if (!cat || cat === "actresses") {
+  if (!cat || cat === "actresses" || cat === "actresses-uncensored" ||
+      cat === "makers-index" || cat === "series-index") {
     return true;
   }
-  // 番號列表 filter：分類（全部/有碼/無碼/FC2）加可選後綴
-  // |sub（含字幕）或 |hot（熱播），例如 censored|sub、all|hot。
-  if (/^(censored|uncensored|fc2)(\|(sub|hot))?$/.test(cat) || cat === "rank:censored") {
+  // 番號列表 filter：有碼加可選後綴 |sub（含字幕）|review
+  // （含短評）|date（發布日期排序），可組合 sub+date；無碼
+  // 基本分類。FC2／熱播要登入，已刪走唔再係合法分類。
+  if (/^censored(\|(sub|review|date)(\+(sub|review|date))?)?$/.test(cat) ||
+      cat === "uncensored" ||
+      /^rank:(daily|weekly|monthly|fanza)$/.test(cat)) {
     return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
@@ -544,6 +577,12 @@ function catalogPath(page, category) {
   if (cat === "actresses") {
     return { path: page > 1 ? "/actresses/" + page : "/actresses", actresses: true };
   }
+  if (cat === "actresses-uncensored") {
+    return {
+      path: page > 1 ? "/uncensored/actresses/" + page : "/uncensored/actresses",
+      actresses: true
+    };
+  }
   if (cat.indexOf("searchstar:") === 0) {
     var name = cat.slice("searchstar:".length).trim();
     if (!name || page > 1) {
@@ -554,6 +593,11 @@ function catalogPath(page, category) {
   var actor = /^actor:([A-Za-z0-9_-]+)$/.exec(cat);
   if (actor) {
     cat = "star:" + actor[1];
+  }
+  var uStar = /^star:u-([A-Za-z0-9_-]+)$/.exec(cat);
+  if (uStar) {
+    var uBase = "/uncensored/star/" + uStar[1];
+    return { path: page > 1 ? uBase + "/" + page : uBase, actresses: false };
   }
   var match = /^(uncensored-)?([a-z]+):([A-Za-z0-9_-]+)$/.exec(cat);
   if (match && LIST_KINDS[match[2]]) {
@@ -571,9 +615,11 @@ function catalogPage(page, category) {
     try {
       var dbHtml = fetchDB(dbTarget.path);
       if (dbHtml === null) return { items: [], hasMore: false };
-      var dbItems = dbTarget.actresses
-        ? parseDBActresses(dbHtml)
-        : parseDBList(dbHtml);
+      var dbItems = dbTarget.index
+        ? parseDBIndex(dbHtml, dbTarget.index)
+        : dbTarget.actresses
+          ? parseDBActresses(dbHtml)
+          : parseDBList(dbHtml);
       if (dbItems.length > 0 || current > 1) {
         return {
           items: dbItems,
@@ -585,11 +631,6 @@ function catalogPage(page, category) {
     } catch (error) {
       // db- 女優/片商等 JavBus 無對應 id，唔可以跌返錯頁。
       if (/:(db-)/.test(str(category))) throw error;
-      // FC2 列表 JavDB 要登入、JavBus 無 FC2 目錄，冇公開後備：
-      // 出明確錯誤（UI chip 已停用，呢度係防舊 category 殘留）。
-      if (str(category).split("|")[0] === "fc2" && error && error.loginwall) {
-        throw new Error("FC2 列表需要登入 JavDB，暂时无法读取");
-      }
     }
   }
   var target = catalogPath(current, category);
@@ -691,12 +732,16 @@ function detail(sourceId) {
     if (!/^[A-Za-z0-9_-]+$/.test(starId)) {
       throw new Error("JavBus 女优 ID 无效");
     }
-    var starHtml = fetchPage("/star/" + starId, 'class="pb10"');
+    // 無碼女優 id 帶 u- 前綴，行 /uncensored/star/<id>。
+    var starPath = starId.indexOf("u-") === 0
+      ? "/uncensored/star/" + starId.slice(2)
+      : "/star/" + starId;
+    var starHtml = fetchPage(starPath, 'class="pb10"');
     if (starHtml === null) {
       throw new Error("JavBus 找不到这位女优");
     }
     requireContent(starHtml, 'class="pb10"');
-    var star = parseStar(starHtml, starId);
+    var star = parseStar(starHtml, starId.replace(/^u-/, ""));
     var bio = star.lines.join("\n");
     return {
       drama: {
@@ -810,6 +855,49 @@ function detail(sourceId) {
       }
     }
   }
+  // JavBus 後備攞到嘅可能係空殼（實測 SIRO-5687：發行日期
+  // 0000-00-00、長度 0 分鐘、其餘欄位冇，JavDB 網頁有齊）：
+  // 欄位太少／假日期嗰陣再試一次 JavDB（搜尋＋詳情），
+  // 成功就用 JavDB，唔好將空殼當詳情交出去。
+  var fieldCount = parsed
+    ? Object.keys(parsed.fields).filter(function (key) {
+        var value = parsed.fields[key].value;
+        return value && value !== "0000-00-00" &&
+          !/^0\s*分/.test(value);
+      }).length
+    : 0;
+  var hasPlaceholder = parsed && Object.keys(parsed.fields).some(
+    function (key) {
+      var value = parsed.fields[key].value;
+      return value === "0000-00-00" || /^0\s*分/.test(value || "");
+    }
+  );
+  if (parsed && (hasPlaceholder || fieldCount === 0)) {
+    try {
+      var retryHtml = fetchDB(
+        "/search?q=" + encodeURIComponent(sid) + "&f=all"
+      );
+      if (retryHtml !== null) {
+        var retryRe = /<a\b[^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*>([\s\S]*?)<\/a>/g;
+        var retryItem;
+        while ((retryItem = retryRe.exec(retryHtml)) !== null) {
+          var retryCode = /class="video-title"><strong>([^<]+)<\/strong>/.exec(retryItem[2]);
+          if (retryCode && normCode(textOf(retryCode[1])) === normCode(sid)) {
+            var retryDetail = fetchDB("/v/" + retryItem[1]);
+            if (retryDetail !== null) {
+              var retryParsed = parseDBDetail(retryDetail);
+              if (Object.keys(retryParsed.fields).length > fieldCount) {
+                parsed = retryParsed;
+              }
+            }
+            break;
+          }
+        }
+      }
+    } catch (error) {
+      // 重試失敗照出後備結果（空值下面會剔走）。
+    }
+  }
   if (!parsed) {
     throw new Error("找不到这部作品，请稍后再试");
   }
@@ -841,7 +929,9 @@ function detail(sourceId) {
     ["score", "評分"]
   ].forEach(function (pair) {
     var field = fields[pair[0]];
-    if (field && field.value) {
+    // 空殼假值唔顯示：0000-00-00 日期、0 分鐘長度。
+    if (field && field.value && field.value !== "0000-00-00" &&
+        !/^0\s*分/.test(field.value)) {
       lines.push(pair[1] + ": " + field.value);
     }
   });
@@ -855,7 +945,11 @@ function detail(sourceId) {
       title: parsed.title || code || sid,
       name: parsed.title || code || sid,
       cover: parsed.cover,
-      onlineDate: fields.releaseDate ? fields.releaseDate.value : "",
+      images: parsed.images || [],
+      onlineDate: fields.releaseDate &&
+          fields.releaseDate.value !== "0000-00-00"
+        ? fields.releaseDate.value
+        : "",
       tags: tags,
       remark: code,
       badge: code,
@@ -1107,33 +1201,49 @@ function dbCatalogPath(page, category) {
   // 無碼跌返 JavBus，FC2 無公開後備（catalogPage 出明確錯誤，
   // UI chip 停用唔俾揀入死路）。含字幕+熱播唔可組合（排行榜
   // 無 vft），hot 優先，UI 嗰邊互斥。
-  if (cat === "rank:censored") {
+  // 排行榜（實測 2026-12-14 全部公開）：有碼日／週／月榜
+  // /rankings/movies?p=daily|weekly|monthly&t=censored（60 項
+  // 單頁）、FANZA 成人獎 /rankings/fanza_award。熱播／TOP250／
+  // 無碼榜／FC2 榜要登入，UI 已刪走唔出 chip。
+  var rank = /^rank:(daily|weekly|monthly|fanza)$/.exec(cat);
+  if (rank) {
     if (page > 1) return { empty: true };
     return {
-      path: "/rankings/movies?p=daily&t=censored",
+      path: rank[1] === "fanza"
+        ? "/rankings/fanza_award"
+        : "/rankings/movies?p=" + rank[1] + "&t=censored",
       actresses: false,
       single: true
     };
   }
-  if (cat === "censored" || cat === "fc2") {
-    if (filter === "hot" && cat !== "fc2") {
-      if (page > 1) return { empty: true };
-      return {
-        path: "/rankings/movies?p=daily&t=censored",
-        actresses: false,
-        single: true
-      };
-    }
-    var base = "/" + cat;
-    var params = filter === "sub" ? "vft=2" : "vft=1&vst=1";
-    if (page > 1) params += "&page=" + page;
-    return { path: base + "?" + params, actresses: false };
+  // 有碼 filter（實測）：含字幕 vft=2、含短評 vft=3、發布日期
+  // 排序 vst=1，可組合（vft=2&vst=1）；可播放／磁鏈相關唔做。
+  // 無碼／FC2 列表要登入：無碼跌返 JavBus，FC2 已刪走。
+  if (cat === "censored") {
+    var flags = filter ? filter.split("+") : [];
+    var params = [];
+    if (flags.indexOf("sub") >= 0) params.push("vft=2");
+    else if (flags.indexOf("review") >= 0) params.push("vft=3");
+    else if (flags.indexOf("date") >= 0) params.push("vft=1");
+    if (flags.indexOf("date") >= 0) params.push("vst=1");
+    if (page > 1) params.push("page=" + page);
+    return {
+      path: "/censored" + (params.length ? "?" + params.join("&") : ""),
+      actresses: false
+    };
   }
-  // 女優列表：/actors 係推薦頁（無分頁、?page=2 回同一頁），
-  // 真分頁係 /actors/censored?page=N（實測第 2/3 頁內容唔同、
-  // 有 pagination 連結）。之前用 /actors 所以得一頁。
+  // 女優列表：有碼 /actors/censored 真分頁公開；無碼 JavDB
+  // 演員詳情要登入，行 JavBus（呢度回 null 跌返後備）。
   if (cat === "actresses") {
     return { path: "/actors/censored" + q, actresses: true };
+  }
+  // 系列／片商索引（公開，有分頁）：/series、/makers。
+  // 無碼系列／片商要登入，唔出入口。
+  if (cat === "series-index" || cat === "makers-index") {
+    return {
+      path: (cat === "series-index" ? "/series" : "/makers") + q,
+      index: cat === "series-index" ? "series" : "studio"
+    };
   }
   if (cat.indexOf("searchstar:") === 0) {
     var name = cat.slice("searchstar:".length).trim();
@@ -1233,13 +1343,60 @@ function parseDBDetail(html) {
       name: link ? textOf(link[2]) : value
     };
   }
+  // 劇照：samples/<xx>/<vid>_l_<n>.jpg（大圖，實測唔查
+  // Referer）；_s_ 係縮圖唔要。按 n 排序去重。
+  var stills = [];
+  var stillSeen = {};
+  var stillRe = /https:\/\/c0\.jdbstatic\.com\/samples\/[^"]+?_l_(\d+)\.jpg/g;
+  var still;
+  while ((still = stillRe.exec(html)) !== null) {
+    if (stillSeen[still[0]]) continue;
+    stillSeen[still[0]] = true;
+    stills.push({ n: Number(still[1]), url: still[0] });
+  }
+  stills.sort(function (a, b) { return a.n - b.n; });
   return {
     title: titleMatch ? textOf(titleMatch[2]) : "",
     cover: cover ? cover[1] : "",
     fields: fields,
     genres: genres,
-    cast: cast
+    cast: cast,
+    images: stills.map(function (row) { return row.url; })
   };
+}
+
+// 系列／片商索引解析：/series/<id>、/makers/<id> 連結（名帶
+// 作品數括號原樣保留）；uncensored／western 入口要登入/唔要，剔走。
+function parseDBIndex(html, kind) {
+  var items = [];
+  var seen = {};
+  var base = kind === "series" ? "series" : "makers";
+  var re = new RegExp('href="/' + base + '/([A-Za-z0-9]+)(?:\\?[^"]*)?"[^>]*>([\\s\\S]*?)</a>', "g");
+  var match;
+  while ((match = re.exec(html)) !== null) {
+    var id = match[1];
+    if (id === "uncensored" || id === "western" || seen[id]) continue;
+    var name = textOf(match[2]);
+    if (!name) continue;
+    seen[id] = true;
+    var sourceId = kind + ":db-" + id;
+    items.push({
+      id: host.dramaId(sourceId),
+      source: host.source,
+      sourceId: sourceId,
+      title: name,
+      name: name,
+      cover: "",
+      onlineDate: "",
+      tags: [],
+      remark: sourceId,
+      description: "",
+      desc: "",
+      intro: "",
+      folder: true
+    });
+  }
+  return items;
 }
 
 function b64url(text) {

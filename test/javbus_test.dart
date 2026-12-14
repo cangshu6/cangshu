@@ -246,28 +246,58 @@ void main() {
       expect(actressSearchNames(''), isEmpty);
     });
   });
-  test('filter category 組合（唔支援跌返基本分類）', () {
+  test('filter category 組合（基本/排序/類別互斥）', () {
     expect(javbusCatalogCategory(JavbusListKind.censored), 'censored');
     expect(
-      javbusCatalogCategory(JavbusListKind.censored, subtitles: true),
+      javbusCatalogCategory(
+        JavbusListKind.censored,
+        picks: const {'basic': 'sub'},
+      ),
       'censored|sub',
     );
     expect(
       javbusCatalogCategory(
         JavbusListKind.censored,
-        sort: JavbusSort.hot,
-        subtitles: true,
+        picks: const {'basic': 'sub', 'sort': 'date'},
       ),
-      'censored|hot',
+      'censored|sub+date',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.censored,
+        picks: const {'genre-主題': '62'},
+      ),
+      'genre:62',
     );
     expect(
       javbusCatalogCategory(
         JavbusListKind.uncensored,
-        sort: JavbusSort.hot,
-        subtitles: true,
+        picks: const {'genre-主題': 'sub'},
       ),
-      'uncensored',
+      'uncensored-genre:sub',
     );
-    expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2');
+    expect(javbusCatalogCategory(JavbusListKind.uncensored), 'uncensored');
+    // 揀類別清走基本/排序同其他類別組；揀基本清走類別。
+    var picks = javbusApplyPick(const {'basic': 'sub'}, 'genre-角色', '5w');
+    expect(picks['basic'], '');
+    expect(picks['genre-角色'], '5w');
+    picks = javbusApplyPick(picks, 'basic', 'review');
+    expect(picks['genre-角色'], '');
+    expect(picks['basic'], 'review');
+    // 篩選組齊：基本/排序/主題/角色/服裝/體型/行為/玩法/類別/其他。
+    final names = [
+      for (final group in javbusFilterGroups(JavbusListKind.censored))
+        group.name,
+    ];
+    expect(
+      names,
+      containsAll(['基本', '排序', '主題', '角色', '服裝', '體型', '行為', '玩法', '類別', '其他']),
+    );
+    // 登入牆項目唔出：排行榜只有公開四項。
+    expect(javbusRankOptions.length, 4);
+    expect(
+      javbusActressesCategory(JavbusListKind.uncensored),
+      'actresses-uncensored',
+    );
   });
 }

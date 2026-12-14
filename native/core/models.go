@@ -84,6 +84,9 @@ type Drama struct {
 	// Cast 由模組在 detail() 回傳的 drama 上申報（可選）：主演陣容，
 	// 前端詳情頁在選集上方顯示。目錄/搜尋項目不帶此欄。
 	Cast         []CastMember       `json:"cast,omitempty"`
+	// Images 由模組在 detail() 回傳的 drama 上申報（可選）：劇照
+	// URL 列表，前端詳情頁封面下橫碌顯示、撳入全屏左右滑。
+	Images []string `json:"images,omitempty"`
 	SortMetadata *sortMetadataState `json:"sortMetadata,omitempty"`
 }
 
