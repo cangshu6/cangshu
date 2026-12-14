@@ -107,7 +107,11 @@ type SourceDescriptor struct {
 	// NoDownload 是模組申報「呢個源唔准下載」（manifest
 	// download=false）：前端隱藏下載入口，核心 enqueueDownloads
 	// 亦拒絕。用負向欄位令零值（內置源、舊模組）維持容許下載。
-	NoDownload    bool
+	NoDownload bool
+	// TabOnly 是核心內建源申報「只喺專屬 tab 出現」：前端唔將佢
+	// 放入探索頁來源清單/模組頁，只喺專屬 tab 用（例如 JavBus
+	// 日本AV）。一般模組未申報時為 false，行為不變。
+	TabOnly       bool
 	ValidCategory func(category string) bool
 	Rankings      []RankingBoard
 }

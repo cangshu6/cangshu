@@ -1,0 +1,68 @@
+package core
+
+import (
+	_ "embed"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// JavBus 日本AV 資料源：核心內建、tabOnly。仿 MacCMS 動態註冊
+// （maccms_sources.go）：Go embed 一份 javbus/main.js，註冊 id=javbus
+// 嘅 provider 入站源註冊表；唔落盤做模組目錄、唔入 modules()
+// 清單、模組頁唔會出現。前端靠 source list 嘅 tabOnly 標記將佢
+// 放去專屬 tab，唔入探索頁來源清單。只做 metadata，唔抽磁力、
+// 唔播放（JS resolveMedia 直接 throw，download 申報 false）。
+
+//go:embed javbus/main.js
+var javBusScript string
+
+const javBusSourceID = "javbus"
+
+// isJavBusSource 俾同步/排除等特例用（仿 isMacCmsSource）：
+// JavBus 係第一方內建源，origin 當 builtin；追劇/歷史同步嗰邊
+// Dart 會再跟進，Go 側先提供判斷 helper。
+func isJavBusSource(id string) bool {
+	return strings.EqualFold(strings.TrimSpace(id), javBusSourceID)
+}
+
+func javBusModule() (*jsModule, error) {
+	adult := true
+	download := false
+	manifest := ModuleManifest{
+		ID:          javBusSourceID,
+		Name:        "日本AV",
+		Version:     "1.0.0",
+		Description: "JavBus 日本AV 资料（有码/无码/女优，只做资料展示，不提供播放）",
+		Runtime:     moduleRuntimeJS,
+		API:         moduleAPIVersion,
+		// allowsHost 係 exact match：www.javbus.com 必須逐字申報，
+		// 淨係 javbus.com 會擋晒所有 fetch。
+		Hosts:             []string{"javbus.com", "www.javbus.com"},
+		Capabilities:      []string{"search", "metadata"},
+		Adult:             &adult,
+		AllowEmptyCatalog: true,
+		BaseURL:           "https://www.javbus.com",
+		CoverAlign:        "right",
+		Download:          &download,
+		TabOnly:           true,
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	return parseModule(raw, []byte(javBusScript))
+}
+
+// registerJavBusSource 註冊（或原子 Replace）JavBus 源。核心內建
+// 源係權威：就算用戶側載咗同名模組都直接 Replace 接管，唔俾
+// tab 因為一個同名模組消失。冷啟動同 setModuleKey 重載模組後
+// 都要行一次（loadModules 尾段註銷已刪模組時可能連帶註銷）。
+func (engine *nativeEngine) registerJavBusSource() {
+	module, err := javBusModule()
+	if err != nil {
+		engine.downloader.recordDiagnostic(diagnosticEvent{Time: time.Now(), Level: "error", Event: "javbus_source", Source: javBusSourceID, Message: err.Error()})
+		return
+	}
+	Replace(module.descriptor(), module.provider)
+}

@@ -100,6 +100,9 @@ type ModuleManifest struct {
 	// 下載（例如 Emby 伺服器會封下載者）；未申報（nil）預設
 	// 容許，舊模組行為不變。
 	Download *bool `json:"download"`
+	// TabOnly 是核心內建源申報「只喺專屬 tab 出現」（見
+	// SourceDescriptor.TabOnly）；一般模組唔申報。
+	TabOnly bool `json:"tabOnly"`
 
 	Rankings       []ModuleRanking `json:"rankings"`
 	MediaAuthPaths []string        `json:"mediaAuthPaths"`
@@ -240,6 +243,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		ShortVideo:         module.manifest.ShortVideo,
 		SameCodeVersions:   module.manifest.SameCodeVersions,
 		NoDownload:         !module.manifest.downloadAllowed(),
+		TabOnly:            module.manifest.TabOnly,
 	}
 }
 

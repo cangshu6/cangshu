@@ -382,6 +382,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	}
 	d.loadModules()
 	engine.loadMacCmsSources()
+	engine.registerJavBusSource()
 	engine.loadResourceSettings()
 	engine.loadModuleSettings()
 	d.loadRankingCache()
@@ -538,6 +539,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// 註銷，成個 session 冇咗啲源。重載後重新註冊一次
 		// （Replace 冪等），保證影視庫站源齊全。
 		engine.loadMacCmsSources()
+		engine.registerJavBusSource()
 		return map[string]any{"ok": true, "sources": engine.sourceList()}, nil
 	case "sourceDevices":
 		return engine.sourceDevices(ctx, nativeActionSource(input), input.Command == "register")

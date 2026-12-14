@@ -49,6 +49,9 @@ type nativeSourceInfo struct {
 	// 同伺服器清單快取取聯集做影視庫範圍，快取過時/部分都唔會
 	// 令已註冊嘅源喺選擇器消失。
 	MacCms bool `json:"maccms,omitempty"`
+	// TabOnly 標記只喺專屬 tab 出現嘅核心內建源（JavBus 日本AV）：
+	// 前端唔將佢放入探索頁來源清單/模組頁。
+	TabOnly bool `json:"tabOnly,omitempty"`
 }
 
 func (engine *nativeEngine) sourceList() []nativeSourceInfo {
@@ -63,7 +66,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 		origin := engine.downloader.moduleOrigin(id)
 		// MacCMS 伺服器站源唔係模組，但屬第一方管理：來源當
 		// builtin，前端篩選等 store/builtin 限定功能照常可用。
-		if isMacCmsSource(id) {
+		if isMacCmsSource(id) || isJavBusSource(id) {
 			origin = moduleOriginBuiltin
 		}
 		info := nativeSourceInfo{
@@ -77,6 +80,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 			Download: !descriptor.NoDownload,
 			Origin:   origin,
 			MacCms:   isMacCmsSource(id),
+			TabOnly:  descriptor.TabOnly,
 		}
 		_, search := providerAs[Searcher](p)
 		_, warningSearch := providerAs[WarningSearcher](p)
