@@ -246,4 +246,28 @@ void main() {
       expect(actressSearchNames(''), isEmpty);
     });
   });
+  test('filter category 組合（唔支援跌返基本分類）', () {
+    expect(javbusCatalogCategory(JavbusListKind.censored), 'censored');
+    expect(
+      javbusCatalogCategory(JavbusListKind.censored, subtitles: true),
+      'censored|sub',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.censored,
+        sort: JavbusSort.hot,
+        subtitles: true,
+      ),
+      'censored|hot',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.uncensored,
+        sort: JavbusSort.hot,
+        subtitles: true,
+      ),
+      'uncensored',
+    );
+    expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2');
+  });
 }

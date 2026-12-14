@@ -8,11 +8,12 @@ const startupSplashMinDuration = Duration(milliseconds: 700);
 
 /// 啟動動畫上限：初始源／模組清單遲遲未就緒都唔無限等，
 /// 到時淡出露返主畫面（loading skeleton／錯誤頁）。
-const startupSplashMaxDuration = Duration(seconds: 4);
+const startupSplashMaxDuration = Duration(seconds: 8);
 
 /// 啟動動畫係咪可以淡出：bootstrap 失敗即刻露錯誤頁；
-/// 主畫面（shell）要等 store 就緒＋初始源入到探索清單
-/// （模組註冊表／加密 key 到齊，唔會先閃內置紅果再跳模組）
+/// 主畫面（shell）要等 store 就緒＋初始源註冊＋目錄分類載入完成
+/// （模組註冊表／加密 key／同步到齊，唔會先閃內置紅果再跳模組；
+/// 之前只等註冊＋上限 4 秒，同步慢過 4 秒就淡出露底閃跳）
 /// 先淡出；條款／鎖定／教學頁唔使等初始源。最短顯示
 /// [startupSplashMinDuration]，最長 [startupSplashMaxDuration]。
 bool startupSplashReady({

@@ -7,6 +7,38 @@ import 'zh_script.dart';
 
 const javbusSourceId = 'javbus';
 
+/// 番號列表 filter 分類。實測 2026-12-14：全部/有碼 JavDB 公開，
+/// 無碼 JavDB 要登入行 JavBus 後備，FC2 兩邊都冇公開列表
+/// （JavDB 登入牆、JavBus 無 FC2 目錄），UI chip 停用。
+enum JavbusListKind { censored, uncensored, fc2 }
+
+/// 排序：發布日期（JavDB vft=1&vst=1）／熱播（公開排行榜
+/// daily，熱播頁本身要登入）。含字幕 vft=2 同熱播唔可組合，
+/// 無碼（JavBus 後備）唔支援含字幕/熱播。
+enum JavbusSort { releaseDate, hot }
+
+bool javbusFilterSupported(JavbusListKind kind) =>
+    kind == JavbusListKind.censored;
+
+/// 排行榜分類（JavDB）：只有有碼日榜公開，熱播/TOP250 要登入、
+/// 無碼/FC2 榜回 403，UI chip 停用唔俾撳入死路。
+const javbusRankCensoredCategory = 'rank:censored';
+
+/// 組 catalog category 字串俾核心 JS：`censored`、`censored|sub`、
+/// `censored|hot`、`uncensored`。唔支援嘅組合自動跌返基本分類，
+/// 唔俾用戶揀到死路（UI 亦會停用嗰啲 chip）。
+String javbusCatalogCategory(
+  JavbusListKind kind, {
+  JavbusSort sort = JavbusSort.releaseDate,
+  bool subtitles = false,
+}) {
+  final base = kind.name;
+  if (!javbusFilterSupported(kind)) return base;
+  if (sort == JavbusSort.hot) return '$base|hot';
+  if (subtitles) return '$base|sub';
+  return base;
+}
+
 /// 日本AV可見門檻：只贊助（試用唔計）而且唔係綠色模式。
 bool javbusVisible({required bool sponsored, required bool showAdultContent}) =>
     sponsored && showAdultContent;

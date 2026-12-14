@@ -10,7 +10,11 @@ import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../shell/app_shell.dart';
+import '../widgets/bar_button.dart';
+import '../widgets/category_tabs.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/page_header.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/glass.dart';
 import '../widgets/focus_ring.dart';
@@ -140,6 +144,7 @@ class _PagedGridState extends State<_PagedGrid> {
   var _page = 0;
   var _hasMore = true;
   var _loading = false;
+  var _duplicateStreak = 0;
   String _error = '';
 
   @override
@@ -168,13 +173,35 @@ class _PagedGridState extends State<_PagedGrid> {
     try {
       final result = await widget.load(_page + 1);
       if (!mounted) return;
+      var added = 0;
       setState(() {
+        // 成功先食頁碼；失敗唔郁 _page，重試攞返同一頁。
         _page++;
         final seen = {for (final item in _items) item.id};
-        _items.addAll(result.items.where((item) => seen.add(item.id)));
-        _hasMore = result.hasMore && result.items.isNotEmpty;
+        final fresh = result.items.where((item) => seen.add(item.id)).toList();
+        added = fresh.length;
+        _items.addAll(fresh);
+        // 空頁即停；重複頁（去重後 0 新增）連續 3 頁都停，
+        // 唔好無限碌同一頁。
+        _duplicateStreak = added == 0 && result.items.isNotEmpty
+            ? _duplicateStreak + 1
+            : 0;
+        _hasMore =
+            result.hasMore && result.items.isNotEmpty && _duplicateStreak < 3;
         _loading = false;
       });
+      // 重複頁/內容未填滿畫面嗰陣 scroll 唔會再觸發（已經喺底），
+      // 主動續載下一頁，唔好停喺轉圈。
+      if (_hasMore && added == 0) {
+        unawaited(_loadMore());
+      } else if (_hasMore) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scroll.hasClients) return;
+          if (_scroll.position.maxScrollExtent <= 0) {
+            unawaited(_loadMore());
+          }
+        });
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -244,10 +271,9 @@ class _PagedGridState extends State<_PagedGrid> {
             mainAxisExtent: tile + 54,
           );
         } else {
-          final base = dramaGridDelegate(
-            context,
-            width,
-          ) as SliverGridDelegateWithFixedCrossAxisCount;
+          final base =
+              dramaGridDelegate(context, width)
+                  as SliverGridDelegateWithFixedCrossAxisCount;
           final tile = dramaTileWidth(context, width);
           final scaler = MediaQuery.textScalerOf(context);
           delegate = SliverGridDelegateWithFixedCrossAxisCount(
@@ -262,9 +288,28 @@ class _PagedGridState extends State<_PagedGrid> {
           controller: _scroll,
           padding: EdgeInsets.fromLTRB(inset, 12, inset, 96),
           gridDelegate: delegate,
-          itemCount: _items.length + (_loading || _hasMore ? 1 : 0),
+          itemCount:
+              _items.length +
+              (_loading || _hasMore || _error.isNotEmpty ? 1 : 0),
           itemBuilder: (context, index) {
             if (index >= _items.length) {
+              // 載入失敗出重試掣，唔好無限轉圈（之前失敗後 footer
+              // 照出 spinner、scroll 又唔再觸發，成版卡死）。
+              if (!_loading && _error.isNotEmpty) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(zh('载入失败')),
+                      const SizedBox(height: 8),
+                      FilledButton(
+                        onPressed: () => unawaited(_loadMore()),
+                        child: Text(zh('重试')),
+                      ),
+                    ],
+                  ),
+                );
+              }
               return const Center(child: CircularProgressIndicator());
             }
             final drama = _items[index];
@@ -367,8 +412,10 @@ class JavbusPage extends StatefulWidget {
 }
 
 class _JavbusPageState extends State<JavbusPage> {
-  var _section = 0; // 0 番號 1 女優
-  var _censored = true;
+  var _section = 0; // 0 番號 1 女優 2 排行榜
+  var _kind = JavbusListKind.censored;
+  var _sort = JavbusSort.releaseDate;
+  var _subtitles = false;
 
   @override
   void initState() {
@@ -378,101 +425,238 @@ class _JavbusPageState extends State<JavbusPage> {
     });
   }
 
+  Widget _filterChip(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool selected,
+    required bool enabled,
+    required String disabledHint,
+    required VoidCallback onTap,
+  }) {
+    return FocusRing(
+      radius: 999,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.4,
+        child: GlassChip(
+          key: key,
+          label: zh(label),
+          selected: selected,
+          onTap: enabled
+              ? onTap
+              : () => ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text(zh(disabledHint)))),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!javbusGateOpen(widget.store)) {
       return Scaffold(body: Center(child: Text(zh('暂无内容'))));
     }
     final repository = AppScope.of(context).repository;
+    // 頂部跟模組目錄同款：PageHeader 大標題＋右邊圓形 BarButton，
+    // 下面 CategoryTabs 分類 chips 橫碌（連左右箭咀同選單掣），
+    // 唔再用 segmented。
     return Scaffold(
-      appBar: AppBar(
-        title: Text(zh('日本AV')),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.search_rounded),
-            tooltip: zh('搜索'),
-            onPressed: () => openPage<void>(
-              context,
-              (_) => JavbusSearchPage(store: widget.store),
-            ),
-          ),
-        ],
-      ),
-      // 排版跟其他 tab 統一：番號／女優 segmented 填滿全闊
-      // （Column stretch，inset 跟網格：手機 16、pad／window
-      // 24、TV televisionInset）；有碼／無碼入 filter chips 列
-      // （GlassChip，同模組篩選／追劇 filter 同風格）。JavBus
-      // 有碼無碼係兩個獨立目錄、冇合併列表，所以 chips 只出
-      // 有碼／無碼兩粒，唔出「全部」。
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              _inset(context),
-              4,
-              _inset(context),
-              8,
-            ),
-            child: SegmentedButton<int>(
-              segments: [
-                ButtonSegment(value: 0, label: Text(zh('番号'))),
-                ButtonSegment(value: 1, label: Text(zh('女优'))),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            PageHeader(
+              title: '日本AV',
+              actions: [
+                BarButton(
+                  icon: Icons.search_rounded,
+                  tooltip: zh('搜索'),
+                  onPressed: () => openPage<void>(
+                    context,
+                    (_) => JavbusSearchPage(store: widget.store),
+                  ),
+                ),
               ],
-              selected: {_section},
-              showSelectedIcon: false,
-              onSelectionChanged: (value) =>
-                  setState(() => _section = value.first),
             ),
-          ),
-          if (_section == 0)
             Padding(
-              padding: EdgeInsets.fromLTRB(
-                _inset(context),
-                0,
-                _inset(context),
-                8,
+              padding: EdgeInsets.symmetric(
+                horizontal: AppScope.formFactorOf(context) == FormFactor.phone
+                    ? 0
+                    : _inset(context),
               ),
-              child: Row(
-                spacing: 8,
-                children: [
-                  for (final (value, label) in [(true, '有码'), (false, '无码')])
-                    FocusRing(
-                      radius: 999,
-                      child: GlassChip(
-                        key: ValueKey('javbus-censored-$value'),
-                        label: zh(label),
-                        selected: _censored == value,
-                        onTap: () => setState(() => _censored = value),
+              child: CategoryTabs<int>(
+                options: [
+                  ChoiceOption(0, zh('番号')),
+                  ChoiceOption(1, zh('女优')),
+                  ChoiceOption(2, zh('排行榜')),
+                ],
+                selected: _section,
+                onSelected: (value) => setState(() => _section = value),
+              ),
+            ),
+            if (_section == 0) ...[
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _inset(context),
+                  0,
+                  _inset(context),
+                  8,
+                ),
+                // 番號分類 tab 跟 JavDB：有碼／無碼／FC2（唔要歐美）。
+                // FC2 無公開列表（JavDB 登入牆）segment 停用。
+                child: Row(
+                  spacing: 6,
+                  children: [
+                    for (final (kind, label) in [
+                      (JavbusListKind.censored, '有码'),
+                      (JavbusListKind.uncensored, '无码'),
+                      (JavbusListKind.fc2, 'FC2'),
+                    ])
+                      _filterChip(
+                        context,
+                        key: ValueKey('javbus-kind-${kind.name}'),
+                        label: label,
+                        selected: _kind == kind,
+                        enabled: kind != JavbusListKind.fc2,
+                        disabledHint: 'FC2 列表需要登入，暂时无法读取',
+                        onTap: () => setState(() {
+                          _kind = kind;
+                          if (!javbusFilterSupported(kind)) {
+                            _sort = JavbusSort.releaseDate;
+                            _subtitles = false;
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _inset(context),
+                  0,
+                  _inset(context),
+                  8,
+                ),
+                // filter chips：排序發布日期／熱播＋含字幕。無碼行
+                // JavBus 後備唔支援，chip 停用提示；含字幕同熱播互斥。
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    spacing: 6,
+                    children: [
+                      for (final (sort, label) in [
+                        (JavbusSort.releaseDate, '发布日期'),
+                        (JavbusSort.hot, '热播'),
+                      ])
+                        _filterChip(
+                          context,
+                          key: ValueKey('javbus-sort-${sort.name}'),
+                          label: label,
+                          selected: _sort == sort,
+                          enabled: javbusFilterSupported(_kind),
+                          disabledHint: '无码列表不支持此筛选',
+                          onTap: () => setState(() {
+                            _sort = sort;
+                            if (sort == JavbusSort.hot) _subtitles = false;
+                          }),
+                        ),
+                      _filterChip(
+                        context,
+                        key: const ValueKey('javbus-subtitles'),
+                        label: '含字幕',
+                        selected: _subtitles,
+                        enabled: javbusFilterSupported(_kind),
+                        disabledHint: '无码列表不支持此筛选',
+                        onTap: () => setState(() {
+                          _subtitles = !_subtitles;
+                          if (_subtitles) _sort = JavbusSort.releaseDate;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (_section == 2)
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _inset(context),
+                  0,
+                  _inset(context),
+                  8,
+                ),
+                // 排行榜跟 JavDB（唔要歐美）：熱播／TOP250／有碼／
+                // 無碼／FC2。實測只有有碼日榜公開，其餘要登入/403，
+                // chip 停用提示，唔俾撳入死路。
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    spacing: 8,
+                    children: [
+                      for (final (label, enabled) in [
+                        ('热播', false),
+                        ('TOP250', false),
+                        ('有码', true),
+                        ('无码', false),
+                        ('FC2', false),
+                      ])
+                        _filterChip(
+                          context,
+                          key: ValueKey('javbus-rank-$label'),
+                          label: label,
+                          selected: enabled,
+                          enabled: enabled,
+                          disabledHint: '此排行榜需要登入，暂时无法读取',
+                          onTap: () {},
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            Expanded(
+              child: _section == 2
+                  ? _PagedGrid(
+                      key: const ValueKey('javbus-rank-censored'),
+                      store: widget.store,
+                      actresses: false,
+                      load: (page) => repository.catalog(
+                        javbusSourceId,
+                        category: javbusRankCensoredCategory,
+                        page: page,
+                      ),
+                    )
+                  : _section == 1
+                  ? _PagedGrid(
+                      key: const ValueKey('javbus-actresses'),
+                      store: widget.store,
+                      actresses: true,
+                      load: (page) => repository.catalog(
+                        javbusSourceId,
+                        category: 'actresses',
+                        page: page,
+                      ),
+                    )
+                  : _PagedGrid(
+                      key: ValueKey(
+                        'javbus-${javbusCatalogCategory(_kind, sort: _sort, subtitles: _subtitles)}',
+                      ),
+                      store: widget.store,
+                      actresses: false,
+                      load: (page) => repository.catalog(
+                        javbusSourceId,
+                        category: javbusCatalogCategory(
+                          _kind,
+                          sort: _sort,
+                          subtitles: _subtitles,
+                        ),
+                        page: page,
                       ),
                     ),
-                ],
-              ),
             ),
-          Expanded(
-            child: _section == 1
-                ? _PagedGrid(
-                    key: const ValueKey('javbus-actresses'),
-                    store: widget.store,
-                    actresses: true,
-                    load: (page) => repository.catalog(
-                      javbusSourceId,
-                      category: 'actresses',
-                      page: page,
-                    ),
-                  )
-                : _PagedGrid(
-                    key: ValueKey('javbus-${_censored ? 'c' : 'u'}'),
-                    store: widget.store,
-                    actresses: false,
-                    load: (page) => repository.catalog(
-                      javbusSourceId,
-                      category: _censored ? 'censored' : 'uncensored',
-                      page: page,
-                    ),
-                  ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -570,9 +754,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
                                 ),
                           ),
                           const SizedBox(height: 12),
@@ -597,8 +781,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                 const SizedBox(height: 14),
                 Text(
                   zhContent(drama.title),
-                  style: Theme.of(context).textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 for (final row in parseJavbusDescription(drama.description))
@@ -614,9 +799,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                               child: Text(
                                 zhContent(row.label),
                                 style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
                                 ),
                               ),
                             ),
@@ -629,8 +814,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                   const SizedBox(height: 16),
                   Text(
                     zh('演员'),
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -714,8 +900,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
         const SizedBox(height: 14),
         Text(
           zh(labels[kind] ?? kind),
-          style: Theme.of(context).textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -831,8 +1018,9 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
               child: Text(
                 zh('同番号版本 · ${widget.code}'),
-                style: Theme.of(context).textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w700),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             if (_searching)
@@ -943,8 +1131,9 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
 
   Future<void> _load() async {
     try {
-      final detail = await AppScope.of(context).repository
-          .detail(_actressDrama(widget.actressId, widget.name, widget.avatar));
+      final detail = await AppScope.of(context).repository.detail(
+        _actressDrama(widget.actressId, widget.name, widget.avatar),
+      );
       if (mounted) setState(() => _detail = detail);
     } catch (_) {
       // 簡介攞唔到照出作品列表。
@@ -1077,8 +1266,9 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
                   zh('作品'),
-                  style: Theme.of(context).textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
               Expanded(

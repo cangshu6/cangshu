@@ -9,6 +9,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import '../app_build.dart';
 import '../app_device.dart';
 import '../core_bridge.dart';
+import '../diary_service.dart';
+import '../explore_feed.dart';
 import '../web_verify.dart';
 import '../webview_bridge.dart';
 import '../local_store.dart';
@@ -90,6 +92,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     // store notify 觸發 rebuild，呢度只補時間到嘅情況）。
     _splashTimer = Timer(startupSplashMinDuration, _recheckSplash);
     Timer(startupSplashMaxDuration, _recheckSplash);
+    ExploreFeed.primaryCatalogReady.addListener(_recheckSplash);
   }
 
   void _recheckSplash() {
@@ -111,14 +114,25 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final ready = startupSplashReady(
       storeReady: store != null,
       shellVisible: shellVisible,
+      // 註冊咗唔夠：等上次模組目錄分類載入完成先淡出，入 UI
+      // 直接係最後模組，唔見紅果閃跳；上限 8 秒超時照淡出。
       initialSourceReady:
           initialSource.isEmpty ||
-          (store?.exploreSources.any((site) => site.id == initialSource) ??
-              false),
+          ((store?.exploreSources.any((site) => site.id == initialSource) ??
+                  false) &&
+              ExploreFeed.primaryCatalogReady.value),
       elapsed: DateTime.now().difference(_splashStartedAt),
       bootstrapFailed: widget.bootstrapError != null,
     );
     if (!ready) return;
+    DiaryService.add(
+      zh(
+        '[App] 启动动画淡出，耗时 '
+        '${DateTime.now().difference(_splashStartedAt).inMilliseconds}ms，'
+        '初始源 $initialSource，目录就绪 '
+        '${ExploreFeed.primaryCatalogReady.value}',
+      ),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _splashVisible && !_splashFading) {
         setState(() => _splashFading = true);
@@ -135,6 +149,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..removeLateKeyEventHandler(_escape);
     WidgetsBinding.instance.removeObserver(this);
     _splashTimer?.cancel();
+    ExploreFeed.primaryCatalogReady.removeListener(_recheckSplash);
     super.dispose();
   }
 
@@ -274,9 +289,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       const intent = DismissIntent();
       final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
       if (action != null &&
-          Actions.of(context)
-              .invokeActionIfEnabled(action, intent, context)
-              .$1) {
+          Actions.of(
+            context,
+          ).invokeActionIfEnabled(action, intent, context).$1) {
         return true;
       }
       final navigator = Navigator.maybeOf(context);
@@ -453,8 +468,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                     // （DWM 邊框色＋未覆蓋 client area 填充色），主題
                     // 切換時原生邊框跟住變色，唔會露出系統灰帶。
                     if (WindowTitleBar.supported) {
-                      final background = Theme.of(context)
-                          .scaffoldBackgroundColor;
+                      final background = Theme.of(
+                        context,
+                      ).scaffoldBackgroundColor;
                       if (background != _windowBackground) {
                         _windowBackground = background;
                         WidgetsBinding.instance.addPostFrameCallback((_) {

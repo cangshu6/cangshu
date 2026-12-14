@@ -176,7 +176,7 @@ func (d *Downloader) finishProviderMedia(ctx context.Context, media ProviderMedi
 }
 
 // 慢抓頁診斷（+211）：單次直連請求超過 3 秒就寫入 app.log
-//（event=slow_provider_fetch），連同耗時、狀態碼、CF-Ray。
+// （event=slow_provider_fetch），連同耗時、狀態碼、CF-Ray。
 // 計嘅係 DNS＋連接＋TLS＋TTFB 總和——抓頁經 tls-client 傳輸，
 // 唔行 net/http 標準 dialer，httptrace 攞唔到 DNS／connect／
 // TLS 嘅 phase 細分，總耗時已足夠分辨「12 秒 timeout＋重試」
@@ -389,7 +389,38 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 	return drama.DisplayTitle(), chapters, err
 }
 
+// repairJavBusCover：舊版無碼封面 URL 係 www.javbus.com/imgs/
+// thumbs|cover/...（實測 404，真檔喺 /pics/ 之下）。目錄快取/
+// 追劇/歷史入面嘅舊 URL 讀出嗰陣即時正規化，唔使等快取過期。
+func repairJavBusCover(cover string) string {
+	for _, pair := range [][2]string{
+		{"/imgs/thumbs/", "/pics/thumb/"},
+		{"/imgs/cover/", "/pics/cover/"},
+	} {
+		if index := strings.Index(cover, pair[0]); index >= 0 &&
+			strings.Contains(cover[:index], "javbus.com") {
+			cover = cover[:index] + pair[1] + cover[index+len(pair[0]):]
+			break
+		}
+	}
+	// 縮圖再改大圖，同 JS largeCover 一致。
+	if index := strings.Index(cover, "/pics/thumb/"); index >= 0 &&
+		strings.Contains(cover[:index], "javbus.com") &&
+		strings.HasSuffix(strings.SplitN(cover, "?", 2)[0], ".jpg") {
+		head, tail := cover[:index], cover[index+len("/pics/thumb/"):]
+		id, query, _ := strings.Cut(tail, "?")
+		cover = head + "/pics/cover/" + strings.TrimSuffix(id, ".jpg") + "_b.jpg"
+		if query != "" {
+			cover += "?" + query
+		}
+	}
+	return cover
+}
+
 func (d *Downloader) repairCover(drama LibraryDrama) string {
+	if isJavBusSource(drama.Source) {
+		drama.Cover = repairJavBusCover(drama.Cover)
+	}
 	if d == nil {
 		return drama.Cover
 	}
@@ -418,7 +449,7 @@ func (d *Downloader) mediaAuthorizer(address *url.URL) MediaAuthorizer {
 // 向模組攞授權頭並附加到請求（同播放路徑一樣做法）；無授權
 // 模組時回 nil，不改請求。回傳 authorizer 同已發送嘅值，供
 // 401/403 時 reject 後重取憑證再試。憑證唔會寫入 URL
-//（ValidNativeCoverURL 本來就拒絕帶 userinfo 的地址）。
+// （ValidNativeCoverURL 本來就拒絕帶 userinfo 的地址）。
 func (d *Downloader) attachMediaAuthorization(request *http.Request, referer string) (MediaAuthorizer, string, error) {
 	authorizer := d.mediaAuthorizer(request.URL)
 	if authorizer == nil {

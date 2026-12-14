@@ -120,7 +120,7 @@ function fetchAttempt(path, language) {
         "Accept-Language": language,
         Referer: BASE + "/"
       },
-      timeoutMs: 25000,
+      timeoutMs: 15000,
       limit: 6 * 1024 * 1024,
       acceptStatus: [404]
     });
@@ -259,15 +259,25 @@ function requireContent(html, marker) {
 }
 
 // ---------- 解析（純函數，可獨立測試） ----------
-// 列表 img 係 /pics/thumb/<code>.jpg 細縮圖（147×200），直圖卡
-// 放大必糊；同一張圖嘅大版係 /pics/cover/<code>_b.jpg（800×536
-// 橫圖），列表直圖經 coverAlign right 裁右側主體。只改符合 thumb
-// 形態嘅 URL，唔符合（其他路徑／副檔名）原樣保留。
+// 列表 img 係細縮圖（147×200），直圖卡放大必糊；同一張圖嘅大版
+// 係 /pics/cover/<id>_b.jpg（800×536 橫圖），列表直圖經
+// coverAlign right 裁右側主體。實測 2026-12-14：有碼列表縮圖係
+// /pics/thumb/<id>.jpg，無碼列表係 /imgs/thumbs/<id>.jpg、無碼
+// 詳情 bigImage 係 /imgs/cover/<id>_b.jpg——/imgs/ 路徑喺
+// www.javbus.com 直接請求回 404，真檔喺 /pics/ 之下（thumb 同
+// cover _b 帶 Referer https://www.javbus.com/ 都回 200，唔帶
+// 或帶其他站 Referer 回 403；封面 Referer 由核心按 host 帶，
+// 見 app_covers.go nativeCoverReferer）。所以三種形態一律正規化
+// 做絕對 /pics/cover/<id>_b.jpg；唔符合嘅 URL 原樣保留。
 function largeCover(url) {
-  return str(url).replace(
-    /\/pics\/thumb\/([^/?#]+)\.jpg(?=$|[?#])/i,
-    "/pics/cover/$1_b.jpg"
-  );
+  var value = str(url).trim();
+  var match = /\/(?:pics\/thumb|imgs\/thumbs)\/([^/?#]+)\.jpg(?=$|[?#])/i.exec(value) ||
+    /\/imgs\/cover\/([^/?#]+)_b\.jpg(?=$|[?#])/i.exec(value);
+  if (!match) {
+    return value;
+  }
+  var query = /\?[^#]*/.exec(value);
+  return BASE + "/pics/cover/" + match[1] + "_b.jpg" + (query ? query[0] : "");
 }
 
 function parseMovieList(html) {
@@ -384,7 +394,7 @@ function parseDetail(html, slug) {
   var h3 = /<h3>([\s\S]*?)<\/h3>/.exec(html);
   var title = h3 ? textOf(h3[1]) : "";
   var big = /<a\b([^>]*\bclass="bigImage"[^>]*)>/.exec(html);
-  var cover = big ? absUrl(attrOf(big[1], "href")) : "";
+  var cover = big ? largeCover(absUrl(attrOf(big[1], "href"))) : "";
 
   var infoStart = html.indexOf('class="col-md-3 info"');
   var infoEnd = html.indexOf('id="star-div"', infoStart);
@@ -501,7 +511,12 @@ var LIST_KINDS = { genre: 1, studio: 1, label: 1, series: 1, director: 1, star: 
 
 function validCategory(category) {
   var cat = str(category).trim();
-  if (!cat || cat === "censored" || cat === "uncensored" || cat === "actresses") {
+  if (!cat || cat === "actresses") {
+    return true;
+  }
+  // 番號列表 filter：分類（全部/有碼/無碼/FC2）加可選後綴
+  // |sub（含字幕）或 |hot（熱播），例如 censored|sub、all|hot。
+  if (/^(censored|uncensored|fc2)(\|(sub|hot))?$/.test(cat) || cat === "rank:censored") {
     return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
@@ -516,7 +531,10 @@ function validCategory(category) {
 
 // category -> {path, actresses:boolean, paged:boolean}，唔認得回 null。
 function catalogPath(page, category) {
-  var cat = str(category).trim() || "censored";
+  var cat = (str(category).trim() || "censored").split("|")[0];
+  if (cat === "all") {
+    cat = "censored";
+  }
   if (cat === "censored") {
     return { path: page > 1 ? "/page/" + page : "/", actresses: false };
   }
@@ -567,6 +585,11 @@ function catalogPage(page, category) {
     } catch (error) {
       // db- 女優/片商等 JavBus 無對應 id，唔可以跌返錯頁。
       if (/:(db-)/.test(str(category))) throw error;
+      // FC2 列表 JavDB 要登入、JavBus 無 FC2 目錄，冇公開後備：
+      // 出明確錯誤（UI chip 已停用，呢度係防舊 category 殘留）。
+      if (str(category).split("|")[0] === "fc2" && error && error.loginwall) {
+        throw new Error("FC2 列表需要登入 JavDB，暂时无法读取");
+      }
     }
   }
   var target = catalogPath(current, category);
@@ -633,8 +656,15 @@ function detail(sourceId) {
     var actorAvatar = new RegExp(
       'src="(https://c0\.jdbstatic\.com/avatars/[^"]*/' + dbActorId + '\.jpg)"'
     ).exec(actorHtml);
+    // 站方總作品數喺 section-meta「N 部影片」（實測）；攞唔到
+    // 先顯示已載入數，唔好將第一頁條目數當總數。
+    var totalMatch = /class="section-meta">\s*([0-9][0-9,]*)\s*部影片/.exec(actorHtml);
     var works = parseDBList(actorHtml).length;
-    var bio = works > 0 ? "作品: " + works + " 部（第一页）" : "";
+    var bio = totalMatch
+      ? "作品: " + totalMatch[1] + " 部"
+      : works > 0
+        ? "作品: 已载入 " + works + " 部"
+        : "";
     return {
       drama: {
         id: host.dramaId(sid),
@@ -690,24 +720,35 @@ function detail(sourceId) {
     };
   }
 
-  if (/[\/\s]/.test(sid)) {
+  // sourceId 形態：番號 或 番號|v:<JavDB video id>（列表帶入）。
+  var sidParts = sid.split("|v:");
+  var code0 = sidParts[0].trim();
+  var knownVideoId = sidParts.length > 1 ? sidParts[1].trim() : "";
+  if (!code0 || /[\/\s]/.test(code0)) {
     throw new Error("JavBus 条目 ID 无效");
   }
+  sid = code0;
+  var normCode = function (value) {
+    return str(value).toUpperCase().replace(/[-_\s.]/g, "");
+  };
   var parsed = null;
   try {
-    var searchHtml = fetchDB(
-      "/search?q=" + encodeURIComponent(sid) + "&f=all"
-    );
-    var videoId = null;
-    if (searchHtml !== null) {
-      var itemRe = /<a\b[^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*>([\s\S]*?)<\/a>/g;
-      var item;
-      while ((item = itemRe.exec(searchHtml)) !== null) {
-        var codeInItem = /class="video-title"><strong>([^<]+)<\/strong>/.exec(item[2]);
-        if (codeInItem && textOf(codeInItem[1]).toUpperCase() ===
-            sid.toUpperCase()) {
-          videoId = item[1];
-          break;
+    var videoId = /^[A-Za-z0-9]+$/.test(knownVideoId) ? knownVideoId : null;
+    if (!videoId) {
+      var searchHtml = fetchDB(
+        "/search?q=" + encodeURIComponent(sid) + "&f=all"
+      );
+      if (searchHtml !== null) {
+        var itemRe = /<a\b[^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*>([\s\S]*?)<\/a>/g;
+        var item;
+        while ((item = itemRe.exec(searchHtml)) !== null) {
+          var codeInItem = /class="video-title"><strong>([^<]+)<\/strong>/.exec(item[2]);
+          // 番號正規化配對（大小寫/dash/底線唔敏感），日期型同
+          // FC2-PPV-123 呢類格式都認到。
+          if (codeInItem && normCode(textOf(codeInItem[1])) === normCode(sid)) {
+            videoId = item[1];
+            break;
+          }
         }
       }
     }
@@ -715,22 +756,62 @@ function detail(sourceId) {
       var dbDetailHtml = fetchDB("/v/" + videoId);
       if (dbDetailHtml !== null) {
         var candidate = parseDBDetail(dbDetailHtml);
-        if (candidate.fields.code) parsed = candidate;
+        // 欄位解析唔到番號都照收（標題/封面喺度就係詳情），
+        // 唔好跌去 JavBus 404 先報找不到。
+        if (candidate.fields.code || candidate.title || candidate.cover) {
+          parsed = candidate;
+        }
       }
     }
   } catch (error) {
     parsed = null;
   }
-  var html = null;
   if (!parsed) {
-    html = fetchPage("/" + encodeURIComponent(sid), "bigImage");
+    // JavBus 後備：番號原樣/大寫/小寫逐個試，仲唔得就搜尋番號
+    // 攞列表第一個正規化配對嘅 slug 再入詳情。
+    var variants = [sid, sid.toUpperCase(), sid.toLowerCase()];
+    var tried = {};
+    for (var vi = 0; vi < variants.length && !parsed; vi++) {
+      var variant = variants[vi];
+      if (tried[variant]) continue;
+      tried[variant] = true;
+      try {
+        var pageHtml = fetchPage("/" + encodeURIComponent(variant), "bigImage");
+        if (pageHtml !== null && pageHtml.indexOf("bigImage") >= 0) {
+          parsed = parseDetail(pageHtml, sid);
+        }
+      } catch (error) {
+        // 試下一個形態。
+      }
+    }
+    if (!parsed) {
+      try {
+        var searchPage = fetchPage(
+          "/search/" + encodeURIComponent(sid),
+          'id="waterfall"'
+        );
+        if (searchPage !== null) {
+          var found = parseMovieList(searchPage).filter(function (entry) {
+            return normCode(entry.remark) === normCode(sid) ||
+              normCode(entry.sourceId) === normCode(sid);
+          })[0];
+          if (found) {
+            var foundHtml = fetchPage(
+              "/" + encodeURIComponent(found.sourceId),
+              "bigImage"
+            );
+            if (foundHtml !== null && foundHtml.indexOf("bigImage") >= 0) {
+              parsed = parseDetail(foundHtml, sid);
+            }
+          }
+        }
+      } catch (error) {
+        // 落去統一報錯。
+      }
+    }
   }
   if (!parsed) {
-    if (html === null) {
-      throw new Error("JavBus 找不到这部作品");
-    }
-    requireContent(html, "bigImage");
-    parsed = parseDetail(html, sid);
+    throw new Error("找不到这部作品，请稍后再试");
   }
   var fields = parsed.fields;
   var code = fields.code ? fields.code.value : "";
@@ -865,7 +946,7 @@ function fetchDBOnce(base, path) {
         "Accept-Language": "zh-TW,zh;q=0.9",
         Referer: base + "/"
       },
-      timeoutMs: 20000,
+      timeoutMs: 12000,
       limit: 6 * 1024 * 1024,
       acceptStatus: [404]
     });
@@ -948,7 +1029,12 @@ function parseDBList(html) {
     items.push({
       id: host.dramaId(code),
       source: host.source,
-      sourceId: code,
+      // sourceId 帶埋 JavDB video id（番號|v:<id>）：詳情可直接
+      // 攞 /v/<id>，唔使靠搜尋番號反查——搜尋限流/登入牆嗰陣
+      // 反查失敗、JavBus 又未必有呢部（實測 IPOK-046 等回 404），
+      // 就會「找不到这部作品」。drama id 仍以番號計，唔影響
+      // 追劇/歷史/⇄ 配對。
+      sourceId: code + "|v:" + match[2],
       title: title || code,
       name: title || code,
       cover: img ? img[1] : "",
@@ -997,16 +1083,58 @@ function parseDBActresses(html) {
 }
 
 function dbHasNext(html, page) {
-  return html.indexOf("page=" + (page + 1)) >= 0;
+  // 只認分頁連結 href 入面嘅 page=N+1，唔好俾頁面其他位置
+  // （搜尋建議/排行連結等）嘅 page= 字串誤判有下一頁，否則
+  // 會不停攞重複/空頁。JavDB 分頁 href 形態 ?page=2 或
+  // ?vft=2&page=2（實測 2026-12-14）。
+  var re = new RegExp('href="[^"]*[?&]page=' + (page + 1) + '(?:&|")');
+  return re.test(html);
 }
 
 // category -> JavDB path；null = JavDB 唔支援（無碼/類別要登入），
 // 直接行 JavBus。
 function dbCatalogPath(page, category) {
-  var cat = str(category).trim() || "censored";
+  var raw = str(category).trim() || "censored";
+  var parts = raw.split("|");
+  var cat = parts[0];
+  var filter = parts[1] || "";
   var q = page > 1 ? "?page=" + page : "";
-  if (cat === "censored") return { path: "/censored" + q, actresses: false };
-  if (cat === "actresses") return { path: "/actors" + q, actresses: true };
+  // 番號 filter（實測 2026-12-14）：全部=/、有碼=/censored 公開；
+  // 含字幕 vft=2、發布日期排序 vft=1&vst=1，兩者可加 page 分頁；
+  // 熱播 /rankings/playback 要登入，改用公開排行榜
+  // /rankings/movies?p=daily&t=censored（60 項單頁，hasMore=false）；
+  // 無碼/FC2 列表要登入（/uncensored 302、/fc2 回登入牆），
+  // 無碼跌返 JavBus，FC2 無公開後備（catalogPage 出明確錯誤，
+  // UI chip 停用唔俾揀入死路）。含字幕+熱播唔可組合（排行榜
+  // 無 vft），hot 優先，UI 嗰邊互斥。
+  if (cat === "rank:censored") {
+    if (page > 1) return { empty: true };
+    return {
+      path: "/rankings/movies?p=daily&t=censored",
+      actresses: false,
+      single: true
+    };
+  }
+  if (cat === "censored" || cat === "fc2") {
+    if (filter === "hot" && cat !== "fc2") {
+      if (page > 1) return { empty: true };
+      return {
+        path: "/rankings/movies?p=daily&t=censored",
+        actresses: false,
+        single: true
+      };
+    }
+    var base = "/" + cat;
+    var params = filter === "sub" ? "vft=2" : "vft=1&vst=1";
+    if (page > 1) params += "&page=" + page;
+    return { path: base + "?" + params, actresses: false };
+  }
+  // 女優列表：/actors 係推薦頁（無分頁、?page=2 回同一頁），
+  // 真分頁係 /actors/censored?page=N（實測第 2/3 頁內容唔同、
+  // 有 pagination 連結）。之前用 /actors 所以得一頁。
+  if (cat === "actresses") {
+    return { path: "/actors/censored" + q, actresses: true };
+  }
   if (cat.indexOf("searchstar:") === 0) {
     var name = cat.slice("searchstar:".length).trim();
     if (!name || page > 1) return { empty: true };
@@ -1071,7 +1199,14 @@ function parseDBDetail(html) {
       var castRe = /<a\b[^>]*href="\/actors\/([A-Za-z0-9]+)"[^>]*>([^<]+)<\/a>/g;
       var member;
       while ((member = castRe.exec(inner)) !== null) {
-        cast.push({ name: textOf(member[2]), avatar: "", actor: "db-" + member[1] });
+        // JavDB 演員頭像 URL 規律（實測 200）：avatars/<id 前兩字
+        // 小寫>/<id>.jpg。之前 avatar 一律空，詳情演員全部 placeholder。
+        cast.push({
+          name: textOf(member[2]),
+          avatar: "https://c0.jdbstatic.com/avatars/" +
+            member[1].slice(0, 2).toLowerCase() + "/" + member[1] + ".jpg",
+          actor: "db-" + member[1]
+        });
       }
       continue;
     }

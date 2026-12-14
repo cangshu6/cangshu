@@ -19,12 +19,11 @@ CatalogCategory rankingTab(RankingBoard board) =>
     CatalogCategory('app:rank:${board.id}', board.name);
 
 class ExploreFeed extends ChangeNotifier {
-  ExploreFeed(
-    this.repository,
-    this.store, {
-    this.sourceScope,
-    this.scopeKey,
-  }) {
+  /// 冷啟動訊號：探索頁（上次模組）目錄分類第一次載入完成
+  /// （成功或終局失敗）。啟動動畫等呢個訊號先淡出，唔好淨係
+  /// 等模組註冊就露底閃紅果。只置 true 一次，唔重置。
+  static final primaryCatalogReady = ValueNotifier<bool>(false);
+  ExploreFeed(this.repository, this.store, {this.sourceScope, this.scopeKey}) {
     store.addListener(_storeChanged);
     repository.catalogUpdates.addListener(_metadataChanged);
     repository.sourcesRevision.addListener(_sourcesChanged);
@@ -47,6 +46,7 @@ class ExploreFeed extends ChangeNotifier {
     }
     return store.source;
   }
+
   SourceCatalog? _catalog;
   CatalogCategory _tab = noCategoryTab;
   bool _categoriesLoaded = false;
@@ -183,7 +183,8 @@ class ExploreFeed extends ChangeNotifier {
       return null;
     }
     final firstCategory = _catalog?.categories.firstOrNull;
-    final anchored = tab.id == tabs.first.id ||
+    final anchored =
+        tab.id == tabs.first.id ||
         (store.heroMode == 'resume' &&
             firstCategory != null &&
             tab.id == firstCategory.id);
@@ -305,6 +306,7 @@ class ExploreFeed extends ChangeNotifier {
     _pendingTimer?.cancel();
     _categoriesError = error;
     _categoriesLoaded = true;
+    if (sourceScope == null) primaryCatalogReady.value = true;
     _reconcileTabs(catalog);
     _prefetch();
     _notify();

@@ -108,7 +108,47 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 			return referer.CoverReferer(address)
 		}
 	}
+	// 日本AV 源有兩個站：JavDB 封面 CDN（c0.jdbstatic.com）唔查
+	// Referer，但 JavBus 封面（www.javbus.com/pics/...）只認
+	// Referer https://www.javbus.com/（實測帶 javdb.com 或唔帶
+	// 都 403）。源 BaseURL 係 javdb.com，預設 Referer 會令所有
+	// JavBus 後備封面（無碼列表/詳情/女優頭像）全滅，所以按
+	// 封面 host 揀 Referer。
+	if isJavBusSource(source) {
+		if parsed, err := url.Parse(address); err == nil {
+			host := strings.ToLower(parsed.Hostname())
+			if host == "javbus.com" || strings.HasSuffix(host, ".javbus.com") {
+				return "https://www.javbus.com/"
+			}
+		}
+		return "https://javdb.com/"
+	}
 	return downloader.providerBaseURL(source) + "/"
+}
+
+// javbusCoverFallback：JavBus 大圖 /pics/cover/<id>_b.jpg 下載
+// 失敗時嘅後備縮圖 URL（同一張圖細版）；唔符合形態回空。
+func javbusCoverFallback(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "javbus.com" && !strings.HasSuffix(host, ".javbus.com") {
+		return ""
+	}
+	const prefix = "/pics/cover/"
+	if !strings.HasPrefix(parsed.Path, prefix) ||
+		!strings.HasSuffix(parsed.Path, "_b.jpg") {
+		return ""
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(parsed.Path, prefix), "_b.jpg")
+	if id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	parsed.Path = "/pics/thumb/" + id + ".jpg"
+	parsed.RawQuery = ""
+	return parsed.String()
 }
 
 func ValidNativeCoverURL(address *url.URL) bool {
@@ -179,6 +219,14 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 		cancelQueue()
 		ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
 		data, err = cache.download(ctx, drama.Cover, referer)
+		if err != nil {
+			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
+			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {
+				if thumb, thumbErr := cache.download(ctx, fallbackURL, referer); thumbErr == nil {
+					data, err = thumb, nil
+				}
+			}
+		}
 		cancel()
 		<-cache.slots
 	case <-queueCtx.Done():

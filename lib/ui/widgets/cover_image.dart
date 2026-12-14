@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
@@ -5,6 +6,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../core_bridge.dart';
+
 import '../../cover_loader.dart';
 import '../../models.dart';
 import '../../zh_script.dart';
@@ -299,6 +301,8 @@ class _CoverImageState extends State<CoverImage> {
   String? _known;
   int _revision = 0;
   bool _failed = false;
+  bool _autoRetried = false;
+  Timer? _autoRetryTimer;
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String? _failedPath;
@@ -319,7 +323,11 @@ class _CoverImageState extends State<CoverImage> {
       widget.repository.catalogUpdates.addListener(_metadataChanged);
     }
     if (oldWidget.repository != widget.repository ||
-        oldWidget.drama.source != widget.drama.source) {
+        oldWidget.drama.source != widget.drama.source ||
+        oldWidget.drama.id != widget.drama.id ||
+        oldWidget.drama.cover != widget.drama.cover) {
+      _autoRetryTimer?.cancel();
+      _autoRetried = false;
       _failed = _retryOnFailure = false;
       _failedPath = null;
       _revision = widget.repository.catalogUpdates.coverRevision(
@@ -331,6 +339,7 @@ class _CoverImageState extends State<CoverImage> {
 
   @override
   void dispose() {
+    _autoRetryTimer?.cancel();
     _request?.cancel();
     widget.repository.catalogUpdates.removeListener(_metadataChanged);
     super.dispose();
@@ -405,6 +414,15 @@ class _CoverImageState extends State<CoverImage> {
     _failed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
+    // 失敗唔好記死：2 秒後自動重試一次（限流/網絡閃斷/舊失敗
+    // 快取失效後唔使用戶撳刷新先出返封面）。只試一次，唔無限打站。
+    if (!_autoRetried && widget.retryable) {
+      _autoRetried = true;
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted && _failed) unawaited(_retry(_failedPath));
+      });
+    }
     if (!widget.retryable) return widget.placeholder;
     return Center(
       child: IconButton(
