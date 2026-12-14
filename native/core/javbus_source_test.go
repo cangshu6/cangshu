@@ -376,7 +376,8 @@ func (host *javbusURLHost) Fetch(_ context.Context, request HTTPRequest) (HTTPRe
 				`<div class="panel-block"><strong>番號:</strong><span class="value">DV-1494</span></div>` +
 				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_1.jpg">` +
 				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg">` +
-				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg">`)}, nil
+				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg">` +
+				`<video src="https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4"></video>`)}, nil
 	case strings.Contains(request.URL, "/search?q="):
 		// tag 列表行搜尋類別名，分頁 href 用 &amp; 分隔
 		// （/search?f=all&amp;page=2&amp;q=...，實測格式）。
@@ -463,6 +464,14 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	if len(detail.Images) != 2 ||
 		detail.Images[0] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg" {
 		t.Fatalf("detail images = %v", detail.Images)
+	}
+	// 預告片：頁面帶公開直鏈先攞到；匿名登入牆頁面冇直鏈，
+	// trailerUrl 空、前端唔出掣（實測 2026-12-15）。
+	if detail.TrailerURL != "https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4" {
+		t.Fatalf("detail trailer = %q", detail.TrailerURL)
+	}
+	if got := NativeNormalize(detail).TrailerURL; got != detail.TrailerURL {
+		t.Fatalf("normalized trailer = %q", got)
 	}
 	for _, u := range host.urls {
 		if strings.Contains(u, "/search?q=DV-1494") {

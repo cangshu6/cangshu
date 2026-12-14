@@ -98,6 +98,10 @@ type LibraryDrama struct {
 	// 呢欄漏咗劇照永遠到唔到前端（fix6 只接咗 JS 解析同 UI，
 	// Go 中間層冇轉發，真機見唔到劇照就係咁嚟）。
 	Images []string `json:"images,omitempty"`
+	// TrailerURL 是模組 detail() 回傳 drama.trailerUrl（公開
+	// 預告片直鏈）：NativeNormalize 逐欄抄寫，漏咗預告片掣
+	// 永遠唔出（同 Images 一樣嘅接線位）。
+	TrailerURL string `json:"trailerUrl,omitempty"`
 	// Peers 为旧版跨源聚合搜索的合并字段（其它站源的同一部剧）。
 	// 现跨源结果平铺返回、不再合并，此字段恒空，仅保留兼容旧快照。
 	Peers []LibraryDrama `json:"peers,omitempty"`
@@ -291,7 +295,8 @@ func NativeNormalize(drama Drama) LibraryDrama {
 		Remark: drama.Remark, OpenAsSearch: drama.OpenAsSearch,
 		Folder: drama.Folder, Comic: drama.Comic, Novel: drama.Novel,
 		SeriesID: drama.SeriesID, SeriesTitle: drama.SeriesTitle,
-		Images: NativeImages(drama.Images)}
+		Images:     NativeImages(drama.Images),
+		TrailerURL: NativeTrailerURL(drama.TrailerURL)}
 }
 
 // NativeBadges 清洗模組申報的版本標籤：去空白、去重、每項上限
@@ -336,6 +341,18 @@ func NativeImages(images []string) []string {
 		}
 	}
 	return out
+}
+
+// NativeTrailerURL 清洗模組申報的預告片直鏈：只留 http(s)。
+func NativeTrailerURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "//") {
+		raw = "https:" + raw
+	}
+	if !IsProviderHTTPMediaURL(raw) {
+		return ""
+	}
+	return raw
 }
 
 func NativeDramaScore(score string) string {

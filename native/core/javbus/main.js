@@ -997,6 +997,7 @@ function detail(sourceId) {
       title: parsed.title || code || sid,
       name: parsed.title || code || sid,
       cover: parsed.cover,
+      trailerUrl: parsed.trailer || "",
       images: parsed.images || [],
       onlineDate: fields.releaseDate &&
           fields.releaseDate.value !== "0000-00-00"
@@ -1419,12 +1420,23 @@ function parseDBDetail(html) {
     stills.push({ n: Number(still[1]), url: still[0] });
   }
   stills.sort(function (a, b) { return a.n - b.n; });
+  // 預告片：實測 2026-12-15 匿名詳情頁 preview-video-container
+  // 係登入牆（data-auth-open=signin，href=/login），頁面冇
+  // mp4/m3u8 URL；鏡像一樣。只認頁面真係帶住嘅公開直鏈
+  // （video/source 或容器內 mp4/m3u8），攞到先出「預告片」
+  // 掣，登入牆唔出死掣。只播站方公開預告片，唔包正片。
+  var trailer = "";
+  var trailerMatch =
+    /<video\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html) ||
+    /<source\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html);
+  if (trailerMatch) trailer = trailerMatch[1].replace(/&amp;/g, "&");
   return {
     title: titleMatch ? textOf(titleMatch[2]) : "",
     cover: cover ? cover[1] : "",
     fields: fields,
     genres: genres,
     cast: cast,
+    trailer: trailer,
     images: stills.map(function (row) { return row.url; })
   };
 }

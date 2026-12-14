@@ -654,6 +654,7 @@ class Drama {
     this.seriesSeasons = 0,
     this.peers = const [],
     this.images = const [],
+    this.trailerUrl = '',
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -713,6 +714,9 @@ class Drama {
   // 模組在 detail() 回傳的劇照 URL 列表（可選）：詳情頁封面下
   // 橫碌顯示、撳入全屏左右滑。未申報時為空。
   final List<String> images;
+  // 模組在 detail() 回傳的公開預告片直鏈（可選）：詳情頁有
+  // 先出「預告片」掣。未申報/登入牆攞唔到時為空。
+  final String trailerUrl;
   String get releaseLabel => zh(switch (releaseStatus) {
     'finished' || 'completed' => '已完结',
     'ongoing' => '连载中',
@@ -764,6 +768,7 @@ class Drama {
       for (final row in listValue(json['images']))
         if (stringValue(row).isNotEmpty) stringValue(row),
     ],
+    trailerUrl: stringValue(json['trailerUrl']),
   );
   Map<String, dynamic> toJson() => {
     'metadataSchema': 1,
@@ -792,6 +797,7 @@ class Drama {
     if (seriesId.isNotEmpty) 'seriesId': seriesId,
     if (seriesTitle.isNotEmpty) 'seriesTitle': seriesTitle,
     if (images.isNotEmpty) 'images': images,
+    if (trailerUrl.isNotEmpty) 'trailerUrl': trailerUrl,
   };
 
   Drama copyWith({
@@ -830,6 +836,7 @@ class Drama {
     seriesSeasons: seriesSeasons ?? this.seriesSeasons,
     peers: peers ?? this.peers,
     images: images,
+    trailerUrl: trailerUrl,
   );
 
   Drama merge(Drama fresh) {
@@ -880,6 +887,8 @@ class Drama {
       novel: fresh.novel || novel,
       seriesId: fresh.seriesId.isEmpty ? seriesId : fresh.seriesId,
       seriesTitle: fresh.seriesTitle.isEmpty ? seriesTitle : fresh.seriesTitle,
+      images: fresh.images.isEmpty ? images : fresh.images,
+      trailerUrl: fresh.trailerUrl.isEmpty ? trailerUrl : fresh.trailerUrl,
     );
   }
 }

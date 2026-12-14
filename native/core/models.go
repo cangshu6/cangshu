@@ -87,6 +87,10 @@ type Drama struct {
 	// Images 由模組在 detail() 回傳的 drama 上申報（可選）：劇照
 	// URL 列表，前端詳情頁封面下橫碌顯示、撳入全屏左右滑。
 	Images []string `json:"images,omitempty"`
+	// TrailerURL 由模組在 detail() 回傳的 drama 上申報（可選）：
+	// 站方公開預告片直鏈（mp4/m3u8），前端詳情頁有先出
+	// 「預告片」掣。未申報/登入牆攞唔到時為空，唔出掣。
+	TrailerURL string `json:"trailerUrl,omitempty"`
 	SortMetadata *sortMetadataState `json:"sortMetadata,omitempty"`
 }
 

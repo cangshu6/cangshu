@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../cast_avatar.dart';
 import '../../javbus.dart';
@@ -1083,6 +1085,19 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                   aspectRatio: 800 / 536,
                   child: DramaCover(drama: drama, details: false),
                 ),
+                // 預告片掣：攞到站方公開預告片直鏈先出，字眼
+                // 「預告片」（唔係立即播放，呢度冇正片播）。
+                if (drama.trailerUrl.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () => openPage<void>(
+                      context,
+                      (_) => _JavbusTrailerPage(drama: drama),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded),
+                    label: Text(zh('预告片')),
+                  ),
+                ],
                 if (drama.images.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(
@@ -1294,6 +1309,65 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
           anchor: anchor,
           builder: (_) => _CodeVersionsSheet(store: widget.store, code: code),
         ),
+      ),
+    );
+  }
+}
+
+/// 預告片播放頁：播站方公開預告片直鏈（mp4/m3u8），
+/// 唔入播放歷史、唔包正片。
+class _JavbusTrailerPage extends StatefulWidget {
+  const _JavbusTrailerPage({required this.drama});
+  final Drama drama;
+
+  @override
+  State<_JavbusTrailerPage> createState() => _JavbusTrailerPageState();
+}
+
+class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
+  late final Player _player = Player();
+  late final VideoController _controller = VideoController(_player);
+  String _error = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _player.stream.error.listen((error) {
+      if (mounted && error.isNotEmpty) setState(() => _error = error);
+    });
+    unawaited(
+      _player.open(
+        Media(
+          widget.drama.trailerUrl,
+          httpHeaders: const {'Referer': 'https://javdb.com/'},
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_player.dispose());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(zh('预告片'))),
+      body: Center(
+        child: _error.isEmpty
+            ? AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Video(controller: _controller),
+              )
+            : Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  zh('预告片播放失败'),
+                  textAlign: TextAlign.center,
+                ),
+              ),
       ),
     );
   }

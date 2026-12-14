@@ -337,6 +337,9 @@ func MergeNativeDrama(previous, fresh LibraryDrama) LibraryDrama {
 	if len(fresh.Images) == 0 {
 		fresh.Images = previous.Images
 	}
+	if fresh.TrailerURL == "" {
+		fresh.TrailerURL = previous.TrailerURL
+	}
 	return fresh
 }
 
