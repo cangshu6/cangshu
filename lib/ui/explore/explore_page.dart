@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../drama_feed.dart';
 import '../../explore_feed.dart';
 import '../../library_login.dart';
+import '../../module_errors.dart';
 import '../../local_store.dart';
 import '../../zh_script.dart';
 import '../../models.dart';
@@ -159,6 +160,15 @@ class ExplorePageState extends State<ExplorePage> {
   Widget _noCategoriesState(ExploreFeed explore, SourceSite source) {
     final auth = source.effectiveAuth;
     if (!source.account || auth == null) {
+      return _plainEmptyState(explore, source);
+    }
+    // 分類載入撞限流／網絡／Cloudflare 而 tabs 空，唔係未登入：
+    // 出一般載入失敗＋刷新，唔出「需要登入」＋登入掣。ExploreFeed
+    // 會自動退避重試，唔使重開 App。錯誤明確要求登入、或者
+    // 分類成功回空（無錯誤）先行下面登入判定。
+    final categoriesError = explore.categoriesError;
+    if (categoriesError.isNotEmpty &&
+        !isLoginRequiredError(categoriesError)) {
       return _plainEmptyState(explore, source);
     }
     final repository = AppScope.of(context).repository;

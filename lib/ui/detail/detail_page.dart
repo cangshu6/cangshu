@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../cast_avatar.dart';
+import '../../javbus.dart';
 import '../../drama_details.dart';
 import '../../local_store.dart';
 import '../../maccms_sources.dart';
@@ -177,18 +178,13 @@ const _pad = _Metrics(
   follow: 44,
 );
 
-/// 同番號版本下拉每項只顯示版本標籤：有 badges 就用頓號連起
-/// （例如「中文字幕、無碼流出」），冇 badge 嘅顯示「原版」。
-/// 唔顯示完整劇名——同一番號，劇名本身已經喺詳情頁上面。
-/// 純函數，方便測試；繁簡轉換由呼叫方經 zh() 做。
-String relatedVersionLabel(Drama version) {
-  final badges = [
-    for (final badge in version.badges)
-      if (badge.trim().isNotEmpty) badge.trim(),
-  ];
-  if (badges.isEmpty) return '原版';
-  return badges.join('、');
-}
+/// 同番號版本下拉每項只顯示版本標籤：模組 badges 優先，冇
+/// badge 就按標題字眼判版本（無碼破解／去碼／中字…，見
+/// versionBadgeLabels），判唔到先「原版」。唔顯示完整劇名——
+/// 同一番號，劇名本身已經喺詳情頁上面。純函數，方便測試；
+/// 繁簡轉換由呼叫方經 zh() 做。
+String relatedVersionLabel(Drama version) =>
+    versionBadgeLabels(version).join('、');
 
 /// ⇄ 下拉選單入面唔係跳去詳情頁嘅選項：而家只剩刷新最新集數。
 /// 「換其他站源」（開搜尋頁）已經刪走：短劇頁唔再經呢度開搜尋頁；
@@ -1916,8 +1912,8 @@ class _DetailPageState extends State<DetailPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            zhContent(member.name),
-                            maxLines: 3,
+                            zhContent(actressDisplayName(member.name)),
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: TextStyle(

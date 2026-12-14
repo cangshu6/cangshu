@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:duanju_app/javbus.dart';
+import 'package:duanju_app/cast_avatar.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/module_errors.dart';
 
 Drama drama({
   String title = '',
@@ -40,6 +42,51 @@ void main() {
     test('版本標籤：冇 badge 顯示原版', () {
       expect(versionBadgeLabels(drama()), ['原版']);
       expect(versionBadgeLabels(drama(badges: ['中文字幕'])), ['中文字幕']);
+    });
+    test('版本標籤：按標題字眼判（ABP-013 式）', () {
+      expect(
+        versionBadgeLabels(drama(title: 'ABP-013 无码破解版')),
+        contains('无码破解'),
+      );
+      expect(
+        versionBadgeLabels(drama(title: 'ABP-013 去码流出')),
+        containsAll(['去码', '无码流出']),
+      );
+      expect(
+        versionBadgeLabels(drama(title: '[ABP-013] 中文字幕 高清')),
+        containsAll(['中文字幕', '高清']),
+      );
+      expect(versionBadgeLabels(drama(title: 'ABP-013 普通标题')), ['原版']);
+      // badge 優先，唔俾標題字眼覆蓋。
+      expect(
+        versionBadgeLabels(drama(title: 'ABP-013 无码破解', badges: ['原版'])),
+        ['原版'],
+      );
+    });
+    test('女優顯示名只取第一個', () {
+      expect(actressDisplayName('田中檸檬, 田中レモン, 楓カレン'), '田中檸檬');
+      expect(actressDisplayName('三上悠亜，三上悠亞'), '三上悠亜');
+      expect(actressDisplayName('椎名ゆな'), '椎名ゆな');
+      expect(actressDisplayName(''), '');
+    });
+    test('限流錯誤唔當登入', () {
+      expect(isRateLimitError('HTTP 503 请求太频繁'), isTrue);
+      expect(isLoginRequiredError('HTTP 503 请登录后再试'), isFalse);
+      expect(isLoginRequiredError('需要登录后才可查看'), isTrue);
+      expect(isTransientModuleError('connection timeout'), isTrue);
+      expect(isLoginRequiredError(''), isFalse);
+    });
+    test('JavDB actor search 頭像精確別名配對', () {
+      const html = '<a href="/actors/Av2e"><img src="https://c0.jdbstatic.com/avatars/av/Av2e.jpg" title="三上悠亜, 三上悠亞"></a>'
+          '<a href="/actors/Xx"><img src="https://c0.jdbstatic.com/avatars/xx/Xx.jpg" title="三上悠"></a>';
+      expect(
+        CastAvatarResolver.parseJavdbActorAvatar(html, {'三上悠亞'}),
+        'https://c0.jdbstatic.com/avatars/av/Av2e.jpg',
+      );
+      expect(
+        CastAvatarResolver.parseJavdbActorAvatar(html, {'不存在'}),
+        isNull,
+      );
     });
   });
 
@@ -246,21 +293,15 @@ void main() {
       expect(actressSearchNames(''), isEmpty);
     });
   });
-  test('filter category 組合（基本/排序/類別互斥）', () {
+  test('filter category 組合（類別組互斥，無基本/排序）', () {
     expect(javbusCatalogCategory(JavbusListKind.censored), 'censored');
-    expect(
-      javbusCatalogCategory(
-        JavbusListKind.censored,
-        picks: const {'basic': 'sub'},
-      ),
-      'censored|sub',
-    );
+    // 舊 basic/sort picks 唔再影響 category（組已刪）。
     expect(
       javbusCatalogCategory(
         JavbusListKind.censored,
         picks: const {'basic': 'sub', 'sort': 'date'},
       ),
-      'censored|sub+date',
+      'censored',
     );
     expect(
       javbusCatalogCategory(
@@ -277,22 +318,20 @@ void main() {
       'uncensored-genre:sub',
     );
     expect(javbusCatalogCategory(JavbusListKind.uncensored), 'uncensored');
-    // 揀類別清走基本/排序同其他類別組；揀基本清走類別。
-    var picks = javbusApplyPick(const {'basic': 'sub'}, 'genre-角色', '5w');
-    expect(picks['basic'], '');
+    // 揀新類別組清走其他類別組。
+    var picks = javbusApplyPick(const {'genre-主題': '62'}, 'genre-角色', '5w');
+    expect(picks['genre-主題'], '');
     expect(picks['genre-角色'], '5w');
-    picks = javbusApplyPick(picks, 'basic', 'review');
-    expect(picks['genre-角色'], '');
-    expect(picks['basic'], 'review');
-    // 篩選組齊：基本/排序/主題/角色/服裝/體型/行為/玩法/類別/其他。
+    // 篩選組跟 JavDB 類別組：冇基本/排序，年份/時長登入牆唔出死 chip。
     final names = [
       for (final group in javbusFilterGroups(JavbusListKind.censored))
         group.name,
     ];
-    expect(
-      names,
-      containsAll(['基本', '排序', '主題', '角色', '服裝', '體型', '行為', '玩法', '類別', '其他']),
-    );
+    expect(names, containsAll(['主題', '角色', '服裝', '體型', '行為', '玩法', '類別']));
+    expect(names, isNot(contains('基本')));
+    expect(names, isNot(contains('排序')));
+    expect(names, isNot(contains('年份')));
+    expect(names, isNot(contains('時長')));
     // 登入牆項目唔出：排行榜只有公開四項。
     expect(javbusRankOptions.length, 4);
     expect(
@@ -300,4 +339,5 @@ void main() {
       'actresses-uncensored',
     );
   });
+
 }

@@ -26,26 +26,18 @@ const javbusRankOptions = <(String, String)>[
 String javbusActressesCategory(JavbusListKind kind) =>
     kind == JavbusListKind.censored ? 'actresses' : 'actresses-uncensored';
 
-/// 篩選組（跟模組 FilterBar 同款）：有碼基本（JavDB vft：
-/// 含字幕 vft=2、含短評 vft=3；可播放／磁鏈相關唔做）＋排序
-/// （發布日期 vst=1）＋ JavBus 公開類別頁分組（主題／角色／
-/// 服裝／體型／行為／玩法／類別／其他，2026-12-14 實測抽取；
-/// JavDB 類別篩選 /tags 要登入、年份／時長無公開參數，
-/// 登入牆項目唔出）。無碼只有 JavBus 類別分組（主題含字幕）。
-/// 類別列表行 JavBus genre 頁，唔可以同基本／排序組合，
-/// 揀類別會清走基本／排序同其他類別組（見 javbusApplyPick）。
+/// 篩選組（跟模組 FilterBar 同款）：只留 JavBus 公開類別頁分組
+/// （主題／角色／服裝／體型／行為／玩法／類別／其他，有碼無碼
+/// 各自一套，2026-12-14 實測抽取）。「基本」「排序」已按用戶
+/// 要求刪走。年份／時長實測（2026-12-14）：JavDB 類別篩選
+/// /tags（含年份／時長組）要登入，/censored 無年份／時長公開
+/// 參數（year= 參數被忽略），日期排序列表封頂約 100 頁、
+/// JavBus 列表封頂不足 200 頁，深年份篩選公開路徑做唔到，
+/// 所以年份／時長唔出死 chip。類別列表行 JavBus genre 頁，
+/// 一次只揀一個類別（見 javbusApplyPick）。
 List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
     kind == JavbusListKind.censored
     ? const [
-        CatalogFilterGroup('basic', '基本', [
-          CatalogFilterOption('', '全部'),
-          CatalogFilterOption('sub', '含字幕'),
-          CatalogFilterOption('review', '含短评'),
-        ]),
-        CatalogFilterGroup('sort', '排序', [
-          CatalogFilterOption('', '默认'),
-          CatalogFilterOption('date', '发布日期'),
-        ]),
         CatalogFilterGroup('genre-主題', '主題', [
           CatalogFilterOption('', '全部'),
           CatalogFilterOption('62', '折磨'),
@@ -990,8 +982,8 @@ List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
 
 bool _isGenreGroup(String groupId) => groupId.startsWith('genre-');
 
-/// 篩選揀選互斥規則：揀類別（任一 genre 組非全部）清走其他
-/// 類別組＋基本＋排序；揀基本／排序清走全部類別組。回傳新 map。
+/// 篩選揀選互斥規則：一次只揀一個類別，揀新類別清走其他
+/// 類別組。回傳新 map。
 Map<String, String> javbusApplyPick(
   Map<String, String> picks,
   String groupId,
@@ -1002,18 +994,12 @@ Map<String, String> javbusApplyPick(
     for (final key in next.keys.toList()) {
       if (key != groupId) next[key] = '';
     }
-  } else if (!_isGenreGroup(groupId) && optionId.isNotEmpty) {
-    for (final key in next.keys.toList()) {
-      if (_isGenreGroup(key)) next[key] = '';
-    }
   }
   return next;
 }
 
-/// 篩選 picks -> catalog category：類別優先（genre:<id>／
-/// uncensored-genre:<id>），其次有碼基本＋排序組合
-/// （censored|sub、censored|review、censored|date、
-/// censored|sub+date），無碼基本分類 uncensored。
+/// 篩選 picks -> catalog category：揀咗類別行 genre:<id>／
+/// uncensored-genre:<id>，冇揀行有碼／無碼基本列表。
 String javbusCatalogCategory(
   JavbusListKind kind, {
   Map<String, String> picks = const {},
@@ -1025,12 +1011,7 @@ String javbusCatalogCategory(
           : 'genre:${entry.value}';
     }
   }
-  if (kind == JavbusListKind.uncensored) return 'uncensored';
-  final flags = [
-    if ((picks['basic'] ?? '').isNotEmpty) picks['basic']!,
-    if ((picks['sort'] ?? '').isNotEmpty) picks['sort']!,
-  ];
-  return flags.isEmpty ? 'censored' : 'censored|${flags.join('+')}';
+  return kind == JavbusListKind.uncensored ? 'uncensored' : 'censored';
 }
 
 /// 日本AV可見門檻：只贊助（試用唔計）而且唔係綠色模式。
@@ -1117,14 +1098,44 @@ bool dramaMatchesCode(Drama drama, String code) =>
     textContainsCode(drama.remark, code) ||
     drama.badges.any((badge) => textContainsCode(badge, code));
 
-/// 版本標籤顯示：模組 badges（中文字幕／無碼流出等）原樣，
-/// 冇 badge 顯示「原版」。回傳未轉繁簡嘅原文，UI 用 zhContent。
+/// 女優顯示名：只顯示第一個名（逗號／頓號前），別名唔喺列表
+/// ／演員格／主演陣容／追劇格／搜尋結果出現，女優詳情 header
+/// 先顯示全部。底層 title／匹配唔改，只係顯示層截取。
+String actressDisplayName(String name) {
+  final text = name.trim();
+  final cut = text.indexOf(RegExp(r'[,，、]'));
+  return (cut < 0 ? text : text.substring(0, cut)).trim();
+}
+
+/// 版本標籤顯示：模組 badges 原樣優先；冇 badge 嗰陣按標題／
+/// badge／remark 字眼判版本（無碼破解／去碼／中字等，模組搜尋
+/// 結果標題常帶版本字眼但 badges 為空，之前一律誤標「原版」，
+/// ABP-013 實測三個版本全標原版）。判唔到先顯示「原版」。
+/// 回傳未轉繁簡嘅原文，UI 用 zhContent。
 List<String> versionBadgeLabels(Drama drama) {
   final labels = [
     for (final badge in drama.badges)
       if (badge.trim().isNotEmpty) badge.trim(),
   ];
-  return labels.isEmpty ? const ['原版'] : labels;
+  if (labels.isNotEmpty) return labels;
+  final text = '${drama.title} ${drama.badge} ${drama.remark}';
+  final found = <String>[];
+  void add(String label, List<String> keywords) {
+    if (keywords.any(text.contains) && !found.contains(label)) {
+      found.add(label);
+    }
+  }
+
+  // 次序即顯示次序；「無碼破解」要排喺「無碼」之前判，
+  // 唔好俾短字眼食咗長字眼。
+  add('无码破解', ['无码破解', '無碼破解', '破解版']);
+  add('去码', ['去码', '去碼', '去马赛克', '去馬賽克']);
+  add('无码流出', ['无码流出', '無碼流出', '流出']);
+  add('中文字幕', ['中文字幕', '中文翻译', '中文翻譯', '中字', '字幕版', '字幕']);
+  add('无码', ['无码', '無碼', 'uncensored', 'Uncensored']);
+  add('有码', ['有码', '有碼']);
+  add('高清', ['高清', 'HD', '1080', '720']);
+  return found.isEmpty ? const ['原版'] : found;
 }
 
 // ---- 詳情 refs / description 解析 ----

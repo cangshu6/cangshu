@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../local_store.dart';
+import '../../module_errors.dart';
 import '../../models.dart';
 import '../../zh_script.dart';
 import '../../background_verifier.dart';
@@ -90,11 +91,11 @@ class SelfHealGuide {
       );
     }
 
-    final login =
-        lower.contains('登录') ||
-        lower.contains('login') ||
-        lower.contains('未授权') ||
-        lower.contains('需要账号');
+    // 限流錯誤唔出登入掣：限流頁常帶登入字眼，舊版誤導用戶
+    // 去登入（MissAV 誤出「需要登入」其中一環）。
+    final login = isLoginRequiredError(message) ||
+        (!isRateLimitError(message) &&
+            (lower.contains('登录') || lower.contains('login')));
     final site = SourceSite.byId(source);
     final auth = site.effectiveAuth;
     if (login && site.account && auth != null) {

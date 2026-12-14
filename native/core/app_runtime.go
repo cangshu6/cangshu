@@ -890,6 +890,15 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 	if !ok {
 		return nil, errors.New("请选择有效站源")
 	}
+	// 列表項 SourceID 可能帶詳情直達資訊（日本AV 番號|v:<JavDB
+	// video id>），drama.ID 只有番號。優先用 SourceID 傳入
+	// provider，唔好靠搜尋反查（搜尋間歇登入牆會令列表出到嘅
+	// 作品入唔到詳情，TKSK-005 實證）。來源唔符就唔用，
+	// 避免跨源誤傳。
+	if drama.SourceID != "" &&
+		(drama.Source == "" || canonicalProviderSource(drama.Source) == source) {
+		sourceID = drama.SourceID
+	}
 	raw, chapters, err := p.Detail(ctx, sourceID)
 	if err != nil {
 		return nil, err

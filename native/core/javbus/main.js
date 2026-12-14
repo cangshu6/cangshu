@@ -530,9 +530,7 @@ function categories() {
     { id: "uncensored", name: "無碼" },
     { id: "actresses", name: "女優" },
     { id: "actresses-uncensored", name: "無碼女優" },
-    { id: "rank:daily", name: "排行榜" },
-    { id: "series-index", name: "系列" },
-    { id: "makers-index", name: "片商" }
+    { id: "rank:daily", name: "排行榜" }
   ];
 }
 
@@ -694,12 +692,56 @@ function detail(sourceId) {
       throw new Error("JavDB 找不到这位女优");
     }
     var actorName = /<title>\s*([^|<]+?)\s*\|/.exec(actorHtml);
-    var actorAvatar = new RegExp(
-      'src="(https://c0\.jdbstatic\.com/avatars/[^"]*/' + dbActorId + '\.jpg)"'
-    ).exec(actorHtml);
-    // 站方總作品數喺 section-meta「N 部影片」（實測）；攞唔到
-    // 先顯示已載入數，唔好將第一頁條目數當總數。
-    var totalMatch = /class="section-meta">\s*([0-9][0-9,]*)\s*部影片/.exec(actorHtml);
+    // 詳情 header 顯示全部別名：actor-section-name 本身已係
+    // 逗號分隔別名，其後 section-meta 第一段可能係另一別名、
+    // 最後一段先係「N 部影片」（實測三上悠亜）。逐段收集，
+    // 作品數段唔入別名。
+    var sectionName = /class="actor-section-name">([^<]+)</.exec(actorHtml);
+    var aliasParts = [];
+    var pushAlias = function (value) {
+      var text = textOf(value || "");
+      text.split(/[,，、]/).forEach(function (part) {
+        var name = part.trim();
+        if (name && aliasParts.indexOf(name) < 0) aliasParts.push(name);
+      });
+    };
+    if (sectionName) pushAlias(sectionName[1]);
+    var metaRe = /class="section-meta">([^<]+)</g;
+    var metaMatch;
+    var totalMatch = null;
+    while ((metaMatch = metaRe.exec(actorHtml)) !== null) {
+      var metaText = textOf(metaMatch[1]);
+      var worksMatch = /^([0-9][0-9,]*)\s*部影片$/.exec(metaText);
+      if (worksMatch) {
+        totalMatch = worksMatch;
+      } else if (metaText) {
+        pushAlias(metaText);
+      }
+    }
+    var fullActorName = aliasParts.length
+      ? aliasParts.join(", ")
+      : actorName
+        ? textOf(actorName[1])
+        : dbActorId;
+    // 詳情頭像唔係 <img src>，係 span.avatar 嘅 style
+    // background-image（實測）；舊 regex 永遠攞唔到，女優頁
+    // 冇頭像就係咁嚟。攞唔到再按 URL 規律 construct 兜底。
+    var actorAvatar =
+      new RegExp(
+        'background-image:\\s*url\\(?(https://c0\\.jdbstatic\\.com/avatars/[^")]+/' +
+          dbActorId +
+          '\\.jpg)'
+      ).exec(actorHtml) ||
+      new RegExp(
+        'src="(https://c0\.jdbstatic\.com/avatars/[^"]*/' + dbActorId + '\.jpg)"'
+      ).exec(actorHtml);
+    var actorAvatarUrl = actorAvatar
+      ? actorAvatar[1]
+      : "https://c0.jdbstatic.com/avatars/" +
+        dbActorId.slice(0, 2).toLowerCase() +
+        "/" +
+        dbActorId +
+        ".jpg";
     var works = parseDBList(actorHtml).length;
     var bio = totalMatch
       ? "作品: " + totalMatch[1] + " 部"
@@ -711,9 +753,9 @@ function detail(sourceId) {
         id: host.dramaId(sid),
         source: host.source,
         sourceId: sid,
-        title: actorName ? textOf(actorName[1]) : dbActorId,
-        name: actorName ? textOf(actorName[1]) : dbActorId,
-        cover: actorAvatar ? actorAvatar[1] : "",
+        title: fullActorName,
+        name: fullActorName,
+        cover: actorAvatarUrl,
         onlineDate: "",
         tags: [],
         remark: "actress",
@@ -780,20 +822,30 @@ function detail(sourceId) {
   try {
     var videoId = /^[A-Za-z0-9]+$/.test(knownVideoId) ? knownVideoId : null;
     if (!videoId) {
-      var searchHtml = fetchDB(
-        "/search?q=" + encodeURIComponent(sid) + "&f=all"
-      );
-      if (searchHtml !== null) {
-        var itemRe = /<a\b[^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*>([\s\S]*?)<\/a>/g;
-        var item;
-        while ((item = itemRe.exec(searchHtml)) !== null) {
-          var codeInItem = /class="video-title"><strong>([^<]+)<\/strong>/.exec(item[2]);
-          // 番號正規化配對（大小寫/dash/底線唔敏感），日期型同
-          // FC2-PPV-123 呢類格式都認到。
-          if (codeInItem && normCode(textOf(codeInItem[1])) === normCode(sid)) {
-            videoId = item[1];
-            break;
+      // 搜尋反查：f=all 同 f=code 逐個試（邊個先撞登入牆/
+      // 冇結果就試下一個），結果用 parseDBList 統一解析，
+      // 按 remark 正規化番號配對，攞 sourceId 嘅 |v: id。
+      var searchFilters = ["all", "code"];
+      for (var sf = 0; sf < searchFilters.length && !videoId; sf++) {
+        try {
+          var searchHtml = fetchDB(
+            "/search?q=" +
+              encodeURIComponent(sid) +
+              "&f=" +
+              searchFilters[sf]
+          );
+          if (searchHtml === null) continue;
+          var hits = parseDBList(searchHtml);
+          for (var hi = 0; hi < hits.length; hi++) {
+            if (normCode(hits[hi].remark) !== normCode(sid)) continue;
+            var vid = str(hits[hi].sourceId).split("|v:")[1];
+            if (vid && /^[A-Za-z0-9]+$/.test(vid)) {
+              videoId = vid;
+              break;
+            }
           }
+        } catch (searchError) {
+          // 呢個 filter 撞牆/限流，試下一個。
         }
       }
     }
@@ -1086,9 +1138,11 @@ function fetchDB(path) {
       }
       if (result.kind === "missing") return null;
       if (result.kind === "loginwall") {
-        var wall = new Error("JavDB loginwall");
-        wall.loginwall = true;
-        throw wall;
+        // 主域名間歇登入牆（搜尋尤其常見）：先試鏡像，
+        // 兩邊都係登入牆先 throw。舊版一撞牆就放棄，
+        // TKSK-005 搜尋反查失敗跌去 JavBus 404 就係咁。
+        lastError = result;
+        continue;
       }
       lastError = result;
       // 網絡錯誤先試鏡像；限流唔好即刻打鏡像，退避先。
@@ -1097,6 +1151,11 @@ function fetchDB(path) {
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+  if (lastError && lastError.kind === "loginwall") {
+    var wall = new Error("JavDB loginwall");
+    wall.loginwall = true;
+    throw wall;
+  }
   if (lastError && lastError.kind === "ratelimit") {
     throw new Error("JavDB 站方限流（HTTP 503），请求太频繁，请稍后再试");
   }

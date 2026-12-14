@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +53,10 @@ type nativeCoverCache struct {
 	// through the browser-fingerprint transport this session, so a
 	// grid of covers from the same host does not repeat the failing
 	// plain routes for every image.
+	// javbusPageSlots limits concurrent JavBus detail-page fetches
+	// for watermark-free cover upgrades, so a grid does not burst
+	// the site into 503 rate limiting.
+	javbusPageSlots  chan struct{}
 	fingerprintHosts map[string]bool
 	// normalHosts remembers hosts that answered on a plain route
 	// this session, so they skip probe coordination. Session-only:
@@ -73,6 +78,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		slots: make(chan struct{}, 8), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
+		javbusPageSlots: make(chan struct{}, 2),
 		fingerprintHosts: map[string]bool{}, normalHosts: map[string]bool{},
 		probes: map[string]chan struct{}{},
 	}
@@ -151,6 +157,92 @@ func javbusCoverFallback(address string) string {
 	return parsed.String()
 }
 
+
+var javbusBigImagePattern = regexp.MustCompile(
+	`(?i)(?:src|href)=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["']`,
+)
+
+// javbusCoverCode extracts the 番号 for a watermark-free cover
+// lookup from Remark or SourceID (番号|v:<id>). Empty when the
+// item is not a JavDB-cover 日本AV entry.
+func javbusCoverCode(drama LibraryDrama) string {
+	if !isJavBusSource(drama.Source) &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(drama.ID)), "javbus:") {
+		return ""
+	}
+	parsed, err := url.Parse(drama.Cover)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "c0.jdbstatic.com") ||
+		!strings.HasPrefix(parsed.Path, "/covers/") {
+		return ""
+	}
+	code := strings.TrimSpace(drama.Remark)
+	if code == "" || strings.ContainsAny(code, " \t/") {
+		code = strings.TrimSpace(strings.Split(drama.SourceID, "|v:")[0])
+	}
+	if code == "" || strings.ContainsAny(code, " \t/") ||
+		strings.HasPrefix(code, "actress:") {
+		return ""
+	}
+	return code
+}
+
+// parseJavbusBigImage finds the watermark-free big cover URL in a
+// JavBus detail page. Pure for tests.
+func parseJavbusBigImage(html string) string {
+	match := javbusBigImagePattern.FindStringSubmatch(html)
+	if match == nil {
+		return ""
+	}
+	address := match[1]
+	if strings.HasPrefix(address, "/") {
+		address = "https://www.javbus.com" + address
+	}
+	return address
+}
+
+func (cache *nativeCoverCache) javbusWatermarkFreeCover(
+	ctx context.Context,
+	drama LibraryDrama,
+) ([]byte, error) {
+	code := javbusCoverCode(drama)
+	if code == "" {
+		return nil, errors.New("not a JavDB cover")
+	}
+	select {
+	case cache.javbusPageSlots <- struct{}{}:
+		defer func() { <-cache.javbusPageSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	pageURL := "https://www.javbus.com/" + url.PathEscape(code)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", UserAgent)
+	request.Header.Set("Accept-Language", "zh-TW,zh;q=0.9")
+	request.Header.Set("Referer", "https://www.javbus.com/")
+	client := *cache.downloader.client
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+		return nil, fmt.Errorf("JavBus detail HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+	bigImage := parseJavbusBigImage(string(body))
+	if bigImage == "" {
+		return nil, errors.New("JavBus big image not found")
+	}
+	return cache.download(ctx, bigImage, "https://www.javbus.com/")
+}
+
 func ValidNativeCoverURL(address *url.URL) bool {
 	return address != nil && (address.Scheme == "https" || address.Scheme == "http") && address.Hostname() != "" && address.User == nil
 }
@@ -218,7 +310,16 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 	case cache.slots <- struct{}{}:
 		cancelQueue()
 		ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
-		data, err = cache.download(ctx, drama.Cover, referer)
+		// 日本AV JavDB 封面帶 javdb.com 水印：優先攞 JavBus
+		// 同作無水印大圖，成功先用；404／解析唔到／下載失敗
+		// 先跌返 JavDB 水印版。結果入原封面 URL 嘅快取鍵，
+		// 之後唔重複 fetch（限流時跌返水印版會留到快取過期，
+		// 已用並發限制減低觸發機會）。
+		if upgraded, upgradeErr := cache.javbusWatermarkFreeCover(ctx, drama); upgradeErr == nil && len(upgraded) > 0 {
+			data, err = upgraded, nil
+		} else {
+			data, err = cache.download(ctx, drama.Cover, referer)
+		}
 		if err != nil {
 			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
 			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {

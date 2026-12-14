@@ -21,3 +21,64 @@ String displayModuleError(
   }
   return error;
 }
+
+/// 限流／暫時性錯誤判定：429／503、請求太頻繁、Cloudflare
+/// 挑戰、網絡逾時等。呢類錯誤唔係未登入，UI 唔可以出
+/// 「需要登入」＋登入掣（MissAV 分類載入撞限流時 tabs 空，
+/// 舊版誤報登入，要重開 App 先正常）。
+bool isRateLimitError(String error) {
+  final lower = error.toLowerCase();
+  return lower.contains('429') ||
+      lower.contains('503') ||
+      lower.contains('too many requests') ||
+      lower.contains('rate limit') ||
+      lower.contains('rate-limit') ||
+      error.contains('限流') ||
+      error.contains('请求太频繁') ||
+      error.contains('請求太頻繁') ||
+      error.contains('访问太频繁') ||
+      error.contains('訪問太頻繁') ||
+      error.contains('稍后再试') ||
+      error.contains('稍後再試');
+}
+
+/// 暫時性錯誤（限流／網絡／Cloudflare）：值得自動退避重試，
+/// 唔使用戶重開 App 或手動刷新。
+bool isTransientModuleError(String error) {
+  if (isRateLimitError(error)) return true;
+  final lower = error.toLowerCase();
+  return lower.contains('timeout') ||
+      lower.contains('timed out') ||
+      lower.contains('connection') ||
+      lower.contains('socket') ||
+      lower.contains('dns') ||
+      lower.contains('cloudflare') ||
+      lower.contains('cf_challenge') ||
+      lower.contains('just a moment') ||
+      error.contains('超时') ||
+      error.contains('逾時') ||
+      error.contains('网络') ||
+      error.contains('網絡') ||
+      error.contains('连接') ||
+      error.contains('連接') ||
+      error.contains('人机验证') ||
+      error.contains('人機驗證');
+}
+
+/// 明確要求登入嘅錯誤。限流錯誤就算同時含登入字眼都唔算
+/// （站方限流頁常帶登入連結字樣）。
+bool isLoginRequiredError(String error) {
+  if (error.isEmpty || isRateLimitError(error)) return false;
+  final lower = error.toLowerCase();
+  return error.contains('需要登入') ||
+      error.contains('需要登录') ||
+      error.contains('请先登录') ||
+      error.contains('請先登入') ||
+      error.contains('未授权') ||
+      error.contains('未授權') ||
+      error.contains('需要账号') ||
+      error.contains('需要帳號') ||
+      lower.contains('login required') ||
+      lower.contains('unauthorized') ||
+      lower.contains('401');
+}

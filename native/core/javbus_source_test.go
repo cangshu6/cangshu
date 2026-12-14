@@ -88,8 +88,6 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		{ID: "actresses", Name: "女優"},
 		{ID: "actresses-uncensored", Name: "無碼女優"},
 		{ID: "rank:daily", Name: "排行榜"},
-		{ID: "series-index", Name: "系列"},
-		{ID: "makers-index", Name: "片商"},
 	}
 	if len(categories) != len(want) {
 		t.Fatalf("categories = %+v", categories)
@@ -467,5 +465,161 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	}
 	if got := javbusCoverFallback("https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg"); got != "" {
 		t.Fatalf("fallback non-javbus = %q", got)
+	}
+}
+
+// fix7：女優詳情頭像 style background + 全別名 + 作品數、
+// loginwall 試鏡像、detail |v: 直達、封面無水印解析、
+// nativeDetail 優先 SourceID。
+type javbusFix7Host struct {
+	moduleTestHost
+	urls []string
+}
+
+func (host *javbusFix7Host) Fetch(_ context.Context, request HTTPRequest) (HTTPResponse, error) {
+	host.urls = append(host.urls, request.URL)
+	switch {
+	case strings.Contains(request.URL, "javdb.com/actors/Av2e"):
+		// 主域名登入牆，鏡像先有內容。
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<title>登入 | JavDB</title><a onclick="openAuthModal()">登入</a>`)}, nil
+	case strings.Contains(request.URL, "javdb581.com/actors/Av2e"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<title> 三上悠亜 | JavDB </title>` +
+				`<span class="avatar" style="background-image: url(https://c0.jdbstatic.com/avatars/av/Av2e.jpg)"></span>` +
+				`<span class="actor-section-name">三上悠亜, 三上悠亞</span>` +
+				`<span class="section-meta">鬼头桃菜</span>` +
+				`<span class="section-meta">324 部影片</span>`)}, nil
+	case strings.Contains(request.URL, "/v/XemM9e"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<title> TKSK-005 t | JavDB </title>` +
+				`<img class="video-cover" src="https://c0.jdbstatic.com/covers/xe/XemM9e.jpg">` +
+				`<div class="panel-block"><strong>番號:</strong><span class="value">TKSK-005</span></div>`)}, nil
+	}
+	return HTTPResponse{Status: 404}, errors.New("HTTP 404")
+}
+
+func TestJavBusFix7(t *testing.T) {
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &javbusFix7Host{}
+	provider := module.provider(host)
+
+	actress, _, err := provider.Detail(context.Background(), "actress:db-Av2e")
+	if err != nil {
+		t.Fatalf("actress err=%v urls=%v", err, host.urls)
+	}
+	if actress.Title != "三上悠亜, 三上悠亞, 鬼头桃菜" {
+		t.Fatalf("actress title = %q", actress.Title)
+	}
+	if cover, _ := actress.Cover.(string); cover != "https://c0.jdbstatic.com/avatars/av/Av2e.jpg" {
+		t.Fatalf("actress cover = %q", cover)
+	}
+	if !strings.Contains(actress.Desc, "324") {
+		t.Fatalf("actress desc = %q", actress.Desc)
+	}
+	// loginwall 試咗鏡像。
+	joined := strings.Join(host.urls, " ")
+	if !strings.Contains(joined, "javdb581.com/actors/Av2e") {
+		t.Fatalf("mirror not tried: %v", host.urls)
+	}
+
+	// |v: 直達詳情唔搜尋（TKSK-005）。
+	host.urls = nil
+	detail, _, err := provider.Detail(context.Background(), "TKSK-005|v:XemM9e")
+	if err != nil || detail.SourceID != "TKSK-005" {
+		t.Fatalf("detail = %+v err=%v urls=%v", detail, err, host.urls)
+	}
+	for _, u := range host.urls {
+		if strings.Contains(u, "/search") {
+			t.Fatalf("detail should not search: %v", host.urls)
+		}
+	}
+
+	// categories 冇系列/片商索引。
+	categories, err := provider.Categories(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, category := range categories {
+		if category.ID == "series-index" || category.ID == "makers-index" {
+			t.Fatalf("index category still present: %+v", categories)
+		}
+	}
+
+	// 無水印封面：番號抽取 + bigImage 解析。
+	if code := javbusCoverCode(LibraryDrama{
+		Source: "javbus", SourceID: "ABP-013|v:1B4Od", Remark: "ABP-013",
+		Cover: "https://c0.jdbstatic.com/covers/1b/1B4Od.jpg",
+	}); code != "ABP-013" {
+		t.Fatalf("cover code = %q", code)
+	}
+	if code := javbusCoverCode(LibraryDrama{
+		ID: "javbus:ABP-013", SourceID: "ABP-013|v:1B4Od",
+		Cover: "https://c0.jdbstatic.com/covers/1b/1B4Od.jpg",
+	}); code != "ABP-013" {
+		t.Fatalf("cover code from id = %q", code)
+	}
+	if code := javbusCoverCode(LibraryDrama{
+		Source: "javbus", SourceID: "actress:db-Av2e",
+		Cover: "https://c0.jdbstatic.com/avatars/av/Av2e.jpg",
+	}); code != "" {
+		t.Fatalf("avatar cover code = %q", code)
+	}
+	if got := parseJavbusBigImage(
+		`<a class="bigImage" href="/pics/cover/1nwh_b.jpg"><img src="/pics/thumb/1nwh.jpg"></a>`,
+	); got != "https://www.javbus.com/pics/cover/1nwh_b.jpg" {
+		t.Fatalf("big image = %q", got)
+	}
+	if got := parseJavbusBigImage(`<html>no cover</html>`); got != "" {
+		t.Fatalf("big image empty = %q", got)
+	}
+}
+
+// nativeDetail 優先用列表項 SourceID（帶 |v:）傳入 provider。
+type sourceIDDetailProvider struct {
+	descriptor SourceDescriptor
+	got        *string
+}
+
+func (p sourceIDDetailProvider) Descriptor() SourceDescriptor { return p.descriptor }
+func (p sourceIDDetailProvider) Categories(context.Context, bool) ([]Category, error) {
+	return nil, nil
+}
+func (p sourceIDDetailProvider) CatalogPage(context.Context, int, string) ([]Drama, bool, error) {
+	return nil, false, nil
+}
+func (p sourceIDDetailProvider) Detail(_ context.Context, sourceID string) (Drama, []Chapter, error) {
+	*p.got = sourceID
+	return Drama{
+		ID:       ProviderDramaID(p.descriptor.ID, "TKSK-005"),
+		SourceID: "TKSK-005",
+		Title:    "TKSK-005",
+	}, nil, nil
+}
+func (p sourceIDDetailProvider) ResolveMedia(context.Context, Task) (ProviderMedia, error) {
+	return ProviderMedia{}, nil
+}
+
+func TestNativeDetailPrefersSourceID(t *testing.T) {
+	engine := &nativeEngine{downloader: &Downloader{cfg: Config{dataDir: t.TempDir()}}}
+	got := ""
+	descriptor := SourceDescriptor{ID: "javbus-detail-srcid", Name: "x", MetadataOnly: true}
+	Replace(descriptor, func(Host) Provider {
+		return sourceIDDetailProvider{descriptor: descriptor, got: &got}
+	})
+	t.Cleanup(func() { Unregister(descriptor.ID) })
+	_, err := engine.nativeDetail(context.Background(), LibraryDrama{
+		ID:       ProviderDramaID(descriptor.ID, "TKSK-005"),
+		Source:   descriptor.ID,
+		SourceID: "TKSK-005|v:XemM9e",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "TKSK-005|v:XemM9e" {
+		t.Fatalf("provider sourceID = %q", got)
 	}
 }

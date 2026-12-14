@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'core_bridge.dart';
 import 'drama_feed.dart';
 import 'local_store.dart';
+import 'module_errors.dart';
 import 'models.dart';
 import 'ranking_models.dart';
 import 'source_catalog.dart';
@@ -60,6 +61,12 @@ class ExploreFeed extends ChangeNotifier {
   /// timeout with no registry change does the error surface.
   bool _sourcePending = false;
   Timer? _pendingTimer;
+
+  /// 分類暫時性錯誤（限流／網絡／Cloudflare）自動退避重試：
+  /// 舊版失敗後停喺錯誤頁唔自愈，用戶要重開 App（MissAV 誤出
+  /// 「需要登入」就係咁嚟）。上限 3 次，換源／手動刷新重置。
+  Timer? _categoriesRetryTimer;
+  int _categoriesRetryCount = 0;
   final _triedSources = <String>{};
   DramaFeed? _feed;
   final _feeds = <String, DramaFeed>{};
@@ -219,6 +226,8 @@ class ExploreFeed extends ChangeNotifier {
   }
 
   void ensureCategories() {
+    _categoriesRetryCount = 0;
+    _categoriesRetryTimer?.cancel();
     final catalog = _catalog;
     if (catalog != null) {
       unawaited(_loadCategories(catalog, force: true));
@@ -226,6 +235,8 @@ class ExploreFeed extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
+    _categoriesRetryCount = 0;
+    _categoriesRetryTimer?.cancel();
     final catalog = _catalog;
     if (catalog == null) return;
     if (catalog.categories.isEmpty) {
@@ -245,6 +256,8 @@ class ExploreFeed extends ChangeNotifier {
       unawaited(repository.cancelCatalog());
       unawaited(repository.cancelRecommendations());
     }
+    _categoriesRetryCount = 0;
+    _categoriesRetryTimer?.cancel();
     _dropFeeds();
     if (id.isEmpty) {
       _catalog = null;
@@ -306,6 +319,21 @@ class ExploreFeed extends ChangeNotifier {
     _pendingTimer?.cancel();
     _categoriesError = error;
     _categoriesLoaded = true;
+    if (error.isEmpty) {
+      _categoriesRetryCount = 0;
+      _categoriesRetryTimer?.cancel();
+    } else if (catalog.categories.isEmpty &&
+        isTransientModuleError(error) &&
+        _categoriesRetryCount < 3) {
+      // 退避重試：5s／15s／45s，唔使用戶重開 App。
+      const delays = [5, 15, 45];
+      final delay = delays[_categoriesRetryCount++];
+      _categoriesRetryTimer?.cancel();
+      _categoriesRetryTimer = Timer(Duration(seconds: delay), () {
+        if (_disposed || catalog != _catalog) return;
+        unawaited(_loadCategories(catalog, force: true));
+      });
+    }
     if (sourceScope == null) primaryCatalogReady.value = true;
     _reconcileTabs(catalog);
     _prefetch();
@@ -565,6 +593,7 @@ class ExploreFeed extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _pendingTimer?.cancel();
+    _categoriesRetryTimer?.cancel();
     store.removeListener(_storeChanged);
     repository.catalogUpdates.removeListener(_metadataChanged);
     repository.sourcesRevision.removeListener(_sourcesChanged);

@@ -15,8 +15,9 @@ import 'zh_script.dart';
 ///
 /// 查詢鏈按內容類型分流（呼叫方按站源 adult 旗標傳入）：
 /// - 限制級：gfriends 女優頭像倉庫（免 key；Filetree.json 索引
-///   本機快取，每日自動更新）→ ThePornDB performers（要設定
-///   入面有 token 先行）
+///   本機快取，每日自動更新）→ JavDB 女優搜尋（精確別名配對，
+///   結果連負結果快取本機，減限流風險）→ ThePornDB
+///   performers（要設定入面有 token 先行）
 /// - 正常影視：TMDB person search（要設定入面有 TMDB API Key 或
 ///   Read Access Token 先行，兩種都接受）→ Wikipedia
 ///   （zh → ja → ko → en，免 key）
@@ -143,6 +144,9 @@ class CastAvatarResolver {
       // gfriends 每日自動更新、最新女優都有相，唔再行慢速
       // 後備（+213 刪除）。
       url = await _gfriends(name);
+      // gfriends 搵唔到先查 JavDB（模組頭像維持 gfriends 優先，
+      // 日本AV／女優頁本身用 JavDB 頭像，呢度只係後備）。
+      url ??= await _javdb(name);
       final tpdbToken = store.theporndbToken;
       if (url == null && tpdbToken.isNotEmpty) {
         url = await _theporndb(name, tpdbToken);
@@ -158,6 +162,78 @@ class CastAvatarResolver {
       await store.cacheCastAvatar(name, url ?? '', webdav: webdav);
     } catch (_) {}
     return url;
+  }
+
+  /// JavDB 女優搜尋後備：逐個名變體查 actor search，結果
+  /// 別名精確配對（逗號分隔別名逐個對，繁簡／日文漢字形
+  /// 變體都試）先用其頭像；同名多人／配唔到回 null 唔估。
+  /// 經單一佇列逐個行＋結果快取本機，唔會爆請求觸發限流。
+  Future<String?> _javdb(String name) async {
+    final variants = await _variants(name);
+    final wanted = <String>{
+      for (final variant in variants) ...[
+        variant,
+        zhCanonical(variant),
+        toJapaneseKanji(variant),
+      ],
+    };
+    for (final variant in variants.take(4)) {
+      for (final base in const ['https://javdb.com', 'https://javdb581.com']) {
+        final uri = Uri.parse(
+          '$base/search?q=${Uri.encodeQueryComponent(variant)}&f=actor',
+        );
+        final body = await _get(
+          uri,
+          headers: const {
+            'Accept-Language': 'zh-TW,zh;q=0.9,ja;q=0.8',
+            'Referer': 'https://javdb.com/',
+          },
+        );
+        if (body == null || body.contains('/login')) continue;
+        final avatar = parseJavdbActorAvatar(body, wanted);
+        if (avatar != null) return avatar;
+        // 呢個 base 有回應但配唔到：唔使再試鏡像，試下個變體。
+        break;
+      }
+    }
+    return null;
+  }
+
+  /// 解析 JavDB actor search 結果：每項含頭像 img 同別名
+  /// title；別名同 [wanted] 精確配對先回頭像 URL。純函數
+  /// 方便測試。
+  static String? parseJavdbActorAvatar(String html, Set<String> wanted) {
+    final itemPattern = RegExp(
+      r'<a[^>]+href="/actors/[^"]+"[^>]*>(.*?)</a>',
+      dotAll: true,
+    );
+    String? found;
+    var matches = 0;
+    for (final item in itemPattern.allMatches(html)) {
+      final block = item.group(1) ?? '';
+      final avatarMatch = RegExp(
+        r'<img[^>]+src="(https://c0\.jdbstatic\.com/avatars/[^"]+)"',
+      ).firstMatch(block);
+      if (avatarMatch == null) continue;
+      final titleMatch =
+          RegExp(r'title="([^"]+)"').firstMatch(block) ??
+          RegExp(r'<strong>([^<]+)</strong>').firstMatch(block);
+      final names = (titleMatch?.group(1) ?? '')
+          .split(RegExp(r'[,，、]'))
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty);
+      final hit = names.any(
+        (alias) =>
+            wanted.contains(alias) ||
+            wanted.contains(zhCanonical(alias)) ||
+            wanted.contains(toJapaneseKanji(alias)),
+      );
+      if (!hit) continue;
+      matches++;
+      found = avatarMatch.group(1);
+    }
+    // 同名多人唔估：精確唯一先用。
+    return matches == 1 ? found : null;
   }
 
   Future<String?> _get(Uri uri, {Map<String, String>? headers}) async {
