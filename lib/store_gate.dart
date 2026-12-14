@@ -147,8 +147,11 @@ class StoreGate {
 
   // ---- 權益 ----
 
-  Future<void> _saveAdult(bool value) =>
-      store.saveSyncState(store.syncState.copyWith(adultUnlocked: value));
+  // 兌換贊助碼成功專用：成人權益同真贊助一齊置 true，
+  // 日本AV tab 即刻出現，唔使等下次 entitlements 刷新。
+  Future<void> _saveAdult(bool value) => store.saveSyncState(
+    store.syncState.copyWith(adultUnlocked: value, sponsored: value),
+  );
 
   /// 由伺服器刷新權益快取。失敗靜默保留舊快取（離線照樣顯示
   /// 鎖定狀態；真正下載以伺服器 403 為準）。同一個回應入面嘅
