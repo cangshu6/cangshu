@@ -595,6 +595,34 @@ func TestJavBusFix7(t *testing.T) {
 	if got := parseJavbusBigImage(`<html>no cover</html>`); got != "" {
 		t.Fatalf("big image empty = %q", got)
 	}
+	// 日期型無碼番號唔行無水印升級（id 撞名，寧願水印版／
+	// placeholder 都唔出錯圖）：121026_001 等實測格式。
+	for _, dateCode := range []string{"121026_001", "120826_001", "112626-001"} {
+		if code := javbusCoverCode(LibraryDrama{
+			Source: "javbus", SourceID: dateCode, Remark: dateCode,
+			Cover: "https://c0.jdbstatic.com/covers/22/22xy.jpg",
+		}); code != "" {
+			t.Fatalf("date code %s should not upgrade, got %q", dateCode, code)
+		}
+	}
+	// bigImage 只認主圖元素：無碼詳情主圖 /imgs/cover/ 加頁面
+	// 其他位置 /pics/cover/（相關作品）唔可以攞嚟當封面。
+	if got := parseJavbusBigImage(
+		`<a class="bigImage" href="/imgs/cover/22xy_b.jpg"><img src="/imgs/cover/22xy_b.jpg"></a>` +
+			`<a href="/pics/cover/1nwh_b.jpg"><img src="/pics/thumb/1nwh.jpg"></a>`,
+	); got != "" {
+		t.Fatalf("uncensored big image should be empty, got %q", got)
+	}
+	// href 喺 class 之前嘅寫法都認。
+	if got := parseJavbusBigImage(
+		`<a href="/pics/cover/1nwh_b.jpg" class="bigImage"><img src="/pics/thumb/1nwh.jpg"></a>`,
+	); got != "https://www.javbus.com/pics/cover/1nwh_b.jpg" {
+		t.Fatalf("big image href-first = %q", got)
+	}
+	// 相對路徑 /imgs/ 封面一樣清走。
+	if got := repairJavBusCover("/imgs/thumbs/22xy.jpg"); got != "" {
+		t.Fatalf("repair relative imgs = %q", got)
+	}
 }
 
 // nativeDetail 優先用列表項 SourceID（帶 |v:）傳入 provider。

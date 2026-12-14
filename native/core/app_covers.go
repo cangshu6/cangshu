@@ -157,10 +157,19 @@ func javbusCoverFallback(address string) string {
 	return parsed.String()
 }
 
-
+// 只認詳情主圖元素 a.bigImage 嘅 href：頁面其他位置嘅
+// /pics/cover/（相關作品等）唔係呢部嘅封面，之前全頁第一張
+// 都收，無碼詳情主圖係 /imgs/cover/ 唔中 regex 時有機會攞咗
+// 另一部圖（121026_001 錯圖回報）。
 var javbusBigImagePattern = regexp.MustCompile(
-	`(?i)(?:src|href)=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["']`,
+	`(?i)<a\b[^>]*\bclass="bigImage"[^>]*\bhref=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["']` +
+		`|<a\b[^>]*\bhref=["']((?:https?://(?:www\.)?javbus\.com)?/pics/cover/[A-Za-z0-9_-]+_b\.jpg)["'][^>]*\bclass="bigImage"`,
 )
+
+// 日期型番號（無碼 121026_001 呢類）：JavBus 無碼封面 id 空間
+// 同有碼 /pics/ 撞名，升級路攞到嘅圖唔可信，一律唔行升級，
+// 保留 JavDB 水印版（對得上作品）或 placeholder。
+var javbusDateCodePattern = regexp.MustCompile(`^\d{6}[-_]\d{2,}$`)
 
 // javbusCoverCode extracts the 番号 for a watermark-free cover
 // lookup from Remark or SourceID (番号|v:<id>). Empty when the
@@ -180,7 +189,8 @@ func javbusCoverCode(drama LibraryDrama) string {
 		code = strings.TrimSpace(strings.Split(drama.SourceID, "|v:")[0])
 	}
 	if code == "" || strings.ContainsAny(code, " \t/") ||
-		strings.HasPrefix(code, "actress:") {
+		strings.HasPrefix(code, "actress:") ||
+		javbusDateCodePattern.MatchString(code) {
 		return ""
 	}
 	return code
@@ -194,6 +204,9 @@ func parseJavbusBigImage(html string) string {
 		return ""
 	}
 	address := match[1]
+	if address == "" {
+		address = match[2]
+	}
 	if strings.HasPrefix(address, "/") {
 		address = "https://www.javbus.com" + address
 	}
@@ -236,6 +249,11 @@ func (cache *nativeCoverCache) javbusWatermarkFreeCover(
 	if err != nil {
 		return nil, err
 	}
+	// 驗明正身：詳情頁要含呢個番號，先用佢嘅主圖；撞驗證頁／
+	// 跳去另一部作品就跌返 JavDB 水印版，唔好出錯圖。
+	if !strings.Contains(strings.ToUpper(string(body)), strings.ToUpper(code)) {
+		return nil, errors.New("JavBus detail page does not match code")
+	}
 	bigImage := parseJavbusBigImage(string(body))
 	if bigImage == "" {
 		return nil, errors.New("JavBus big image not found")
@@ -258,7 +276,14 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 		source = SourceFromDramaID(drama.ID)
 	}
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
+	// javbus 封面快取 key 加版本：fix8 前無水印升級有機會將
+	// 另一部圖寫入原封面 URL 嘅快取（TTL 30 日），bump 後舊
+	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
+	keyVersion := ""
+	if isJavBusSource(source) {
+		keyVersion = "\x00javbus-cover-v2"
+	}
+	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()

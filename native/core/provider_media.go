@@ -395,11 +395,12 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 // 回 404。舊快取／歷史入面嘅 /imgs/ 封面一律清走，寧願
 // placeholder 都唔好出錯圖。有碼縮圖改大圖同 JS 一致。
 func repairJavBusCover(cover string) string {
-	if strings.Contains(cover, "javbus.com") &&
-		(strings.Contains(cover, "/imgs/thumbs/") ||
-			strings.Contains(cover, "/imgs/cover/") ||
-			strings.Contains(cover, "/imgs/sample/") ||
-			strings.Contains(cover, "/imgs/bigsample/")) {
+	// 相對路徑 /imgs/thumbs/...（冇 host）一樣清走：呼叫方已
+	// 限定 javbus 源，唔會誤傷其他模組嘅 /imgs/ 路徑。
+	if strings.Contains(cover, "/imgs/thumbs/") ||
+		strings.Contains(cover, "/imgs/cover/") ||
+		strings.Contains(cover, "/imgs/sample/") ||
+		strings.Contains(cover, "/imgs/bigsample/") {
 		return ""
 	}
 	if index := strings.Index(cover, "/pics/thumb/"); index >= 0 &&
