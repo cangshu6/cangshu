@@ -1203,20 +1203,47 @@ function fetchDBOnce(base, path) {
   };
 }
 
+var dbBaseCursor = 0;
+var dbWallUntil = {};
+
 function fetchDB(path, tryOnce) {
   var key = "db:" + path;
   var cached = pageCache[key];
   var now = Date.now();
   if (cached && now - cached.at < CACHE_FRESH_MS) return cached.body;
+  // 登入牆冷卻：搜尋／tag 類路徑全域名撞牆後 45 秒內唔再
+  // 打站（連續開詳情時 ⇄ 搜尋逐次 9 個請求最易觸發限流，
+  // 之後連詳情都 503／登入牆，劇照就消失）。冷卻期直接
+  // throw，呼叫方跌返 JavBus 後備。
+  var wallKey = path.split("?")[0];
+  if (dbWallUntil[wallKey] && now < dbWallUntil[wallKey]) {
+    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    var cooled = new Error("JavDB loginwall");
+    cooled.loginwall = true;
+    throw cooled;
+  }
   var delays = [800, 2500];
   var lastError = null;
   // tryOnce：登入牆機會高嘅路徑（無碼 tag 頁）只試一輪兩域名，
   // 撞牆即跌返後備，唔好退避重試拖慢成個列表。
+  // 域名輪換起點：連續請求分散去三個域名，唔好全部壓主域
+  // 觸發單域名限流（連續開十幾套詳情劇照消失嘅主因之一）。
+  var startBase = dbBaseCursor++ % DB_BASES.length;
   for (var attempt = 0; attempt <= (tryOnce ? 0 : delays.length); attempt++) {
-    for (var b = 0; b < DB_BASES.length; b++) {
+    for (var bi = 0; bi < DB_BASES.length; bi++) {
+      var b = (startBase + bi) % DB_BASES.length;
       var result = fetchDBOnce(DB_BASES[b], path);
       if (result.kind === "ok") {
         pageCache[key] = { at: Date.now(), body: result.body };
+        var keys = Object.keys(pageCache);
+        if (keys.length > 160) {
+          keys.sort(function (x, y) {
+            return pageCache[x].at - pageCache[y].at;
+          });
+          for (var ki = 0; ki < keys.length - 160; ki++) {
+            delete pageCache[keys[ki]];
+          }
+        }
         return result.body;
       }
       if (result.kind === "missing") return null;
@@ -1235,6 +1262,7 @@ function fetchDB(path, tryOnce) {
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
   if (lastError && lastError.kind === "loginwall") {
+    dbWallUntil[wallKey] = Date.now() + 45 * 1000;
     var wall = new Error("JavDB loginwall");
     wall.loginwall = true;
     throw wall;

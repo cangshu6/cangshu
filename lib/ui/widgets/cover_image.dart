@@ -301,7 +301,7 @@ class _CoverImageState extends State<CoverImage> {
   String? _known;
   int _revision = 0;
   bool _failed = false;
-  bool _autoRetried = false;
+  int _autoRetries = 0;
   Timer? _autoRetryTimer;
   bool _retryOnFailure = false;
   bool _retryQueued = false;
@@ -327,7 +327,7 @@ class _CoverImageState extends State<CoverImage> {
         oldWidget.drama.id != widget.drama.id ||
         oldWidget.drama.cover != widget.drama.cover) {
       _autoRetryTimer?.cancel();
-      _autoRetried = false;
+      _autoRetries = 0;
       _failed = _retryOnFailure = false;
       _failedPath = null;
       _revision = widget.repository.catalogUpdates.coverRevision(
@@ -414,12 +414,14 @@ class _CoverImageState extends State<CoverImage> {
     _failed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
-    // 失敗唔好記死：2 秒後自動重試一次（限流/網絡閃斷/舊失敗
-    // 快取失效後唔使用戶撳刷新先出返封面）。只試一次，唔無限打站。
-    if (!_autoRetried && widget.retryable) {
-      _autoRetried = true;
+    // 失敗唔好記死：自動重試最多 3 次（2／6／15 秒退避），
+    // 連續開詳情觸發 CDN 限流嗰陣等佢回氣先出返劇照／封面，
+    // 唔使用戶撳刷新。次數有上限，唔無限打站。
+    if (_autoRetries < 3 && widget.retryable) {
+      final delay = const [2, 6, 15][_autoRetries];
+      _autoRetries++;
       _autoRetryTimer?.cancel();
-      _autoRetryTimer = Timer(const Duration(seconds: 2), () {
+      _autoRetryTimer = Timer(Duration(seconds: delay), () {
         if (mounted && _failed) unawaited(_retry(_failedPath));
       });
     }

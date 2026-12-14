@@ -449,7 +449,8 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	if _, _, err := provider.CatalogPage(context.Background(), 1, "censored|sub"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(host.urls[len(host.urls)-1], "javdb.com/censored?vft=2") {
+	// 域名輪換分散限流，起點唔固定主域，只驗路徑參數。
+	if !strings.Contains(host.urls[len(host.urls)-1], "/censored?vft=2") {
 		t.Fatalf("censored|sub url = %v", host.urls)
 	}
 	_, hasMore, err = provider.CatalogPage(context.Background(), 1, "rank:daily")

@@ -1740,7 +1740,15 @@ class NativeRepository extends AppRepository {
     final result = DramaDetail.fromJson(
       await _callRetryTimeout({'action': 'detail', 'drama': drama.toJson()}),
     );
-    _detailCache[key] = (detail: result, at: DateTime.now());
+    // 詳情冇劇照多數係限流跌後備嘅殘缺結果，唔好快取足
+    // 90 秒令重入都冇劇照：只留約 4 秒，背景重試／重入
+    // 好快攞返完整詳情。有劇照照舊 90 秒。
+    _detailCache[key] = (
+      detail: result,
+      at: result.drama.images.isEmpty
+          ? DateTime.now().subtract(const Duration(seconds: 86))
+          : DateTime.now(),
+    );
     if (_detailCache.length > 200) {
       _detailCache.remove(_detailCache.keys.first);
     }

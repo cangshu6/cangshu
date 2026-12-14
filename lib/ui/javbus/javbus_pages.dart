@@ -1043,6 +1043,23 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
           context,
         ).repository.detail(widget.drama);
         if (mounted) setState(() => _detail = detail);
+        // 劇照空多數係連續開詳情觸發限流跌後備：背景隔
+        // 5 秒重攞一次，有劇照先更新畫面，唔使用戶退出重入。
+        if (detail.drama.images.isEmpty && mounted) {
+          unawaited(
+            Future<void>.delayed(const Duration(seconds: 5), () async {
+              if (!mounted) return;
+              try {
+                final retry = await AppScope.of(
+                  context,
+                ).repository.detail(widget.drama);
+                if (mounted && retry.drama.images.isNotEmpty) {
+                  setState(() => _detail = retry);
+                }
+              } catch (_) {}
+            }),
+          );
+        }
         return;
       } catch (error) {
         // 取消競態自動重試，唔顯示英文原文。
