@@ -32,6 +32,7 @@ abstract final class AppTheme {
     required bool television,
     bool pureBlack = false,
     bool bundledFont = true,
+    bool neon = false,
   }) {
     final white = seed == Colors.white;
     var seeded = ColorScheme.fromSeed(
@@ -69,8 +70,9 @@ abstract final class AppTheme {
             onSurfaceVariant: const Color(0xFFA39D8B),
             outlineVariant: const Color(0xFF3A392E),
           );
+    final styled = neon ? _neon(seeded, brightness) : cream;
     final scheme = pureBlack && brightness == Brightness.dark
-        ? cream.copyWith(
+        ? styled.copyWith(
             surface: Colors.black,
             surfaceDim: Colors.black,
             surfaceContainerLowest: Colors.black,
@@ -79,7 +81,7 @@ abstract final class AppTheme {
             surfaceContainerHigh: const Color(0xFF1A1A1A),
             surfaceContainerHighest: const Color(0xFF242424),
           )
-        : cream;
+        : styled;
     final theme = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
@@ -150,6 +152,64 @@ abstract final class AppTheme {
       ),
     );
     return television ? _television(titled) : titled;
+  }
+
+  /// 新版霓虹：跟新 icon 青／紫／粉漸變光暈協調。
+  /// 深色深霓虹（深藍黑底＋青主色＋粉強調），淺色淺霓虹
+  /// （淺藍白底＋深青／紫／粉，保證文字對比可讀）。
+  static ColorScheme _neon(ColorScheme base, Brightness brightness) {
+    if (brightness == Brightness.dark) {
+      return base.copyWith(
+        primary: const Color(0xFF22D3EE),
+        onPrimary: const Color(0xFF04222B),
+        primaryContainer: const Color(0xFF0E3A4A),
+        onPrimaryContainer: const Color(0xFFA5F3FC),
+        secondary: const Color(0xFFA78BFA),
+        onSecondary: const Color(0xFF1E1040),
+        secondaryContainer: const Color(0xFF2E2158),
+        onSecondaryContainer: const Color(0xFFDDD6FE),
+        tertiary: const Color(0xFFF472B6),
+        onTertiary: const Color(0xFF3B0A22),
+        tertiaryContainer: const Color(0xFF4A1230),
+        onTertiaryContainer: const Color(0xFFFBCFE8),
+        surface: const Color(0xFF0B0E14),
+        surfaceDim: const Color(0xFF070A10),
+        surfaceContainerLowest: const Color(0xFF0E1420),
+        surfaceContainerLow: const Color(0xFF111827),
+        surfaceContainer: const Color(0xFF151E30),
+        surfaceContainerHigh: const Color(0xFF1B2740),
+        surfaceContainerHighest: const Color(0xFF22314F),
+        onSurface: const Color(0xFFE8F4FF),
+        onSurfaceVariant: const Color(0xFF9FB3C8),
+        outline: const Color(0xFF3D5173),
+        outlineVariant: const Color(0xFF26324D),
+      );
+    }
+    return base.copyWith(
+      primary: const Color(0xFF0891B2),
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFFCFFAFE),
+      onPrimaryContainer: const Color(0xFF164E63),
+      secondary: const Color(0xFF7C3AED),
+      onSecondary: Colors.white,
+      secondaryContainer: const Color(0xFFEDE9FE),
+      onSecondaryContainer: const Color(0xFF4C1D95),
+      tertiary: const Color(0xFFDB2777),
+      onTertiary: Colors.white,
+      tertiaryContainer: const Color(0xFFFCE7F3),
+      onTertiaryContainer: const Color(0xFF831843),
+      surface: const Color(0xFFF2F7FF),
+      surfaceDim: const Color(0xFFE3EDFB),
+      surfaceContainerLowest: Colors.white,
+      surfaceContainerLow: const Color(0xFFF7FAFF),
+      surfaceContainer: const Color(0xFFEAF2FF),
+      surfaceContainerHigh: const Color(0xFFDCE9FD),
+      surfaceContainerHighest: const Color(0xFFCBDCF8),
+      onSurface: const Color(0xFF14213D),
+      onSurfaceVariant: const Color(0xFF52637D),
+      outline: const Color(0xFF8FA8C8),
+      outlineVariant: const Color(0xFFC9D9F2),
+    );
   }
 
   static ThemeData _television(ThemeData theme) {

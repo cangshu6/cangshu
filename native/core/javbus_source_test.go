@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"context"
 	"encoding/json"
 	"os"
@@ -26,12 +27,12 @@ func TestJavBusSourceRegistration(t *testing.T) {
 	}
 	if descriptor.Name != "日本AV" || !descriptor.Adult || !descriptor.TabOnly ||
 		!descriptor.MetadataOnly ||
-		descriptor.BaseURL != "https://www.javbus.com" || descriptor.CoverAlign != "right" ||
+		descriptor.BaseURL != "https://javdb.com" || descriptor.CoverAlign != "right" ||
 		!descriptor.AllowEmptyCatalog || !descriptor.NoDownload {
 		t.Fatalf("descriptor = %+v", descriptor)
 	}
 	hosts := strings.Join(descriptor.Hosts, ",")
-	if hosts != "javbus.com,www.javbus.com" {
+	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,c0.jdbstatic.com" {
 		t.Fatalf("hosts = %q", hosts)
 	}
 	// source list：tabOnly json 標記 + origin builtin + search/metadata。
@@ -216,5 +217,129 @@ func TestJavBusListCoverLarge(t *testing.T) {
 		if items[i].Cover != want[i] {
 			t.Errorf("items[%d].Cover = %q, want %q", i, items[i].Cover, want[i])
 		}
+	}
+}
+
+// javbusFlakyHost 前兩次回 503（站方限流），第三次回列表，
+// 驗退避重試；之後同頁再攞應行快取唔再打站。
+type javbusFlakyHost struct {
+	moduleTestHost
+	calls int
+	body  string
+}
+
+func (host *javbusFlakyHost) Fetch(_ context.Context, request HTTPRequest) (HTTPResponse, error) {
+	if strings.Contains(request.URL, "javdb") {
+		// JavDB 回空列表，跌返 JavBus 後備路。
+		return HTTPResponse{Status: 200, Body: []byte("<html></html>")}, nil
+	}
+	host.calls++
+	if host.calls <= 2 {
+		return HTTPResponse{Status: 503, Body: []byte("busy")}, errors.New("HTTP 503")
+	}
+	return HTTPResponse{Status: 200, Body: []byte(host.body)}, nil
+}
+
+func TestJavBusRateLimitRetryAndCache(t *testing.T) {
+	html := `<div id="waterfall"><a class="movie-box" href="https://www.javbus.com/ABC-123">` +
+		`<img src="https://www.javbus.com/pics/thumb/abc123.jpg" title="t1">` +
+		`<date>ABC-123</date><date>2026-01-01</date></a></div>`
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &javbusFlakyHost{body: html}
+	provider := module.provider(host)
+	items, _, err := provider.CatalogPage(context.Background(), 1, "censored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || host.calls != 3 {
+		t.Fatalf("items=%d calls=%d, want 1 item after 2x503+retry", len(items), host.calls)
+	}
+	items, _, err = provider.CatalogPage(context.Background(), 1, "censored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || host.calls != 3 {
+		t.Fatalf("cached: items=%d calls=%d, want cache hit no extra fetch", len(items), host.calls)
+	}
+}
+
+// javdbHost 按 URL 回 JavDB fixture，驗主源列表/詳情/女優解析，
+// 磁力連結唔入結果。
+type javdbHost struct{ moduleTestHost }
+
+func (host *javdbHost) Fetch(_ context.Context, request HTTPRequest) (HTTPResponse, error) {
+	switch {
+	case strings.Contains(request.URL, "/censored"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<a href="/v/WzM6g" class="box" title="t"><div class="cover">` +
+				`<img src="https://c0.jdbstatic.com/covers/wz/WzM6g.jpg"></div>` +
+				`<div class="video-title"><strong>ABW-001</strong> 標題一</div>` +
+				`<div class="meta">2020-08-28</div>` +
+				`<span class="tag is-success">含磁鏈</span></a>` +
+				`<a href="/censored?page=2">2</a>`)}, nil
+	case strings.Contains(request.URL, "/search?q=ABW-001"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<a href="/v/WzM6g" class="box"><div class="video-title">` +
+				`<strong>ABW-001</strong> 標題一</div></a>`)}, nil
+	case strings.Contains(request.URL, "/v/WzM6g"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<title> ABW-001 標題一 | JavDB 成人影片數據庫 </title>` +
+				`<meta property="og:image" content="https://c0.jdbstatic.com/covers/wz/WzM6g.jpg">` +
+				`<div class="panel-block first-block"><strong>番號:</strong>` +
+				`<span class="value"><a href="/video_codes/ABW">ABW</a>-001</span></div>` +
+				`<div class="panel-block"><strong>日期:</strong><span class="value">2020-08-28</span></div>` +
+				`<div class="panel-block"><strong>片商:</strong><span class="value">` +
+				`<a href="/makers/6M?f=download">プレステージ</a></span></div>` +
+				`<div class="panel-block"><strong>類別:</strong><span class="value">` +
+				`<a href="/tags?c5=14">乳交</a></span></div>` +
+				`<div class="panel-block"><strong>演員:</strong><span class="value">` +
+				`<a class="actor-female" href="/actors/69A0">河合あすな</a></span></div>` +
+				`<a href="magnet:?xt=urn:btih:DEADBEEF">磁力</a>`)}, nil
+	case strings.Contains(request.URL, "/actors/69A0"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<title> 河合明日菜 | JavDB 成人影片數據庫 </title>` +
+				`<img class="avatar" src="https://c0.jdbstatic.com/avatars/69/69A0.jpg">`)}, nil
+	}
+	return HTTPResponse{Status: 404}, errors.New("HTTP 404")
+}
+
+func TestJavDBPrimarySource(t *testing.T) {
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := module.provider(&javdbHost{})
+	items, hasMore, err := provider.CatalogPage(context.Background(), 1, "censored")
+	if err != nil || len(items) != 1 || !hasMore {
+		t.Fatalf("catalog items=%+v hasMore=%v err=%v", items, hasMore, err)
+	}
+	if items[0].SourceID != "ABW-001" || items[0].Remark != "ABW-001" ||
+		!strings.Contains(items[0].Cover.(string), "c0.jdbstatic.com") {
+		t.Fatalf("item = %+v", items[0])
+	}
+	result, _, err := provider.Detail(context.Background(), "ABW-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drama := result
+	joined := strings.Join(drama.Tags, " ")
+	if !strings.Contains(joined, "studio|db-6M|") ||
+		!strings.Contains(joined, "genre|db-c5-14_") ||
+		strings.Contains(joined+drama.Desc, "magnet") {
+		t.Fatalf("tags=%q desc=%q", joined, drama.Desc)
+	}
+	cast := drama.Cast
+	if len(cast) != 1 || cast[0].Actor != "db-69A0" {
+		t.Fatalf("cast = %+v", cast)
+	}
+	actress, _, err := provider.Detail(context.Background(), "actress:db-69A0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actress.Title != "河合明日菜" {
+		t.Fatalf("actress = %+v", actress)
 	}
 }

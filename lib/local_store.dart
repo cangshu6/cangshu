@@ -35,6 +35,7 @@ const _syncStateFile = 'syncState.json';
 const _moduleOriginsFile = 'moduleOrigins.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
+const _themeStyles = {'classic', 'neon'};
 /// 設定選項顯示標籤：每次讀取都經 zh() 即時轉換，唔用 const 免鎖死語系。
 Map<String, String> get coverBlurLaunchModes => {
   'off': zh('关闭'),
@@ -1217,6 +1218,12 @@ class LocalStore extends ChangeNotifier {
     return _themeModes.contains(value) ? value as String : 'system';
   }
 
+  /// 主題風格：classic 原版／neon 新版霓虹。新裝（無記錄）預設新版。
+  String get themeStyle {
+    final value = _settings['themeStyle'];
+    return _themeStyles.contains(value) ? value as String : 'neon';
+  }
+
   String get chineseScript {
     final value = _settings['chineseScript'];
     return chineseScriptModes.containsKey(value)
@@ -1807,6 +1814,9 @@ class LocalStore extends ChangeNotifier {
   Future<void> setThemeMode(String value) => _themeModes.contains(value)
       ? _setting('themeMode', value)
       : Future.value();
+  Future<void> setThemeStyle(String value) => _themeStyles.contains(value)
+      ? _setting('themeStyle', value)
+      : Future.value();
   Future<void> setChineseScript(String value) =>
       chineseScriptModes.containsKey(value)
       ? _setting('chineseScript', value)
@@ -2300,6 +2310,7 @@ class LocalStore extends ChangeNotifier {
       'app': 'zhenguojian',
       'displayMode': displayMode,
       'themeMode': themeMode,
+      'themeStyle': themeStyle,
       'chineseScript': chineseScript,
       'followSystemColor': followSystemColor,
       'themeColor': themeColor.name,
@@ -2361,6 +2372,10 @@ class LocalStore extends ChangeNotifier {
     if (data['schema'] == 1) _readLegacyProfiles(data['profiles']);
     if (data.containsKey('themeMode') &&
         !_themeModes.contains(data['themeMode'])) {
+      throw FormatException(zh('备份主题设置无效'));
+    }
+    if (data.containsKey('themeStyle') &&
+        !_themeStyles.contains(data['themeStyle'])) {
       throw FormatException(zh('备份主题设置无效'));
     }
     if (data.containsKey('chineseScript') &&
@@ -2560,6 +2575,9 @@ class LocalStore extends ChangeNotifier {
             ? data['displayMode']
             : 'auto',
         if (data['themeMode'] case final String mode) 'themeMode': mode,
+        if (data['themeStyle'] case final String style
+            when _themeStyles.contains(style))
+          'themeStyle': style,
         if (data['glassMode'] case final String gm when glassModes.containsKey(gm))
           'glassMode': gm,
         if (data['heroMode'] case final String hm when heroModes.containsKey(hm))

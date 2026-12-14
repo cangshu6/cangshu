@@ -133,6 +133,9 @@ function fetchAttempt(path, language) {
     if (status === 404) {
       return { kind: "missing" };
     }
+    if (status === 429 || status === 503) {
+      return { kind: "ratelimit", status: status };
+    }
     var errBody = str(error && error.body);
     if ((error && error.blocked) || errBody.indexOf("driver-verify") >= 0) {
       return { kind: "verify" };
@@ -144,6 +147,9 @@ function fetchAttempt(path, language) {
   }
   if (res && Number(res.status) === 404) {
     return { kind: "missing" };
+  }
+  if (res && (Number(res.status) === 429 || Number(res.status) === 503)) {
+    return { kind: "ratelimit", status: Number(res.status) };
   }
   var body = str(res && res.body);
   if ((res && res.blocked) || body.indexOf("driver-verify") >= 0) {
@@ -157,13 +163,18 @@ function fetchAttempt(path, language) {
   };
 }
 
-function fetchPage(path, marker) {
+function fetchPageOnce(path, marker) {
   var first = fetchAttempt(path, "zh-TW,zh;q=0.9");
   if (first.kind === "missing") {
     return null;
   }
   if (first.kind === "ok" && (!marker || first.body.indexOf(marker) >= 0)) {
     return first.body;
+  }
+  if (first.kind === "ratelimit") {
+    var limited = new Error("ratelimit");
+    limited.ratelimit = true;
+    throw limited;
   }
   // 後備路：換 zh-CN 再試一次（驗證頁/內容異常先行，網絡錯誤
   // 唔重試，避免兩次 25 秒 timeout 撞模組 60 秒上限）。
@@ -177,6 +188,11 @@ function fetchPage(path, marker) {
   if (second.kind === "ok" && (!marker || second.body.indexOf(marker) >= 0)) {
     return second.body;
   }
+  if (second.kind === "ratelimit") {
+    var limited2 = new Error("ratelimit");
+    limited2.ratelimit = true;
+    throw limited2;
+  }
   if (second.kind === "network") {
     throw new Error("JavBus 网络请求失败：" + second.message);
   }
@@ -186,6 +202,54 @@ function fetchPage(path, marker) {
   // 兩路都攞到頁但冇預期內容：交返第二路俾 requireContent
   // 出內容異常錯誤（解析/站方改版類，唔同驗證混埋）。
   return second.body;
+}
+
+// 頁面快取：同頁 10 分鐘內唔重複打站（入 tab／翻頁／女優檢查
+// 共用），減少請求密度；撞限流時 6 小時內舊快取照出，唔好成版
+// 失敗。快取喺 JS 模組記憶體，App 重啟即清。
+var pageCache = {};
+var CACHE_FRESH_MS = 10 * 60 * 1000;
+var CACHE_STALE_MS = 6 * 60 * 60 * 1000;
+
+function fetchPage(path, marker) {
+  var cached = pageCache[path];
+  var now = Date.now();
+  if (cached && now - cached.at < CACHE_FRESH_MS) {
+    return cached.body;
+  }
+  // 503/429 係站方限流（實測 javbus.com 密打回 503、停一陣
+  // 自動恢復；javbus.org 係歐美版唔係日本版鏡像，唔可用）：
+  // 指數退避重試兩次（0.8 秒、2.5 秒），上限約 3.3 秒等待，
+  // 唔撞模組 60 秒上限；仍限流就出舊快取，無快取先報錯。
+  var delays = [800, 2500];
+  for (var attempt = 0; ; attempt++) {
+    try {
+      var body = fetchPageOnce(path, marker);
+      if (body !== null) {
+        pageCache[path] = { at: Date.now(), body: body };
+      }
+      return body;
+    } catch (error) {
+      if (!error || !error.ratelimit) {
+        if (cached && now - cached.at < CACHE_STALE_MS) {
+          return cached.body;
+        }
+        throw error;
+      }
+      if (attempt < delays.length) {
+        if (host.sleep) {
+          host.sleep(delays[attempt]);
+        }
+        continue;
+      }
+      if (cached && now - cached.at < CACHE_STALE_MS) {
+        return cached.body;
+      }
+      throw new Error(
+        "JavBus 站方限流（HTTP 503），请求太频繁，请稍后再试"
+      );
+    }
+  }
 }
 
 function requireContent(html, marker) {
@@ -483,6 +547,28 @@ function catalogPath(page, category) {
 
 function catalogPage(page, category) {
   var current = page > 0 ? Math.floor(page) : 1;
+  var dbTarget = dbCatalogPath(current, category);
+  if (dbTarget) {
+    if (dbTarget.empty) return { items: [], hasMore: false };
+    try {
+      var dbHtml = fetchDB(dbTarget.path);
+      if (dbHtml === null) return { items: [], hasMore: false };
+      var dbItems = dbTarget.actresses
+        ? parseDBActresses(dbHtml)
+        : parseDBList(dbHtml);
+      if (dbItems.length > 0 || current > 1) {
+        return {
+          items: dbItems,
+          hasMore: !dbTarget.single && dbItems.length > 0 &&
+            dbHasNext(dbHtml, current)
+        };
+      }
+      // JavDB 回空（可能改版/擋），跌返 JavBus。
+    } catch (error) {
+      // db- 女優/片商等 JavBus 無對應 id，唔可以跌返錯頁。
+      if (/:(db-)/.test(str(category))) throw error;
+    }
+  }
   var target = catalogPath(current, category);
   if (!target) {
     throw new Error("JavBus 未知分类：" + str(category));
@@ -505,6 +591,23 @@ function search(page, query) {
   if (!q) {
     return { items: [], hasMore: false };
   }
+  try {
+    var dbHtml = fetchDB(
+      "/search?q=" + encodeURIComponent(q) + "&f=all" +
+        (current > 1 ? "&page=" + current : "")
+    );
+    if (dbHtml !== null) {
+      var dbItems = parseDBList(dbHtml);
+      if (dbItems.length > 0 || current > 1) {
+        return {
+          items: dbItems,
+          hasMore: dbItems.length > 0 && dbHasNext(dbHtml, current)
+        };
+      }
+    }
+  } catch (error) {
+    // 跌返 JavBus 搜尋。
+  }
   var path = "/search/" + encodeURIComponent(q) + (current > 1 ? "/" + current : "");
   var html = fetchPage(path, 'id="waterfall"');
   if (html === null) {
@@ -519,6 +622,39 @@ function detail(sourceId) {
   var sid = str(sourceId).trim();
   if (!sid) {
     throw new Error("JavBus 条目 ID 为空");
+  }
+  if (sid.indexOf("actress:db-") === 0) {
+    var dbActorId = sid.slice("actress:db-".length);
+    var actorHtml = fetchDB("/actors/" + dbActorId);
+    if (actorHtml === null) {
+      throw new Error("JavDB 找不到这位女优");
+    }
+    var actorName = /<title>\s*([^|<]+?)\s*\|/.exec(actorHtml);
+    var actorAvatar = new RegExp(
+      'src="(https://c0\.jdbstatic\.com/avatars/[^"]*/' + dbActorId + '\.jpg)"'
+    ).exec(actorHtml);
+    var works = parseDBList(actorHtml).length;
+    var bio = works > 0 ? "作品: " + works + " 部（第一页）" : "";
+    return {
+      drama: {
+        id: host.dramaId(sid),
+        source: host.source,
+        sourceId: sid,
+        title: actorName ? textOf(actorName[1]) : dbActorId,
+        name: actorName ? textOf(actorName[1]) : dbActorId,
+        cover: actorAvatar ? actorAvatar[1] : "",
+        onlineDate: "",
+        tags: [],
+        remark: "actress",
+        description: bio,
+        desc: bio,
+        intro: bio,
+        cast: [],
+        totalEpisode: 0
+      },
+      cast: [],
+      chapters: []
+    };
   }
   if (sid.indexOf("actress:") === 0) {
     var starId = sid.slice("actress:".length);
@@ -557,12 +693,45 @@ function detail(sourceId) {
   if (/[\/\s]/.test(sid)) {
     throw new Error("JavBus 条目 ID 无效");
   }
-  var html = fetchPage("/" + encodeURIComponent(sid), "bigImage");
-  if (html === null) {
-    throw new Error("JavBus 找不到这部作品");
+  var parsed = null;
+  try {
+    var searchHtml = fetchDB(
+      "/search?q=" + encodeURIComponent(sid) + "&f=all"
+    );
+    var videoId = null;
+    if (searchHtml !== null) {
+      var itemRe = /<a\b[^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*>([\s\S]*?)<\/a>/g;
+      var item;
+      while ((item = itemRe.exec(searchHtml)) !== null) {
+        var codeInItem = /class="video-title"><strong>([^<]+)<\/strong>/.exec(item[2]);
+        if (codeInItem && textOf(codeInItem[1]).toUpperCase() ===
+            sid.toUpperCase()) {
+          videoId = item[1];
+          break;
+        }
+      }
+    }
+    if (videoId) {
+      var dbDetailHtml = fetchDB("/v/" + videoId);
+      if (dbDetailHtml !== null) {
+        var candidate = parseDBDetail(dbDetailHtml);
+        if (candidate.fields.code) parsed = candidate;
+      }
+    }
+  } catch (error) {
+    parsed = null;
   }
-  requireContent(html, "bigImage");
-  var parsed = parseDetail(html, sid);
+  var html = null;
+  if (!parsed) {
+    html = fetchPage("/" + encodeURIComponent(sid), "bigImage");
+  }
+  if (!parsed) {
+    if (html === null) {
+      throw new Error("JavBus 找不到这部作品");
+    }
+    requireContent(html, "bigImage");
+    parsed = parseDetail(html, sid);
+  }
   var fields = parsed.fields;
   var code = fields.code ? fields.code.value : "";
 
@@ -587,7 +756,8 @@ function detail(sourceId) {
     ["studio", "製作商"],
     ["label", "發行商"],
     ["series", "系列"],
-    ["director", "導演"]
+    ["director", "導演"],
+    ["score", "評分"]
   ].forEach(function (pair) {
     var field = fields[pair[0]];
     if (field && field.value) {
@@ -675,3 +845,299 @@ module.exports = {
   needsExtraMetadata: needsExtraMetadata,
   extraMetadata: extraMetadata
 };
+
+// ---------- JavDB 主源（JavBus 後備） ----------
+// 實測 2026-12-14：javdb.com 有碼/女優/搜尋/詳情/片商/系列/
+// 導演公開，連打 8 頁無限流（每頁約 0.3 秒）；無碼同類別列表
+// 要登入（302 /login），嗰兩類自動行 JavBus。鏡像 javdb581.com
+// 實測 200，主域名網絡/限流失敗時輪換。封面 c0.jdbstatic.com
+// 800x539 橫圖，列表直圖 coverAlign right 裁右側同 JavBus 一致。
+// 磁力：HTML 一攞到剔走 magnet 連結同磁鏈標籤，解析層唔接觸。
+var DB_BASES = ["https://javdb.com", "https://javdb581.com"];
+
+function fetchDBOnce(base, path) {
+  var res;
+  try {
+    res = host.fetch({
+      url: base + path,
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "zh-TW,zh;q=0.9",
+        Referer: base + "/"
+      },
+      timeoutMs: 20000,
+      limit: 6 * 1024 * 1024,
+      acceptStatus: [404]
+    });
+  } catch (error) {
+    var status = error && error.status ? Number(error.status) : 0;
+    if (!status) {
+      var matched = /HTTP (\d{3})/.exec(str((error && error.message) || error));
+      status = matched ? Number(matched[1]) : 0;
+    }
+    if (status === 404) return { kind: "missing" };
+    if (status === 429 || status === 503) return { kind: "ratelimit" };
+    return { kind: "network", message: str((error && error.message) || error) };
+  }
+  if (res && Number(res.status) === 404) return { kind: "missing" };
+  if (res && (Number(res.status) === 429 || Number(res.status) === 503)) {
+    return { kind: "ratelimit" };
+  }
+  var body = str(res && res.body);
+  if (body.indexOf("openAuthModal") >= 0 || /<title>\s*登入/.test(body)) {
+    return { kind: "loginwall" };
+  }
+  return {
+    kind: "ok",
+    body: body
+      .replace(/<a\b[^>]*href="magnet:[^"]*"[^>]*>[\s\S]*?<\/a>/gi, "")
+      .replace(/magnet:\?[^\s"'<>]+/gi, "")
+  };
+}
+
+function fetchDB(path) {
+  var key = "db:" + path;
+  var cached = pageCache[key];
+  var now = Date.now();
+  if (cached && now - cached.at < CACHE_FRESH_MS) return cached.body;
+  var delays = [800, 2500];
+  var lastError = null;
+  for (var attempt = 0; attempt <= delays.length; attempt++) {
+    for (var b = 0; b < DB_BASES.length; b++) {
+      var result = fetchDBOnce(DB_BASES[b], path);
+      if (result.kind === "ok") {
+        pageCache[key] = { at: Date.now(), body: result.body };
+        return result.body;
+      }
+      if (result.kind === "missing") return null;
+      if (result.kind === "loginwall") {
+        var wall = new Error("JavDB loginwall");
+        wall.loginwall = true;
+        throw wall;
+      }
+      lastError = result;
+      // 網絡錯誤先試鏡像；限流唔好即刻打鏡像，退避先。
+      if (result.kind === "ratelimit") break;
+    }
+    if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
+  }
+  if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+  if (lastError && lastError.kind === "ratelimit") {
+    throw new Error("JavDB 站方限流（HTTP 503），请求太频繁，请稍后再试");
+  }
+  throw new Error(
+    "JavDB 网络请求失败：" + (lastError ? lastError.message || "" : "")
+  );
+}
+
+function parseDBList(html) {
+  var items = [];
+  var re = /<a\b([^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*)>([\s\S]*?)<\/a>/g;
+  var match;
+  var seen = {};
+  while ((match = re.exec(html)) !== null) {
+    var body = match[3];
+    if (body.indexOf("video-title") < 0 || seen[match[2]]) continue;
+    seen[match[2]] = true;
+    var codeMatch = /class="video-title"><strong>([^<]+)<\/strong>([\s\S]*?)<\/div>/.exec(body);
+    var code = codeMatch ? textOf(codeMatch[1]) : "";
+    var title = codeMatch ? textOf(codeMatch[2]) : textOf(attrOf(match[1], "title"));
+    var img = /<img\b[^>]*src="([^"]+)"/i.exec(body);
+    var date = /class="meta">\s*([0-9-]+)/.exec(body);
+    if (!code) continue;
+    items.push({
+      id: host.dramaId(code),
+      source: host.source,
+      sourceId: code,
+      title: title || code,
+      name: title || code,
+      cover: img ? img[1] : "",
+      onlineDate: date ? date[1] : "",
+      tags: [],
+      remark: code,
+      badge: code,
+      description: "",
+      desc: "",
+      intro: "",
+      folder: false
+    });
+  }
+  return items;
+}
+
+function parseDBActresses(html) {
+  var items = [];
+  var seen = {};
+  var re = /<a\b([^>]*href="\/actors\/([A-Za-z0-9]+)"[^>]*)>([\s\S]*?)<\/a>/g;
+  var match;
+  while ((match = re.exec(html)) !== null) {
+    var id = match[2];
+    if (seen[id] || match[3].indexOf("avatar") < 0) continue;
+    seen[id] = true;
+    var name = textOf(attrOf(match[1], "title")) ||
+      textOf((/<strong>([\s\S]*?)<\/strong>/.exec(match[3]) || [])[1]);
+    var img = /<img\b[^>]*src="([^"]+)"/i.exec(match[3]);
+    var sourceId = "actress:db-" + id;
+    items.push({
+      id: host.dramaId(sourceId),
+      source: host.source,
+      sourceId: sourceId,
+      title: name || id,
+      name: name || id,
+      cover: img ? img[1] : "",
+      onlineDate: "",
+      remark: "",
+      description: "",
+      desc: "",
+      intro: "",
+      folder: false
+    });
+  }
+  return items;
+}
+
+function dbHasNext(html, page) {
+  return html.indexOf("page=" + (page + 1)) >= 0;
+}
+
+// category -> JavDB path；null = JavDB 唔支援（無碼/類別要登入），
+// 直接行 JavBus。
+function dbCatalogPath(page, category) {
+  var cat = str(category).trim() || "censored";
+  var q = page > 1 ? "?page=" + page : "";
+  if (cat === "censored") return { path: "/censored" + q, actresses: false };
+  if (cat === "actresses") return { path: "/actors" + q, actresses: true };
+  if (cat.indexOf("searchstar:") === 0) {
+    var name = cat.slice("searchstar:".length).trim();
+    if (!name || page > 1) return { empty: true };
+    return {
+      path: "/search?q=" + encodeURIComponent(name) + "&f=actor",
+      actresses: true,
+      single: true
+    };
+  }
+  var actor = /^actor:db-([A-Za-z0-9]+)$/.exec(cat) ||
+    /^star:db-([A-Za-z0-9]+)$/.exec(cat);
+  if (actor) return { path: "/actors/" + actor[1] + q, actresses: false };
+  // 類別列表 JavDB 要登入，改用搜尋該類別名（公開）出列表。
+  var genre = /^genre:db-[a-z0-9]+-[0-9]+_([A-Za-z0-9_-]+)$/.exec(cat);
+  if (genre) {
+    return {
+      path: "/search?q=" + encodeURIComponent(b64urlDecode(genre[1])) +
+        "&f=all" + (page > 1 ? "&page=" + page : ""),
+      actresses: false
+    };
+  }
+  var kinds = { studio: "makers", series: "series", director: "directors" };
+  var match = /^([a-z]+):([A-Za-z0-9_-]+)$/.exec(cat);
+  if (match && kinds[match[1]] && match[2].indexOf("db-") === 0) {
+    return {
+      path: "/" + kinds[match[1]] + "/" + match[2].slice(3) + q,
+      actresses: false
+    };
+  }
+  return null;
+}
+
+function parseDBDetail(html) {
+  var titleMatch = /<title>\s*([A-Z0-9-]+)\s+([\s\S]*?)\s*\|\s*JavDB/.exec(html);
+  var cover = /property="og:image" content="([^"]+)"/.exec(html) ||
+    /<img[^>]+src="(https:\/\/c0\.jdbstatic\.com\/covers\/[^"]+)"/.exec(html);
+  var fields = {};
+  var genres = [];
+  var cast = [];
+  var blockRe = /<div class="panel-block[^"]*">\s*<strong>([^<:]+):<\/strong>([\s\S]*?)<\/div>/g;
+  var block;
+  var labels = {
+    "番號": "code", "日期": "releaseDate", "時長": "duration",
+    "導演": "director", "片商": "studio", "系列": "series", "評分": "score"
+  };
+  while ((block = blockRe.exec(html)) !== null) {
+    var label = textOf(block[1]);
+    var inner = block[2];
+    if (label === "類別") {
+      var genreRe = /<a\b[^>]*href="\/tags\?([a-z0-9]+)=([0-9]+)"[^>]*>([^<]+)<\/a>/g;
+      var genre;
+      while ((genre = genreRe.exec(inner)) !== null) {
+        genres.push({
+          kind: "genre",
+          id: "db-" + genre[1] + "-" + genre[2] + "_" + b64url(textOf(genre[3])),
+          name: textOf(genre[3])
+        });
+      }
+      continue;
+    }
+    if (label === "演員") {
+      var castRe = /<a\b[^>]*href="\/actors\/([A-Za-z0-9]+)"[^>]*>([^<]+)<\/a>/g;
+      var member;
+      while ((member = castRe.exec(inner)) !== null) {
+        cast.push({ name: textOf(member[2]), avatar: "", actor: "db-" + member[1] });
+      }
+      continue;
+    }
+    var key = labels[label];
+    if (!key || fields[key]) continue;
+    var link = /<a\b([^>]*)>([\s\S]*?)<\/a>/.exec(inner);
+    var value = textOf(inner).replace(/\s+/g, " ").trim();
+    if (key === "code") value = value.replace(/\s+/g, "");
+    var kind = key;
+    var id = "";
+    if (link) {
+      var href = attrOf(link[1], "href");
+      var ref = /^\/(makers|series|directors)\/([A-Za-z0-9]+)/.exec(href);
+      if (ref) {
+        kind = { makers: "studio", series: "series", directors: "director" }[ref[1]];
+        id = "db-" + ref[2];
+      }
+    }
+    fields[key] = {
+      label: label,
+      value: value,
+      kind: kind,
+      id: id,
+      name: link ? textOf(link[2]) : value
+    };
+  }
+  return {
+    title: titleMatch ? textOf(titleMatch[2]) : "",
+    cover: cover ? cover[1] : "",
+    fields: fields,
+    genres: genres,
+    cast: cast
+  };
+}
+
+function b64url(text) {
+  var bytes = unescape(encodeURIComponent(text));
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var out = "";
+  for (var i = 0; i < bytes.length; i += 3) {
+    var a = bytes.charCodeAt(i);
+    var b = i + 1 < bytes.length ? bytes.charCodeAt(i + 1) : 0;
+    var c = i + 2 < bytes.length ? bytes.charCodeAt(i + 2) : 0;
+    out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)];
+    if (i + 1 < bytes.length) out += chars[((b & 15) << 2) | (c >> 6)];
+    if (i + 2 < bytes.length) out += chars[c & 63];
+  }
+  return out;
+}
+
+function b64urlDecode(value) {
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  var bytes = "";
+  var buffer = 0;
+  var bits = 0;
+  for (var i = 0; i < value.length; i++) {
+    buffer = (buffer << 6) | chars.indexOf(value[i]);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes += String.fromCharCode((buffer >> bits) & 255);
+    }
+  }
+  try {
+    return decodeURIComponent(escape(bytes));
+  } catch (error) {
+    return bytes;
+  }
+}

@@ -64,7 +64,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   var _onboardingMarkScheduled = false;
   var _phone = false;
   Color? _windowBackground;
-  (Color, bool, bool, bool)? _themeKey;
+  (Color, bool, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
 
   /// 啟動動畫：冷啟動蓋住主畫面 loading（唔露底、唔見閃源），
@@ -371,15 +371,17 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final chineseScript = store?.chineseScript ?? 'traditional';
     ChineseScript.mode = chineseScript;
     final pureBlack = store?.pureBlack ?? false;
+    final neon = (store?.themeStyle ?? 'neon') == 'neon';
     final bundledFont = store?.useBundledFont ?? true;
-    if ((seed, television, pureBlack, bundledFont) != _themeKey) {
-      _themeKey = (seed, television, pureBlack, bundledFont);
+    if ((seed, television, pureBlack, bundledFont, neon) != _themeKey) {
+      _themeKey = (seed, television, pureBlack, bundledFont, neon);
       _themes = (
         AppTheme.build(
           seed,
           Brightness.light,
           television: television,
           bundledFont: bundledFont,
+          neon: neon,
         ),
         AppTheme.build(
           seed,
@@ -387,6 +389,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           television: television,
           pureBlack: pureBlack,
           bundledFont: bundledFont,
+          neon: neon,
         ),
       );
     }

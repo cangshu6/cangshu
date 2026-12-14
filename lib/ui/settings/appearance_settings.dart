@@ -13,6 +13,8 @@ import 'settings_rows.dart';
 
 const themeModes = {'light': '浅色', 'dark': '深色', 'system': '跟随系统'};
 
+const themeStyles = {'classic': '原版', 'neon': '新版（霓虹）'};
+
 const displayModes = {
   'auto': '自动识别设备',
   'television': '电视',
@@ -79,6 +81,25 @@ class AppearanceSettings extends StatelessWidget {
                   await saveSetting(
                     context,
                     () => store.setThemeMode(selection),
+                  );
+                }
+              },
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SettingsTile(
+              title: '主题风格',
+              subtitle: themeStyles[store.themeStyle] ?? themeStyles['neon']!,
+              onTap: () async {
+                final selection = await showOptionDialog(
+                  context,
+                  title: '主题风格',
+                  options: themeStyles,
+                  selected: store.themeStyle,
+                );
+                if (selection != null && context.mounted) {
+                  await saveSetting(
+                    context,
+                    () => store.setThemeStyle(selection),
                   );
                 }
               },

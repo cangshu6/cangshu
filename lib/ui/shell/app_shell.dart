@@ -753,6 +753,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       child: Center(
                         heightFactor: 1,
                         child: FloatingTabBar(
+                        neon: widget.store.themeStyle == 'neon',
                         selectedIndex: tabs.indexOf(_tab),
                         onSelected: (index) => _tap(tabs[index]),
                         items: [
