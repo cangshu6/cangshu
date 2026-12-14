@@ -374,10 +374,14 @@ func (host *javbusURLHost) Fetch(_ context.Context, request HTTPRequest) (HTTPRe
 			`<title> DV-1494 t | JavDB </title>` +
 				`<img class="video-cover" src="https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg">` +
 				`<div class="panel-block"><strong>番號:</strong><span class="value">DV-1494</span></div>` +
-				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_1.jpg">` +
-				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg">` +
-				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg">` +
-				`<video src="https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4"></video>`)}, nil
+				`<div class="panel-block"><strong>導演:</strong><span class="value"><a href="/directors/gy0y">y.10432</a></span></div>` +
+				`<div class="panel-block"><strong>片商:</strong><span class="value"><a href="/makers/q6">SOD Create</a></span></div>` +
+				`<a class="preview-video-container" data-auth-open="signin" href="/login">` +
+				`<span>預告片</span><img src="https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg" class="video-cover">` +
+				`<video src="https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4"></video></a>` +
+				`<a class="tile-item" href="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg"><img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg"></a>` +
+				`<a class="tile-item" href="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_1.jpg"><img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_1.jpg"></a>` +
+				`<a class="tile-item" href="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_2.jpg"><img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_2.jpg"></a>`)}, nil
 	case strings.Contains(request.URL, "/search?q="):
 		// tag 列表行搜尋類別名，分頁 href 用 &amp; 分隔
 		// （/search?f=all&amp;page=2&amp;q=...，實測格式）。
@@ -461,14 +465,29 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	if err != nil || detail.SourceID != "DV-1494" {
 		t.Fatalf("detail = %+v err=%v urls=%v", detail, err, host.urls)
 	}
-	if len(detail.Images) != 2 ||
-		detail.Images[0] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg" {
+	// 劇照跟網頁 tile-item 齊全（_l_0 都係真劇照，唔假設
+	// 第一張係預告片）；預告片靠 preview 容器標記分開，
+	// 封面縮圖唔入劇照。
+	if len(detail.Images) != 3 ||
+		detail.Images[0] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg" ||
+		detail.Images[2] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_2.jpg" {
 		t.Fatalf("detail images = %v", detail.Images)
 	}
 	// 預告片：頁面帶公開直鏈先攞到；匿名登入牆頁面冇直鏈，
 	// trailerUrl 空、前端唔出掣（實測 2026-12-15）。
 	if detail.TrailerURL != "https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4" {
 		t.Fatalf("detail trailer = %q", detail.TrailerURL)
+	}
+	// 導演係內部編號 y.10432：唔顯示嗰行、唔出 tag chip；
+	// 片商真名照顯示。其他欄位同類編號漏出同一把關。
+	if strings.Contains(detail.Desc, "y.10432") ||
+		!strings.Contains(detail.Desc, "SOD Create") {
+		t.Fatalf("detail desc = %q", detail.Desc)
+	}
+	for _, tag := range detail.Tags {
+		if strings.Contains(tag, "y.10432") {
+			t.Fatalf("detail tags leak director id: %v", detail.Tags)
+		}
 	}
 	if got := NativeNormalize(detail).TrailerURL; got != detail.TrailerURL {
 		t.Fatalf("normalized trailer = %q", got)

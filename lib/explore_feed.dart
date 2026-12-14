@@ -253,8 +253,13 @@ class ExploreFeed extends ChangeNotifier {
     // in-flight loads. Their own stale reads are already dropped by
     // the catalog-identity guards, so only the primary feed cancels.
     if (sourceScope == null) {
-      unawaited(repository.cancelCatalog());
-      unawaited(repository.cancelRecommendations());
+      // 只取消自己舊站源的讀取：全域取消會誤殺其他 tab 已預載
+      // 的列表（日本AV首次入 tab「context canceled」就係咁嚟）。
+      final oldSource = _catalog?.source.id ?? '';
+      if (oldSource.isNotEmpty) {
+        unawaited(repository.cancelCatalog(source: oldSource));
+        unawaited(repository.cancelRecommendations(source: oldSource));
+      }
     }
     _categoriesRetryCount = 0;
     _categoriesRetryTimer?.cancel();
@@ -599,8 +604,11 @@ class ExploreFeed extends ChangeNotifier {
     repository.sourcesRevision.removeListener(_sourcesChanged);
     _dropFeeds();
     if (sourceScope == null) {
-      unawaited(repository.cancelCatalog());
-      unawaited(repository.cancelRecommendations());
+      final ownSource = _catalog?.source.id ?? '';
+      if (ownSource.isNotEmpty) {
+        unawaited(repository.cancelCatalog(source: ownSource));
+        unawaited(repository.cancelRecommendations(source: ownSource));
+      }
     }
     super.dispose();
   }

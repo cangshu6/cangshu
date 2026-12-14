@@ -168,9 +168,12 @@ abstract class AppRepository {
     required int startMs,
     required int durationMs,
   }) async => throw AppFailure(zh('当前环境不支持弹幕'));
-  Future<void> cancelCatalog() async {}
+  /// 只取消指定站源的目錄讀取（source 空＝全部）。探索頁換源／
+  /// dispose 只取消自己站源，唔好全域取消誤殺其他 tab（例如
+  /// 日本AV列表開 app 已在 IndexedStack 預載）。
+  Future<void> cancelCatalog({String source = ''}) async {}
   Future<void> cancelSuggestions() async {}
-  Future<void> cancelRecommendations() async {}
+  Future<void> cancelRecommendations({String source = ''}) async {}
   Future<Drama?> supplementMetadata(Drama drama) async => null;
   Future<List<DramaSeason>> seasons(Drama drama) async => const [];
   Future<Drama> followCheck(Drama drama) async => (await detail(drama)).drama;
@@ -568,9 +571,22 @@ class NativeRepository extends AppRepository {
     }
   }
 
-  Future<void> _cancelReads(String prefix) async {
+  Future<void> _cancelReads(String prefix) =>
+      _cancelReadsWhere((key) => key.startsWith(prefix));
+
+  /// 只取消某站源的讀取：scope 形態 catalog-<source>[-lane...]，
+  /// 用邊界配對，唔好俾 source 前綴撞名（javbus vs javbus2）誤殺。
+  Future<void> _cancelSourceReads(String kind, String source) {
+    if (source.isEmpty) return _cancelReads('$kind-');
+    final exact = '$kind-$source';
+    return _cancelReadsWhere(
+      (key) => key == exact || key.startsWith('$exact-'),
+    );
+  }
+
+  Future<void> _cancelReadsWhere(bool Function(String key) match) async {
     final reads = _activeReads.entries
-        .where((entry) => entry.key.startsWith(prefix))
+        .where((entry) => match(entry.key))
         .toList();
     await Future.wait(
       reads.map((entry) async {
@@ -681,11 +697,13 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<void> cancelCatalog() => _cancelReads('catalog-');
+  Future<void> cancelCatalog({String source = ''}) =>
+      _cancelSourceReads('catalog', source);
   @override
   Future<void> cancelSuggestions() => _cancelReads('suggestions');
   @override
-  Future<void> cancelRecommendations() => _cancelReads('recommendations-');
+  Future<void> cancelRecommendations({String source = ''}) =>
+      _cancelSourceReads('recommendations', source);
 
   @override
   Future<CatalogPage> recommendations(
@@ -1594,7 +1612,10 @@ class NativeRepository extends AppRepository {
   }) async => CatalogPage.fromJson(
     await _read(
       (switch ((query.isEmpty, lane.isEmpty)) {
-            (false, _) => 'catalog-$source-search',
+            // 搜尋都要帶 lane：唔帶嘅話同站源搜尋（例如日本AV
+            // ⇄ 查番號）同模組搜尋頁共用 scope 互相取消。
+            (false, _) =>
+                'catalog-$source-search${lane.isEmpty ? '' : '-$lane'}',
             (true, true) => 'catalog-$source',
             (true, false) => 'catalog-$source-$lane',
           }) +

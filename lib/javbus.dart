@@ -1043,6 +1043,17 @@ List<Drama> sortDramasByReleaseDate(List<Drama> items) {
   return [for (final row in indexed) row.$2];
 }
 
+/// 內核取消讀取的錯誤（同 session 新請求取消舊請求／換源取消）：
+/// 內部競態產物，唔係站源故障。UI 遇到要自動重試，唔好將
+/// 「context canceled」英文原文顯示俾用戶。
+bool javbusIsCancelledError(Object error) {
+  final text = '$error'.toLowerCase();
+  return text.contains('context canceled') ||
+      text.contains('context cancelled') ||
+      text.contains('cancelled') ||
+      text.contains('canceled');
+}
+
 /// 日本AV可見門檻：只贊助（試用唔計）而且唔係綠色模式。
 bool javbusVisible({required bool sponsored, required bool showAdultContent}) =>
     sponsored && showAdultContent;

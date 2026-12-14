@@ -137,7 +137,11 @@ func ValidNativeCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
-	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
+	// '|' 唔再一刀切禁：日本AV排序分類用 |date 後綴
+	// （censored|date／genre:62|date），模組自己嘅
+	// validCategory 先係把關者；之前禁 '|' 令揀發布日期
+	// 排序即「内容分类无效」，排序永遠用唔到。
+	if len(category) > 128 || strings.ContainsAny(category, "/\\\x00\r\n") {
 		return false
 	}
 	if descriptor, ok := registeredDescriptor(source); ok {

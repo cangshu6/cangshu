@@ -373,6 +373,12 @@ void main() {
       expect(actressSearchNames(''), isEmpty);
     });
   });
+  test('取消錯誤判定（自動重試、唔顯示英文原文）', () {
+    expect(javbusIsCancelledError('context canceled'), isTrue);
+    expect(javbusIsCancelledError(Exception('Context Cancelled')), isTrue);
+    expect(javbusIsCancelledError('载入失败'), isFalse);
+    expect(javbusIsCancelledError('HTTP 503'), isFalse);
+  });
   test('filter category 組合（類別組互斥，無基本/排序）', () {
     expect(javbusCatalogCategory(JavbusListKind.censored), 'censored');
     // 舊 basic pick 唔再影響 category（組已刪）；排序 date

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -103,7 +105,14 @@ Future<void> maybeCheckActressUpdates(
   for (final follow in follows) {
     try {
       final page = await repository
-          .catalog(javbusSourceId, category: 'star:${follow.id}', page: 1)
+          .catalog(
+            javbusSourceId,
+            category: 'star:${follow.id}',
+            page: 1,
+            // 背景檢查專屬 lane：唔好同用戶列表共用 scope，
+            // 新請求取消舊請求會誤殺首次入 tab 的列表載入。
+            lane: 'jav-follow-check',
+          )
           .timeout(const Duration(seconds: 20));
       final slugs = [
         for (final item in page.items)
@@ -141,7 +150,10 @@ class _PagedGrid extends StatefulWidget {
     this.sortByDate = false,
   });
   final LocalStore store;
-  final Future<CatalogPage> Function(int page, bool force) load;
+  /// load 收到本 grid 專屬 lane：每個列表實例獨立 scope，
+  /// 同一 grid 切分類重用同一 lane（新請求取消自己舊請求），
+  /// 唔同列表／背景檢查互不取消。
+  final Future<CatalogPage> Function(int page, bool force, String lane) load;
   final bool actresses;
   final String emptyText;
 
@@ -163,6 +175,10 @@ class _PagedGrid extends StatefulWidget {
 }
 
 class _PagedGridState extends State<_PagedGrid> {
+  static var _laneSequence = 0;
+
+  /// 本實例專屬 lane（見 _PagedGrid.load）。
+  final _lane = 'jav-grid-${++_laneSequence}';
   final _items = <Drama>[];
   final _scroll = ScrollController();
   var _page = 0;
@@ -226,7 +242,26 @@ class _PagedGridState extends State<_PagedGrid> {
       _error = '';
     });
     try {
-      final result = await widget.load(requested, force);
+      CatalogPage result;
+      var attempt = 0;
+      while (true) {
+        try {
+          result = await widget.load(requested, force, _lane);
+          break;
+        } catch (error) {
+          // 被取消（同 lane 新請求／換源競態）自動重試，唔好
+          // 停喺「載入失敗 context canceled」要用戶撳重試。
+          attempt++;
+          if (!javbusIsCancelledError(error) ||
+              attempt > 2 ||
+              !mounted ||
+              identity != widget.identity) {
+            rethrow;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+          if (!mounted || identity != widget.identity) rethrow;
+        }
+      }
       if (!mounted) return;
       if (identity != widget.identity) {
         // 載入期間切咗分類：舊結果唔好寫入新列表，改載新分類。
@@ -278,7 +313,8 @@ class _PagedGridState extends State<_PagedGrid> {
       }
       setState(() {
         _loading = false;
-        _error = '$error';
+        // 取消錯誤重試晒都唔得：顯示中文提示，唔出英文原文。
+        _error = javbusIsCancelledError(error) ? '载入失败，请重试' : '$error';
       });
     }
   }
@@ -851,11 +887,12 @@ class _JavbusPageState extends State<JavbusPage> {
                     _aspectKey,
                   ),
                   displayMode: widget.store.catalogDisplayMode,
-                  load: (page, force) => repository.catalog(
+                  load: (page, force, lane) => repository.catalog(
                     javbusSourceId,
                     category: javbusActressesCategory(_actressKind),
                     page: page,
                     force: force,
+                    lane: lane,
                   ),
                 ),
                 2 => _PagedGrid(
@@ -868,11 +905,12 @@ class _JavbusPageState extends State<JavbusPage> {
                     _aspectKey,
                   ),
                   displayMode: widget.store.catalogDisplayMode,
-                  load: (page, force) => repository.catalog(
+                  load: (page, force, lane) => repository.catalog(
                     javbusSourceId,
                     category: _rank,
                     page: page,
                     force: force,
+                    lane: lane,
                   ),
                 ),
                 _ => _PagedGrid(
@@ -886,11 +924,12 @@ class _JavbusPageState extends State<JavbusPage> {
                     _aspectKey,
                   ),
                   displayMode: widget.store.catalogDisplayMode,
-                  load: (page, force) => repository.catalog(
+                  load: (page, force, lane) => repository.catalog(
                     javbusSourceId,
                     category: javbusCatalogCategory(_kind, picks: _picks),
                     page: page,
                     force: force,
+                    lane: lane,
                   ),
                 ),
               },
@@ -961,11 +1000,12 @@ class JavbusCatalogPage extends StatelessWidget {
               identity: category,
               coverAspect: store.coverCardAspectFor(javbusSourceId, category),
               displayMode: store.catalogDisplayMode,
-              load: (page, force) => repository.catalog(
+              load: (page, force, lane) => repository.catalog(
                 javbusSourceId,
                 category: category,
                 page: page,
                 force: force,
+                    lane: lane,
               ),
             ),
           ),
@@ -997,11 +1037,31 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
   }
 
   Future<void> _load() async {
-    try {
-      final detail = await AppScope.of(context).repository.detail(widget.drama);
-      if (mounted) setState(() => _detail = detail);
-    } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+    for (var attempt = 0; ; attempt++) {
+      try {
+        final detail = await AppScope.of(
+          context,
+        ).repository.detail(widget.drama);
+        if (mounted) setState(() => _detail = detail);
+        return;
+      } catch (error) {
+        // 取消競態自動重試，唔顯示英文原文。
+        if (javbusIsCancelledError(error) && attempt < 2 && mounted) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 300 * (attempt + 1)),
+          );
+          if (!mounted) return;
+          continue;
+        }
+        if (mounted) {
+          setState(
+            () => _error = javbusIsCancelledError(error)
+                ? '载入失败，请重试'
+                : '$error',
+          );
+        }
+        return;
+      }
     }
   }
 
@@ -1373,7 +1433,11 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   }
 }
 
-/// 劇照全屏：左右滑、顯示張數。
+/// 劇照全屏：左右滑／滑鼠拖拉／左右箭咀掣／鍵盤左右鍵、
+/// 顯示張數。Windows 滑鼠拖拉要明示 dragDevices 含 mouse
+/// （Flutter 預設只認 touch/stylus，桌面拖唔郁），
+/// InteractiveViewer 唔好搶 pan（panEnabled=false，保留
+/// pinch 縮放），否則拖拉俾佢食晒、PageView 翻唔到頁。
 class _JavbusStillsPage extends StatefulWidget {
   const _JavbusStillsPage({
     required this.drama,
@@ -1391,12 +1455,59 @@ class _JavbusStillsPage extends StatefulWidget {
 class _JavbusStillsPageState extends State<_JavbusStillsPage> {
   late final _controller = PageController(initialPage: widget.initial);
   late var _index = widget.initial;
+  final _focus = FocusNode();
 
   @override
   void dispose() {
     _controller.dispose();
+    _focus.dispose();
     super.dispose();
   }
+
+  void _go(int delta) {
+    final target = (_index + delta).clamp(0, widget.images.length - 1);
+    if (target == _index) return;
+    _controller.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+      _go(-1);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      _go(1);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _arrow({
+    required bool left,
+    required bool enabled,
+  }) => Positioned(
+    left: left ? 8 : null,
+    right: left ? null : 8,
+    top: 0,
+    bottom: 0,
+    child: Center(
+      child: IconButton.filledTonal(
+        key: ValueKey(left ? 'javbus-still-prev' : 'javbus-still-next'),
+        tooltip: zh(left ? '上一张' : '下一张'),
+        onPressed: enabled ? () => _go(left ? -1 : 1) : null,
+        icon: Icon(
+          left ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -1407,26 +1518,50 @@ class _JavbusStillsPageState extends State<_JavbusStillsPage> {
         foregroundColor: Colors.white,
         title: Text('${_index + 1} / ${widget.images.length}'),
       ),
-      body: PageView.builder(
-        controller: _controller,
-        itemCount: widget.images.length,
-        onPageChanged: (index) => setState(() => _index = index),
-        itemBuilder: (context, index) => InteractiveViewer(
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: 800 / 536,
-              child: DramaCover(
-                drama: Drama(
-                  id: '${widget.drama.id}:still:$index',
-                  source: widget.drama.source,
-                  sourceId: widget.drama.sourceId,
-                  title: widget.drama.title,
-                  cover: widget.images[index],
+      body: Focus(
+        focusNode: _focus,
+        autofocus: true,
+        onKeyEvent: _onKey,
+        child: Stack(
+          children: [
+            ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                dragDevices: {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.stylus,
+                  PointerDeviceKind.trackpad,
+                },
+              ),
+              child: PageView.builder(
+                controller: _controller,
+                itemCount: widget.images.length,
+                onPageChanged: (index) => setState(() => _index = index),
+                itemBuilder: (context, index) => InteractiveViewer(
+                  panEnabled: false,
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: 800 / 536,
+                      child: DramaCover(
+                        drama: Drama(
+                          id: '${widget.drama.id}:still:$index',
+                          source: widget.drama.source,
+                          sourceId: widget.drama.sourceId,
+                          title: widget.drama.title,
+                          cover: widget.images[index],
+                        ),
+                        details: false,
+                      ),
+                    ),
+                  ),
                 ),
-                details: false,
               ),
             ),
-          ),
+            if (widget.images.length > 1) ...[
+              _arrow(left: true, enabled: _index > 0),
+              _arrow(left: false, enabled: _index < widget.images.length - 1),
+            ],
+          ],
         ),
       ),
     );
@@ -1563,7 +1698,7 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
         final site = sources[index++];
         try {
           final page = await repository
-              .catalog(site.id, query: widget.code, page: 1)
+              .catalog(site.id, query: widget.code, page: 1, lane: 'jav-versions')
               .timeout(const Duration(seconds: 12));
           final hits = page.items.where(
             (drama) => dramaMatchesCode(drama, widget.code),
@@ -1969,11 +2104,12 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                       'star',
                     ),
                     displayMode: widget.store.catalogDisplayMode,
-                    load: (page, force) => repository.catalog(
+                    load: (page, force, lane) => repository.catalog(
                       javbusSourceId,
                       category: 'star:${widget.actressId}',
                       page: page,
                       force: force,
+                    lane: lane,
                     ),
                   ),
                 ),
@@ -2088,12 +2224,13 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
                             store: widget.store,
                             actresses: true,
                             emptyText: '未找到女优',
-                            load: (page, force) => page == 1
+                            load: (page, force, lane) => page == 1
                                 ? repository.catalog(
                                     javbusSourceId,
                                     category: 'searchstar:$_submitted',
                                     page: 1,
                                     force: force,
+                    lane: lane,
                                   )
                                 : Future.value(
                                     CatalogPage(const [], hasMore: false),
@@ -2104,11 +2241,12 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
                             store: widget.store,
                             actresses: false,
                             emptyText: '未找到番号',
-                            load: (page, force) => repository.catalog(
+                            load: (page, force, lane) => repository.catalog(
                               javbusSourceId,
                               query: _submitted,
                               page: page,
                               force: force,
+                    lane: lane,
                             ),
                           ),
                   ),
@@ -2238,7 +2376,12 @@ Future<bool> tryOpenJavbusActressByName(
   for (final candidate in candidates.take(8)) {
     try {
       final page = await repository
-          .catalog(javbusSourceId, category: 'searchstar:$candidate', page: 1)
+          .catalog(
+            javbusSourceId,
+            category: 'searchstar:$candidate',
+            page: 1,
+            lane: 'jav-actress-lookup',
+          )
           .timeout(const Duration(seconds: 12));
       final matches = javbusActressMatches(page.items, candidates);
       if (matches.length > 1) return false;

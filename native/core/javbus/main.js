@@ -399,6 +399,18 @@ var FIELD_LABELS = {
   "系列": "series"
 };
 
+// 內部編號唔係名：JavDB 導演欄實測有啲作品直接寫
+// y.10432（SDHS-061，純文字冇連結，站方資料本身係編號），
+// 片商／系列／發行商／類別／演員同類漏出都要擋：值等於
+// ref id、或形態係 <字母>.<數字> 編號，就當攞唔到名，
+// 詳情唔顯示嗰行、唔出 tag chip，唔好出編號俾用戶睇。
+function isInternalIdName(value, id) {
+  var text = str(value).trim();
+  if (!text) return true;
+  if (id && (text === id || text === str(id).replace(/^db-/, ""))) return true;
+  return /^[A-Za-z]{1,3}\.\d+$/.test(text);
+}
+
 function parseDetail(html, slug) {
   var h3 = /<h3>([\s\S]*?)<\/h3>/.exec(html);
   var title = h3 ? textOf(h3[1]) : "";
@@ -481,12 +493,17 @@ function parseDetail(html, slug) {
   // /imgs/sample 404，largeCover 同理回空，唔出錯圖。
   var images = [];
   var imgSeen = {};
-  var sampleRe = /href="(\/pics\/sample\/[^"]+_(\d+)\.jpg)"/g;
+  // 寬容認法：href 大圖 /pics/sample、img 縮圖、bigsample、
+  // 絕對 URL、懶載入屬性入面嘅同一 URL 字串都認，統一
+  // 正規化做 /pics/sample/<id>_<n>.jpg。
+  var sampleRe =
+    /\/(?:pics|imgs)\/(?:sample|bigsample)\/([A-Za-z0-9_-]+)_(\d+)\.(?:jpg|jpeg|png|webp)/g;
   var sample;
   while ((sample = sampleRe.exec(html)) !== null) {
-    if (imgSeen[sample[1]]) continue;
-    imgSeen[sample[1]] = true;
-    images.push({ n: Number(sample[2]), url: absUrl(sample[1]) });
+    var sampleUrl = BASE + "/pics/sample/" + sample[1] + "_" + sample[2] + ".jpg";
+    if (imgSeen[sampleUrl]) continue;
+    imgSeen[sampleUrl] = true;
+    images.push({ n: Number(sample[2]), url: sampleUrl });
   }
   images.sort(function (a, b) { return a.n - b.n; });
   return {
@@ -611,7 +628,7 @@ function catalogPage(page, category) {
   if (dbTarget) {
     if (dbTarget.empty) return { items: [], hasMore: false };
     try {
-      var dbHtml = fetchDB(dbTarget.path);
+      var dbHtml = fetchDB(dbTarget.path, dbTarget.tryOnce);
       if (dbHtml === null) return { items: [], hasMore: false };
       var dbItems = dbTarget.index
         ? parseDBIndex(dbHtml, dbTarget.index)
@@ -819,6 +836,7 @@ function detail(sourceId) {
     return str(value).toUpperCase().replace(/[-_\s.]/g, "");
   };
   var parsed = null;
+  var parsedFromDB = false;
   try {
     var videoId = /^[A-Za-z0-9]+$/.test(knownVideoId) ? knownVideoId : null;
     if (!videoId) {
@@ -857,6 +875,7 @@ function detail(sourceId) {
         // 唔好跌去 JavBus 404 先報找不到。
         if (candidate.fields.code || candidate.title || candidate.cover) {
           parsed = candidate;
+          parsedFromDB = true;
         }
       }
     }
@@ -940,6 +959,7 @@ function detail(sourceId) {
               var retryParsed = parseDBDetail(retryDetail);
               if (Object.keys(retryParsed.fields).length > fieldCount) {
                 parsed = retryParsed;
+                parsedFromDB = true;
               }
             }
             break;
@@ -953,6 +973,46 @@ function detail(sourceId) {
   if (!parsed) {
     throw new Error("找不到这部作品，请稍后再试");
   }
+  // 劇照跨源後備：用戶實測 10 套有 8 套冇劇照——主源詳情
+  // 攞到但劇照空（版式變／該源冇劇照）時，試另一源同一部
+  // 嘅劇照補返，唔好成版冇劇照。只補 images/trailer，
+  // 欄位唔換；失敗靜默，唔阻詳情顯示。
+  if (!parsed.images || parsed.images.length === 0) {
+    try {
+      var altImages = [];
+      var altTrailer = "";
+      // 主源係 JavDB 就試 JavBus 劇照；主源係 JavBus 就試
+      // JavDB 劇照。唔好兩邊都試（多餘搜尋拖慢／撞限流）。
+      if (parsedFromDB) try {
+        var altHtml = fetchPage("/" + encodeURIComponent(sid), "bigImage");
+        if (altHtml !== null && altHtml.indexOf("bigImage") >= 0) {
+          altImages = parseDetail(altHtml, sid).images || [];
+        }
+      } catch (altError) {}
+      if (!parsedFromDB && altImages.length === 0) {
+        try {
+          var altSearch = fetchDB("/search?q=" + encodeURIComponent(sid) + "&f=all");
+          if (altSearch !== null) {
+            var altHits = parseDBList(altSearch);
+            for (var ai = 0; ai < altHits.length; ai++) {
+              if (normCode(altHits[ai].remark) !== normCode(sid)) continue;
+              var altVid = str(altHits[ai].sourceId).split("|v:")[1];
+              if (!altVid) break;
+              var altDetail = fetchDB("/v/" + altVid);
+              if (altDetail !== null) {
+                var altParsed = parseDBDetail(altDetail);
+                altImages = altParsed.images || [];
+                altTrailer = altParsed.trailer || "";
+              }
+              break;
+            }
+          }
+        } catch (altError2) {}
+      }
+      if (altImages.length > 0) parsed.images = altImages;
+      if (!parsed.trailer && altTrailer) parsed.trailer = altTrailer;
+    } catch (altOuter) {}
+  }
   var fields = parsed.fields;
   var code = fields.code ? fields.code.value : "";
 
@@ -960,11 +1020,13 @@ function detail(sourceId) {
   // 'studio||<名>'；uncensored 頁 kind 帶 uncensored- 前綴。
   var tags = [];
   parsed.genres.forEach(function (genre) {
-    tags.push(genre.kind + "|" + genre.id + "|" + genre.name);
+    if (!isInternalIdName(genre.name, genre.id)) {
+      tags.push(genre.kind + "|" + genre.id + "|" + genre.name);
+    }
   });
   ["studio", "label", "series", "director"].forEach(function (key) {
     var field = fields[key];
-    if (field && field.name) {
+    if (field && field.name && !isInternalIdName(field.name, field.id)) {
       tags.push(field.kind + "|" + field.id + "|" + field.name);
     }
   });
@@ -982,12 +1044,20 @@ function detail(sourceId) {
   ].forEach(function (pair) {
     var field = fields[pair[0]];
     // 空殼假值唔顯示：0000-00-00 日期、0 分鐘長度。
+    // 製作商／發行商／系列／導演值係內部編號（y.10432 類）
+    // 唔顯示嗰行，攞唔到名好過出編號。
+    var idField = ["studio", "label", "series", "director"]
+      .indexOf(pair[0]) >= 0;
     if (field && field.value && field.value !== "0000-00-00" &&
-        !/^0\s*分/.test(field.value)) {
+        !/^0\s*分/.test(field.value) &&
+        !(idField && isInternalIdName(field.value, field.id))) {
       lines.push(pair[1] + ": " + field.value);
     }
   });
   var description = lines.join("\n");
+  var cast = (parsed.cast || []).filter(function (member) {
+    return member && !isInternalIdName(member.name, member.actor);
+  });
 
   return {
     drama: {
@@ -1009,10 +1079,10 @@ function detail(sourceId) {
       description: description,
       desc: description,
       intro: description,
-      cast: parsed.cast,
+      cast: cast,
       totalEpisode: 0
     },
-    cast: parsed.cast,
+    cast: cast,
     chapters: []
   };
 }
@@ -1056,7 +1126,9 @@ function extraMetadata(drama, id) {
       tags: d.tags,
       onlineDate: d.onlineDate,
       remark: d.remark,
-      badge: d.badge
+      badge: d.badge,
+      images: d.images || [],
+      trailerUrl: d.trailerUrl || ""
     };
   } catch (error) {
     return null;
@@ -1123,14 +1195,16 @@ function fetchDBOnce(base, path) {
   };
 }
 
-function fetchDB(path) {
+function fetchDB(path, tryOnce) {
   var key = "db:" + path;
   var cached = pageCache[key];
   var now = Date.now();
   if (cached && now - cached.at < CACHE_FRESH_MS) return cached.body;
   var delays = [800, 2500];
   var lastError = null;
-  for (var attempt = 0; attempt <= delays.length; attempt++) {
+  // tryOnce：登入牆機會高嘅路徑（無碼 tag 頁）只試一輪兩域名，
+  // 撞牆即跌返後備，唔好退避重試拖慢成個列表。
+  for (var attempt = 0; attempt <= (tryOnce ? 0 : delays.length); attempt++) {
     for (var b = 0; b < DB_BASES.length; b++) {
       var result = fetchDBOnce(DB_BASES[b], path);
       if (result.kind === "ok") {
@@ -1296,6 +1370,26 @@ function dbCatalogPath(page, category) {
       actresses: false
     };
   }
+  // 無碼列表：用戶提供 JavDB 無碼 tag 頁
+  // /tags/uncensored?c10=1（封面 covers/<xx>/<vid>.jpg、
+  // 番號同封面對得上、分頁 &page=N，同其他 JavDB 列表同款
+  // parseDBList）。實測 2026-12-15 匿名（主域名＋鏡像、
+  // 帶 cookie／XHR header 都一樣）回登入 JS
+  // （openAuthModal signin，86 bytes），所以 tryOnce 試一次，
+  // 撞登入牆 catalogPage 跌返 JavBus 後備（日期型番號封面
+  // id 撞名寧願 placeholder）；用戶網絡／站方日後公開即
+  // 自動用正確封面，唔使再改。|date 帶 vst=1 盡量真排序，
+  // UI 本地日期排序再保證。
+  if (cat === "uncensored") {
+    var uncParams = ["c10=1"];
+    if (filter === "date") uncParams.push("vst=1");
+    if (page > 1) uncParams.push("page=" + page);
+    return {
+      path: "/tags/uncensored?" + uncParams.join("&"),
+      actresses: false,
+      tryOnce: true
+    };
+  }
   // 女優列表：有碼 /actors/censored 真分頁公開；無碼 JavDB
   // 演員詳情要登入，行 JavBus（呢度回 null 跌返後備）。
   if (cat === "actresses") {
@@ -1331,7 +1425,7 @@ function dbCatalogPath(page, category) {
       actresses: false
     };
   }
-  var kinds = { studio: "makers", series: "series", director: "directors" };
+  var kinds = { studio: "makers", series: "series", director: "directors", label: "labels" };
   var match = /^([a-z]+):([A-Za-z0-9_-]+)$/.exec(cat);
   if (match && kinds[match[1]] && match[2].indexOf("db-") === 0) {
     return {
@@ -1351,14 +1445,20 @@ function parseDBDetail(html) {
   var cast = [];
   var blockRe = /<div class="panel-block[^"]*">\s*<strong>([^<:]+):<\/strong>([\s\S]*?)<\/div>/g;
   var block;
+  // 欄位標籤繁簡都認（鏡像／語言切換時唔好成版欄位唔見）；
+  // 「發行」係發行商（實測 JNT-127 詳情有呢行，之前漏咗）。
   var labels = {
-    "番號": "code", "日期": "releaseDate", "時長": "duration",
-    "導演": "director", "片商": "studio", "系列": "series", "評分": "score"
+    "番號": "code", "番号": "code", "日期": "releaseDate",
+    "時長": "duration", "时长": "duration",
+    "導演": "director", "导演": "director",
+    "片商": "studio", "發行": "label", "发行": "label",
+    "發行商": "label", "发行商": "label",
+    "系列": "series", "評分": "score", "评分": "score"
   };
   while ((block = blockRe.exec(html)) !== null) {
     var label = textOf(block[1]);
     var inner = block[2];
-    if (label === "類別") {
+    if (label === "類別" || label === "类别") {
       var genreRe = /<a\b[^>]*href="\/tags\?([a-z0-9]+)=([0-9]+)"[^>]*>([^<]+)<\/a>/g;
       var genre;
       while ((genre = genreRe.exec(inner)) !== null) {
@@ -1370,7 +1470,7 @@ function parseDBDetail(html) {
       }
       continue;
     }
-    if (label === "演員") {
+    if (label === "演員" || label === "演员") {
       var castRe = /<a\b[^>]*href="\/actors\/([A-Za-z0-9]+)"[^>]*>([^<]+)<\/a>/g;
       var member;
       while ((member = castRe.exec(inner)) !== null) {
@@ -1394,9 +1494,9 @@ function parseDBDetail(html) {
     var id = "";
     if (link) {
       var href = attrOf(link[1], "href");
-      var ref = /^\/(makers|series|directors)\/([A-Za-z0-9]+)/.exec(href);
+      var ref = /^\/(makers|series|directors|labels)\/([A-Za-z0-9]+)/.exec(href);
       if (ref) {
-        kind = { makers: "studio", series: "series", directors: "director" }[ref[1]];
+        kind = { makers: "studio", series: "series", directors: "director", labels: "label" }[ref[1]];
         id = "db-" + ref[2];
       }
     }
@@ -1408,28 +1508,58 @@ function parseDBDetail(html) {
       name: link ? textOf(link[2]) : value
     };
   }
-  // 劇照：samples/<xx>/<vid>_l_<n>.jpg（大圖，實測唔查
-  // Referer）；_s_ 係縮圖唔要。按 n 排序去重。
-  var stills = [];
-  var stillSeen = {};
-  var stillRe = /https:\/\/c0\.jdbstatic\.com\/samples\/[^"]+?_l_(\d+)\.jpg/g;
+  // 預告片區塊：preview-video-container（實測 2026-12-15
+  // 24 部有碼詳情，21 部有預告片）：匿名係登入牆
+  // （data-auth-open=signin、href=/login），縮圖係封面
+  // covers/<xx>/<vid>.jpg，頁面冇 mp4/m3u8，鏡像一樣，
+  // 猜 CDN previews 路徑回 403——匿名攞唔到播放 URL，
+  // 唔出死掣。只有容器內真係帶住 video/source 直鏈先
+  // 當預告片（站方日後公開即自動出「預告片」掣）。
+  var previewThumb = "";
+  var trailer = "";
+  var previewMatch =
+    /<a\b[^>]*class="preview-video-container"[^>]*>([\s\S]*?)<\/a>/.exec(html);
+  if (previewMatch) {
+    var thumbMatch = /<img\b[^>]*src="([^"]+)"/.exec(previewMatch[1]);
+    if (thumbMatch) previewThumb = thumbMatch[1];
+    var videoMatch =
+      /<(?:video|source)\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i
+        .exec(previewMatch[1]);
+    if (videoMatch) trailer = videoMatch[1].replace(/&amp;/g, "&");
+  }
+  if (!trailer) {
+    // 容器外嘅 video/source 直鏈都認（舊格式後備）。
+    var trailerMatch =
+      /<video\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html) ||
+      /<source\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html);
+    if (trailerMatch) trailer = trailerMatch[1].replace(/&amp;/g, "&");
+  }
+  // 劇照：samples/<xx>/<vid>_<l|s>_<n>.jpg。版式要寬容：
+  // 用戶實測 10 套有 8 套冇劇照，解析唔可以只認一種形態——
+  // href 大圖 _l_、img 縮圖 _s_（懶載入 data-src/srcset 都
+  // 係同一 URL 字串）、相對路徑、其他 jdbstatic 子域、
+  // jpeg/png/webp、帶 query 全部認，統一正規化做
+  // https://c0.jdbstatic.com/samples/..._l_<n>.jpg 大圖，
+  // 按 n 去重排序。預告片正確識別靠 preview-video-container
+  // 標記，唔好假設第一張係預告片：實測 SDHS-061 _l_0 係
+  // 800x564 真劇照、ZN3EA _l_0 800x450，V4AE33 _l_0 先係
+  // 147x200 直版海報；網頁 gallery 第一格係預告片（封面
+  // 縮圖＋「預告片」標籤），之後 tile-item 先係劇照 1..N。
+  // 所以劇照照出 _l_0，只剔同 previewThumb 相同嗰張。
+  var stillByN = {};
+  var stillRe =
+    /(?:https?:)?\/\/[A-Za-z0-9.-]*jdbstatic\.com\/(samples\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)_[ls]_(\d+)\.(?:jpg|jpeg|png|webp)(?:\?[^"\s]*)?|(samples\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)_[ls]_(\d+)\.(?:jpg|jpeg|png|webp)(?:\?[^"\s]*)?/g;
   var still;
   while ((still = stillRe.exec(html)) !== null) {
-    if (stillSeen[still[0]]) continue;
-    stillSeen[still[0]] = true;
-    stills.push({ n: Number(still[1]), url: still[0] });
+    var base = still[1] || still[3];
+    var n = Number(still[2] || still[4]);
+    var url = "https://c0.jdbstatic.com/" + base + "_l_" + n + ".jpg";
+    if (url === previewThumb) continue;
+    if (!stillByN[n]) stillByN[n] = url;
   }
-  stills.sort(function (a, b) { return a.n - b.n; });
-  // 預告片：實測 2026-12-15 匿名詳情頁 preview-video-container
-  // 係登入牆（data-auth-open=signin，href=/login），頁面冇
-  // mp4/m3u8 URL；鏡像一樣。只認頁面真係帶住嘅公開直鏈
-  // （video/source 或容器內 mp4/m3u8），攞到先出「預告片」
-  // 掣，登入牆唔出死掣。只播站方公開預告片，唔包正片。
-  var trailer = "";
-  var trailerMatch =
-    /<video\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html) ||
-    /<source\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html);
-  if (trailerMatch) trailer = trailerMatch[1].replace(/&amp;/g, "&");
+  var stills = Object.keys(stillByN)
+    .map(function (key) { return { n: Number(key), url: stillByN[key] }; })
+    .sort(function (a, b) { return a.n - b.n; });
   return {
     title: titleMatch ? textOf(titleMatch[2]) : "",
     cover: cover ? cover[1] : "",
