@@ -10,6 +10,8 @@ Drama drama({
   String badge = '',
   List<String> badges = const [],
   String remark = '',
+  String category = '',
+  String sourceId = '',
 }) => Drama(
   id: 'x',
   source: 's',
@@ -17,6 +19,8 @@ Drama drama({
   badge: badge,
   badges: badges,
   remark: remark,
+  category: category,
+  sourceId: sourceId,
 );
 
 void main() {
@@ -58,11 +62,80 @@ void main() {
         containsAll(['中文字幕', '高清']),
       );
       expect(versionBadgeLabels(drama(title: 'ABP-013 普通标题')), ['原版']);
-      // badge 優先，唔俾標題字眼覆蓋。
+      // badges 只寫原版但標題判到版本：以判到嘅為準，唔俾原版蓋過。
       expect(
         versionBadgeLabels(drama(title: 'ABP-013 无码破解', badges: ['原版'])),
+        ['无码破解'],
+      );
+      // 單字破解係劇情字眼唔當版本；版本語境先算。
+      expect(
+        versionBadgeLabels(drama(title: 'TUE-163 强暴犯人破解自动上锁')),
         ['原版'],
       );
+      expect(
+        versionBadgeLabels(drama(title: 'ABP-013【破解】中文字幕')),
+        containsAll(['无码破解', '中文字幕']),
+      );
+      expect(
+        versionBadgeLabels(drama(title: 'ABP-013 ［破解］ＨＤ')),
+        containsAll(['无码破解', '高清']),
+      );
+    });
+    test('版本標籤：7MMTV 實測格式（版本喺 category／sourceId）', () {
+      // 2026-12-14 實測 ABP-013：標題冇版本字眼、冇 badges，
+      // 版本寫喺 categoryName（去碼／有碼）同 sourceId 前綴，
+      // chinese_content 嗰版 category 為空。
+      expect(
+        versionBadgeLabels(
+          drama(
+            title: 'ABP-013 天然成分來源 水咲羅拉汁 120',
+            category: '去碼',
+            sourceId: 'reducing-mosaic_content/13138/ABP-013',
+          ),
+        ),
+        ['去码'],
+      );
+      expect(
+        versionBadgeLabels(
+          drama(
+            title: 'ABP-013 天然成分來自水咲羅拉的汁液120 水咲羅拉的體液',
+            category: '有碼',
+            sourceId: 'censored_content/55046/ABP-013',
+          ),
+        ),
+        ['有码'],
+      );
+      expect(
+        versionBadgeLabels(
+          drama(
+            title: 'ABP-013 天然成分來自水咲羅拉的汁液120 水咲羅拉的體液',
+            sourceId: 'chinese_content/64099/ABP-013',
+          ),
+        ),
+        ['中文字幕'],
+      );
+      expect(
+        versionBadgeLabels(
+          drama(title: 'SSIS-001 標題', sourceId: 'uncensored_content/1/SSIS-001'),
+        ),
+        ['无码'],
+      );
+    });
+    test('⇄ 快取 key：番號寫法唔影響，模組清單變即失效', () {
+      final key = codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://x']);
+      expect(codeVersionsCacheKey('abp013', ['7mmtv|7MMTV|https://x']), key);
+      // 次序唔影響。
+      expect(
+        codeVersionsCacheKey('ABP-013', ['b|B|', 'a|A|']),
+        codeVersionsCacheKey('ABP-013', ['a|A|', 'b|B|']),
+      );
+      // 裝／卸模組、換站址、換番號都係另一條 key。
+      expect(
+        codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://x', 'm|M|']),
+        isNot(key),
+      );
+      expect(codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://y']), isNot(key));
+      expect(codeVersionsCacheKey('SSIS-001', ['7mmtv|7MMTV|https://x']), isNot(key));
     });
     test('女優顯示名只取第一個', () {
       expect(actressDisplayName('田中檸檬, 田中レモン, 楓カレン'), '田中檸檬');

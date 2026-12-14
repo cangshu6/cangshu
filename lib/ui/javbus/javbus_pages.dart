@@ -1382,8 +1382,12 @@ class _VersionsPopupRoute extends PopupRoute<void> {
 }
 
 /// ⇄ 跨已安裝成人可搜尋模組搜同番號：邊搜邊出、每源逾時、
-/// 嚴格配對、每行模組名＋版本（badge 或標題字眼判版本，
-/// 見 versionBadgeLabels）、唔顯示集數。排版跟模組 ⇄ 下拉一致。
+/// 嚴格配對、每行只顯示模組名＋版本（badge／標題／分類判
+/// 版本，見 versionBadgeLabels），唔顯示縮圖（同一套封面，
+/// 逐行載圖拖慢清單）同集數。排版跟模組 ⇄ 下拉一致。
+/// 結果按番號＋已安裝模組清單快取（見 codeVersionsCacheKey），
+/// 再按 ⇄ 直接出快取唔重搜；底「刷新版本列表」強制重搜，
+/// 模組清單變咗 key 唔同、自動失效重搜。
 class _CodeVersionsSheet extends StatefulWidget {
   const _CodeVersionsSheet({required this.store, required this.code});
   final LocalStore store;
@@ -1394,11 +1398,30 @@ class _CodeVersionsSheet extends StatefulWidget {
 }
 
 class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
+  /// 跨開關清單保留嘅結果快取（app session 內）：key 見
+  /// codeVersionsCacheKey，最多留 20 個番號，舊嘅先淘汰。
+  static final _cache = <String, List<({SourceSite site, Drama drama})>>{};
+
   final _results = <({SourceSite site, Drama drama})>[];
   var _searching = true;
   var _doneSources = 0;
   var _totalSources = 0;
   var _generation = 0;
+
+  List<SourceSite> get _sources => widget.store.sources
+      .where(
+        (site) =>
+            site.adult &&
+            site.onlineSearch &&
+            !site.tabOnly &&
+            site.id != javbusSourceId,
+      )
+      .toList();
+
+  String _cacheKey(List<SourceSite> sources) => codeVersionsCacheKey(
+    widget.code,
+    [for (final site in sources) '${site.id}|${site.name}|${site.baseUrl}'],
+  );
 
   @override
   void initState() {
@@ -1406,18 +1429,25 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
     WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_search()));
   }
 
-  Future<void> _search() async {
+  Future<void> _search({bool force = false}) async {
     final generation = ++_generation;
     final repository = AppScope.of(context).repository;
-    final sources = widget.store.sources
-        .where(
-          (site) =>
-              site.adult &&
-              site.onlineSearch &&
-              !site.tabOnly &&
-              site.id != javbusSourceId,
-        )
-        .toList();
+    final sources = _sources;
+    final cacheKey = _cacheKey(sources);
+    if (!force) {
+      final cached = _cache[cacheKey];
+      if (cached != null) {
+        setState(() {
+          _results
+            ..clear()
+            ..addAll(cached);
+          _searching = false;
+          _doneSources = sources.length;
+          _totalSources = sources.length;
+        });
+        return;
+      }
+    }
     setState(() {
       _results.clear();
       _searching = true;
@@ -1425,6 +1455,7 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
       _totalSources = sources.length;
     });
     var index = 0;
+    var errors = 0;
     Future<void> worker() async {
       while (index < sources.length) {
         final site = sources[index++];
@@ -1444,6 +1475,7 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
           }
         } catch (_) {
           // 單源逾時／出錯唔阻其他源。
+          errors++;
         }
         if (mounted && generation == _generation) {
           setState(() => _doneSources++);
@@ -1452,6 +1484,15 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
     }
 
     await Future.wait([for (var i = 0; i < 5; i++) worker()]);
+    if (generation == _generation && (errors == 0 || _results.isNotEmpty)) {
+      // 全軍覆沒（冇結果又出錯）唔入快取，下次再按重試；
+      // 部分源失敗但有結果照快取，唔齊就撳刷新重搜。
+      _cache.remove(cacheKey);
+      _cache[cacheKey] = List.of(_results);
+      while (_cache.length > 20) {
+        _cache.remove(_cache.keys.first);
+      }
+    }
     if (mounted && generation == _generation) {
       setState(() => _searching = false);
     }
@@ -1480,11 +1521,6 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
                   for (final row in _results)
                     ListTile(
                       key: ValueKey('${row.site.id}-${row.drama.id}'),
-                      leading: SizedBox(
-                        width: 36,
-                        height: 48,
-                        child: DramaCover(drama: row.drama, details: false),
-                      ),
                       title: Text(
                         zhContent(row.site.displayName),
                         maxLines: 1,
@@ -1542,7 +1578,7 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
             ListTile(
               leading: const Icon(Icons.refresh_rounded, size: 20),
               title: Text(zh('刷新版本列表')),
-              onTap: () => unawaited(_search()),
+              onTap: () => unawaited(_search(force: true)),
             ),
           ],
         ),

@@ -1238,9 +1238,13 @@ function parseDBActresses(html) {
 function dbHasNext(html, page) {
   // 只認分頁連結 href 入面嘅 page=N+1，唔好俾頁面其他位置
   // （搜尋建議/排行連結等）嘅 page= 字串誤判有下一頁，否則
-  // 會不停攞重複/空頁。JavDB 分頁 href 形態 ?page=2 或
-  // ?vft=2&page=2（實測 2026-12-14）。
-  var re = new RegExp('href="[^"]*[?&]page=' + (page + 1) + '(?:&|")');
+  // 會不停攞重複/空頁。JavDB 分頁 href 形態 ?page=2、
+  // ?vft=2&page=2，搜尋/tag 列表係 &amp; 分隔：
+  // /search?f=all&amp;page=2&amp;q=...（實測 2026-12-14，
+  // 之前唔認 &amp;，點 tag 後只顯示一頁碌唔到下一頁）。
+  var re = new RegExp(
+    'href="[^"]*(?:[?&]|&amp;)page=' + (page + 1) + '(?:&amp;|&|")'
+  );
   return re.test(html);
 }
 

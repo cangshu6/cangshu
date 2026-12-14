@@ -1107,18 +1107,29 @@ String actressDisplayName(String name) {
   return (cut < 0 ? text : text.substring(0, cut)).trim();
 }
 
-/// 版本標籤顯示：模組 badges 原樣優先；冇 badge 嗰陣按標題／
-/// badge／remark 字眼判版本（無碼破解／去碼／中字等，模組搜尋
-/// 結果標題常帶版本字眼但 badges 為空，之前一律誤標「原版」，
-/// ABP-013 實測三個版本全標原版）。判唔到先顯示「原版」。
-/// 回傳未轉繁簡嘅原文，UI 用 zhContent。
+/// 版本標籤顯示：模組 badges 同標題／badge／remark／category／
+/// sourceId 字眼一齊判版本（無碼破解／去碼／中字等），判唔到
+/// 先顯示「原版」。回傳未轉繁簡嘅原文，UI 用 zhContent。
+///
+/// 實測 7MMTV（2026-12-14，ABP-013／SSIS-001）：搜尋卡只有
+/// title，冇 badges／badge／remark，標題亦冇版本字眼；版本寫
+/// 喺 categoryName（去碼／有碼，Go 核心正規化入 drama.category，
+/// chinese_content 嗰版 category 為空）同 sourceId 前綴
+/// （reducing-mosaic_content／censored_content／
+/// chinese_content）。之前只睇標題，成排誤標「原版」。
+/// badges 只寫「原版」但其他欄位判到版本時，以判到嘅為準。
 List<String> versionBadgeLabels(Drama drama) {
-  final labels = [
-    for (final badge in drama.badges)
-      if (badge.trim().isNotEmpty) badge.trim(),
-  ];
-  if (labels.isNotEmpty) return labels;
-  final text = '${drama.title} ${drama.badge} ${drama.remark}';
+  // 全形英數／括號轉半形，ＨＤ、［破解］呢類都判到。
+  String halfWidth(String text) => String.fromCharCodes([
+    for (final unit in text.codeUnits)
+      unit == 0x3000
+          ? 0x20
+          : (unit >= 0xFF01 && unit <= 0xFF5E ? unit - 0xFEE0 : unit),
+  ]);
+  final text = halfWidth(
+    '${drama.title} ${drama.badge} ${drama.remark} ${drama.category}',
+  );
+  final sourceId = drama.sourceId.toLowerCase();
   final found = <String>[];
   void add(String label, List<String> keywords) {
     if (keywords.any(text.contains) && !found.contains(label)) {
@@ -1127,15 +1138,74 @@ List<String> versionBadgeLabels(Drama drama) {
   }
 
   // 次序即顯示次序；「無碼破解」要排喺「無碼」之前判，
-  // 唔好俾短字眼食咗長字眼。
-  add('无码破解', ['无码破解', '無碼破解', '破解版']);
-  add('去码', ['去码', '去碼', '去马赛克', '去馬賽克']);
+  // 唔好俾短字眼食咗長字眼。單字「破解」多數係劇情字眼
+  // （實測 7MMTV 標題「破解自動上鎖」），只認版本語境：
+  // 破解版／【破解】／[破解]／破解中字呢類。
+  add('无码破解', [
+    '无码破解',
+    '無碼破解',
+    '破解版',
+    '【破解',
+    '[破解',
+    '（破解',
+    '(破解',
+    '破解】',
+    '破解]',
+    '破解中字',
+    '破解中文',
+  ]);
+  add('去码', ['去码', '去碼', '去马赛克', '去馬賽克', '马赛克破坏', '馬賽克破壞']);
+  if (sourceId.contains('reducing-mosaic') && !found.contains('去码')) {
+    found.add('去码');
+  }
   add('无码流出', ['无码流出', '無碼流出', '流出']);
   add('中文字幕', ['中文字幕', '中文翻译', '中文翻譯', '中字', '字幕版', '字幕']);
-  add('无码', ['无码', '無碼', 'uncensored', 'Uncensored']);
+  if (sourceId.contains('chinese') && !found.contains('中文字幕')) {
+    found.add('中文字幕');
+  }
+  // 「无码破解」已含无码意思，唔再疊加「无码」標籤。
+  if (!found.contains('无码破解')) {
+    add('无码', ['无码', '無碼', '无修正', '無修正', 'uncensored', 'Uncensored']);
+  }
+  if (sourceId.contains('uncensored') &&
+      !found.contains('无码') &&
+      !found.contains('无码破解')) {
+    found.add('无码');
+  }
   add('有码', ['有码', '有碼']);
+  if (sourceId.contains('censored') &&
+      !sourceId.contains('uncensored') &&
+      !found.contains('有码')) {
+    found.add('有码');
+  }
   add('高清', ['高清', 'HD', '1080', '720']);
-  return found.isEmpty ? const ['原版'] : found;
+  // 模組 badges 原樣保留（「原版」除外：判到版本就唔好俾佢
+  // 蓋過），判到而 badges 未有嘅版本標籤補喺後面，繁簡去重。
+  final labels = <String>[];
+  void push(String label) {
+    final key = zhCanonical(label);
+    if (labels.every((row) => zhCanonical(row) != key)) labels.add(label);
+  }
+
+  for (final badge in drama.badges) {
+    final label = badge.trim();
+    if (label.isNotEmpty && zhCanonical(label) != zhCanonical('原版')) {
+      push(label);
+    }
+  }
+  for (final label in found) {
+    push(label);
+  }
+  return labels.isEmpty ? const ['原版'] : labels;
+}
+
+/// ⇄ 同番號搜尋快取 key：正規化番號＋參與搜尋嘅已安裝模組
+/// 指紋（id／名／baseUrl，排序後組合，次序唔影響）。模組
+/// 清單有增減／改名／換站址，key 即變、舊快取自動失效；
+/// 同番號寫法唔同（ABP-013／abp013）共用同一份快取。
+String codeVersionsCacheKey(String code, List<String> sourceFingerprints) {
+  final sorted = [...sourceFingerprints]..sort();
+  return '${normalizeCode(code)}|${sorted.join(',')}';
 }
 
 // ---- 詳情 refs / description 解析 ----

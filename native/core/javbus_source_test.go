@@ -376,6 +376,12 @@ func (host *javbusURLHost) Fetch(_ context.Context, request HTTPRequest) (HTTPRe
 				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_1.jpg">` +
 				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_l_0.jpg">` +
 				`<img src="https://c0.jdbstatic.com/samples/zn/ZN3EA_s_0.jpg">`)}, nil
+	case strings.Contains(request.URL, "/search?q="):
+		// tag 列表行搜尋類別名，分頁 href 用 &amp; 分隔
+		// （/search?f=all&amp;page=2&amp;q=...，實測格式）。
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<a href="/v/TagPg1" class="box"><div class="video-title"><strong>TAG-001</strong> t</div><div class="meta">2026-01-01</div></a>` +
+				`<a href="/search?f=all&amp;page=2&amp;q=%E5%A4%9AP">2</a>`)}, nil
 	case strings.Contains(request.URL, "/uncensored"):
 		return HTTPResponse{Status: 200, Body: []byte(
 			`<div id="waterfall"><a class="movie-box" href="https://www.javbus.com/121026_001">` +
@@ -409,6 +415,19 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	}
 	if !strings.Contains(host.urls[len(host.urls)-1], "/actors/censored") {
 		t.Fatalf("actresses url = %v", host.urls)
+	}
+
+	// tag 列表分頁：genre db tag 行搜尋，&amp; 分頁連結要認
+	// hasMore，下一頁 URL 帶 page=2（之前只顯示一頁）。
+	items, hasMore, err = provider.CatalogPage(context.Background(), 1, "genre:db-c5-24_5aSaUA")
+	if err != nil || len(items) != 1 || !hasMore {
+		t.Fatalf("tag genre items=%+v hasMore=%v err=%v urls=%v", items, hasMore, err, host.urls)
+	}
+	if _, _, err := provider.CatalogPage(context.Background(), 2, "genre:db-c5-24_5aSaUA"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(host.urls[len(host.urls)-1], "page=2") {
+		t.Fatalf("tag genre page2 url = %v", host.urls)
 	}
 
 	// filter：含字幕、排行榜日榜單頁 hasMore=false。
