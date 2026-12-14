@@ -19,6 +19,11 @@ func TestNativeSearchKeywordFilter(t *testing.T) {
 		{"標籤命中", LibraryDrama{Title: "某劇", Tags: []string{"庆余年"}}, "庆余年", true},
 		{"大小寫同標點歸一", LibraryDrama{Title: "Doctor-X 外科醫"}, "doctor x", true},
 		{"純標點查詢視為通過", LibraryDrama{Title: "任何標題"}, "！！", true},
+		{"番號喺 remark（JavBus 小寫查詢）", LibraryDrama{Title: "日文片名", Remark: "ABW-001", Badge: "ABW-001"}, "abw-001", true},
+		{"番號喺 remark（JavBus 大寫查詢）", LibraryDrama{Title: "日文片名", Remark: "ABW-001"}, "ABW-001", true},
+		{"番號前綴查詢", LibraryDrama{Title: "日文片名", Remark: "ABW-366"}, "abw", true},
+		{"番號唔對唔通過", LibraryDrama{Title: "日文片名", Remark: "ABW-001"}, "xyz-999", false},
+		{"女優名喺標題", LibraryDrama{Title: "三上悠亜"}, "三上悠亜", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

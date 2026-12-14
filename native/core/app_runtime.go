@@ -809,7 +809,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		engine.mu.Unlock()
 		tokens := nativeSearchKeywordTokens(query)
 		for _, item := range items {
-			text := NativeSearchText(nativeZhCanonical(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " ")))
+			text := NativeSearchText(nativeZhCanonical(item.Title + " " + item.Description + " " + item.Remark + " " + item.Badge + " " + strings.Join(item.Tags, " ")))
 			matches := true
 			for _, token := range tokens {
 				matches = matches && strings.Contains(text, token)

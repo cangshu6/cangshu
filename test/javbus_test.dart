@@ -220,6 +220,14 @@ void main() {
       ], candidates);
       expect(matches.length, 2);
     });
+    test('搜尋預設 tab：番號／前綴去番號，女優名去女優', () {
+      expect(javbusSearchTabFor('abw-001'), 0);
+      expect(javbusSearchTabFor('ABW-001'), 0);
+      expect(javbusSearchTabFor('abw'), 0);
+      expect(javbusSearchTabFor('三上悠亜'), 1);
+      expect(javbusSearchTabFor('椎名ゆな'), 1);
+      expect(javbusSearchTabFor(''), 0);
+    });
     test('女優格搜尋過濾（繁簡／日文原文）', () {
       expect(actressFollowMatches('三上悠亜', ''), isTrue);
       expect(actressFollowMatches('三上悠亜', '三上'), isTrue);

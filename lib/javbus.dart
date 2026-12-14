@@ -745,3 +745,11 @@ bool actressFollowMatches(String name, String query) {
       zhCanonical(target).contains(zhCanonical(text)) ||
       zhSimplified(target).contains(zhSimplified(text));
 }
+
+/// 日本AV搜尋預設 tab：0 番號、1 女優。純英數／dash（番號或
+/// 前綴，例 abw-001、ABW）去番號；含漢字／假名（女優名）去女優。
+int javbusSearchTabFor(String query) {
+  final text = query.trim();
+  if (text.isEmpty) return 0;
+  return RegExp(r'^[A-Za-z0-9\-_ ]+$').hasMatch(text) ? 0 : 1;
+}

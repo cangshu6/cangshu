@@ -12,12 +12,22 @@ import '../detail/detail_page.dart';
 import '../shell/app_shell.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
+import '../widgets/glass.dart';
+import '../widgets/focus_ring.dart';
+import '../widgets/search_field.dart';
 
 /// 日本AV（JavBus 內建源）全部畫面：tab 根頁（番號有碼／無碼／
 /// 女優）、tag 作品列表、番號詳情（⇄ 跨模組同番號）、女優詳情
 /// （簡介＋作品＋追蹤）、tab 內搜尋、追劇頁女優格。
 /// 可見門檻由呼叫方把關（贊助＋非綠色，見 javbusVisible）；
 /// 呢度再兜底一次，門檻唔過顯示空狀態唔載入內容。
+
+/// 日本AV頁面左右 inset，同模組目錄／網格一致。
+double _inset(BuildContext context) => switch (AppScope.formFactorOf(context)) {
+  FormFactor.phone => 16.0,
+  FormFactor.pad || FormFactor.window => 24.0,
+  FormFactor.television => televisionInset,
+};
 
 bool javbusGateOpen(LocalStore store) => javbusVisible(
   sponsored: store.syncState.sponsored,
@@ -216,11 +226,7 @@ class _PagedGridState extends State<_PagedGrid> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final form = AppScope.formFactorOf(context);
-        final inset = switch (form) {
-          FormFactor.phone => 16.0,
-          FormFactor.pad || FormFactor.window => 24.0,
-          FormFactor.television => televisionInset,
-        };
+        final inset = _inset(context);
         final width = constraints.maxWidth - inset * 2;
         final SliverGridDelegate delegate;
         if (widget.actresses) {
@@ -392,10 +398,22 @@ class _JavbusPageState extends State<JavbusPage> {
           ),
         ],
       ),
+      // 排版跟其他 tab 統一：番號／女優 segmented 填滿全闊
+      // （Column stretch，inset 跟網格：手機 16、pad／window
+      // 24、TV televisionInset）；有碼／無碼入 filter chips 列
+      // （GlassChip，同模組篩選／追劇 filter 同風格）。JavBus
+      // 有碼無碼係兩個獨立目錄、冇合併列表，所以 chips 只出
+      // 有碼／無碼兩粒，唔出「全部」。
       body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              _inset(context),
+              4,
+              _inset(context),
+              8,
+            ),
             child: SegmentedButton<int>(
               segments: [
                 ButtonSegment(value: 0, label: Text(zh('番号'))),
@@ -409,16 +427,26 @@ class _JavbusPageState extends State<JavbusPage> {
           ),
           if (_section == 0)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-              child: SegmentedButton<bool>(
-                segments: [
-                  ButtonSegment(value: true, label: Text(zh('有码'))),
-                  ButtonSegment(value: false, label: Text(zh('无码'))),
+              padding: EdgeInsets.fromLTRB(
+                _inset(context),
+                0,
+                _inset(context),
+                8,
+              ),
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (final (value, label) in [(true, '有码'), (false, '无码')])
+                    FocusRing(
+                      radius: 999,
+                      child: GlassChip(
+                        key: ValueKey('javbus-censored-$value'),
+                        label: zh(label),
+                        selected: _censored == value,
+                        onTap: () => setState(() => _censored = value),
+                      ),
+                    ),
                 ],
-                selected: {_censored},
-                showSelectedIcon: false,
-                onSelectionChanged: (value) =>
-                    setState(() => _censored = value.first),
               ),
             ),
           Expanded(
@@ -1085,6 +1113,7 @@ class JavbusSearchPage extends StatefulWidget {
 class _JavbusSearchPageState extends State<JavbusSearchPage> {
   final _query = TextEditingController();
   var _submitted = '';
+  var _tab = 0; // 0 番號 1 女優
 
   @override
   void dispose() {
@@ -1092,75 +1121,94 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
     super.dispose();
   }
 
+  void _submit(String value) {
+    final text = value.trim();
+    setState(() {
+      _submitted = text;
+      // 番號／前綴去番號 tab，女優名去女優 tab；用戶之後
+      // 可以自己切換，唔會再被提交改返。
+      _tab = javbusSearchTabFor(text);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final repository = AppScope.of(context).repository;
+    // 風格跟模組搜尋頁：AppBar 圓角 SearchField，結果全高網格
+    // （網格尺寸同模組目錄統一，見 _PagedGrid），番號／女優
+    // 用 tab 切換，唔再上下兩段固定高度。
     return Scaffold(
       appBar: AppBar(
-        title: TextField(
-          controller: _query,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: zh('搜索番号或女优'),
-            border: InputBorder.none,
+        titleSpacing: 0,
+        title: Padding(
+          padding: const EdgeInsets.only(right: 16),
+          child: SearchField(
+            hint: '搜索番号或女优',
+            controller: _query,
+            autofocus: true,
+            onSubmitted: _submit,
+            letterKeyboard: widget.store.televisionKeyboard,
           ),
-          textInputAction: TextInputAction.search,
-          onSubmitted: (value) => setState(() => _submitted = value.trim()),
         ),
       ),
-      body: _submitted.isEmpty
-          ? Center(child: Text(zh('输入番号、前缀或女优名搜索')))
-          : ListView(
-              padding: const EdgeInsets.only(bottom: 96),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-                  child: Text(
-                    zh('女优'),
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                SizedBox(
-                  height: 150,
-                  child: _PagedGrid(
-                    key: ValueKey('search-star-$_submitted'),
-                    store: widget.store,
-                    actresses: true,
-                    emptyText: '未找到女优',
-                    load: (page) => page == 1
-                        ? repository.catalog(
-                            javbusSourceId,
-                            category: 'searchstar:$_submitted',
-                            page: 1,
-                          )
-                        : Future.value(CatalogPage(const [], hasMore: false)),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text(
-                    zh('番号'),
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                SizedBox(
-                  height: 520,
-                  child: _PagedGrid(
-                    key: ValueKey('search-code-$_submitted'),
-                    store: widget.store,
-                    actresses: false,
-                    emptyText: '未找到番号',
-                    load: (page) => repository.catalog(
-                      javbusSourceId,
-                      query: _submitted,
-                      page: page,
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: _submitted.isEmpty
+            ? Center(child: Text(zh('输入番号、前缀或女优名搜索')))
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      _inset(context),
+                      4,
+                      _inset(context),
+                      8,
+                    ),
+                    child: SegmentedButton<int>(
+                      segments: [
+                        ButtonSegment(value: 0, label: Text(zh('番号'))),
+                        ButtonSegment(value: 1, label: Text(zh('女优'))),
+                      ],
+                      selected: {_tab},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (selection) =>
+                          setState(() => _tab = selection.first),
                     ),
                   ),
-                ),
-              ],
-            ),
+                  Expanded(
+                    child: _tab == 1
+                        ? _PagedGrid(
+                            key: ValueKey('search-star-$_submitted'),
+                            store: widget.store,
+                            actresses: true,
+                            emptyText: '未找到女优',
+                            load: (page) => page == 1
+                                ? repository.catalog(
+                                    javbusSourceId,
+                                    category: 'searchstar:$_submitted',
+                                    page: 1,
+                                  )
+                                : Future.value(
+                                    CatalogPage(const [], hasMore: false),
+                                  ),
+                          )
+                        : _PagedGrid(
+                            key: ValueKey('search-code-$_submitted'),
+                            store: widget.store,
+                            actresses: false,
+                            emptyText: '未找到番号',
+                            load: (page) => repository.catalog(
+                              javbusSourceId,
+                              query: _submitted,
+                              page: page,
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+      ),
     );
   }
 }

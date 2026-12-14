@@ -419,6 +419,22 @@ void main() {
       expect(restarted.preferences.getString('plugin_secret'), 'stays-local');
     });
 
+    test('上次源未註冊時保留，唔閃去第一個源（紅果）', () async {
+      installSourceFixture();
+      SourceSite.install([
+        ...SourceSite.allValues,
+        const SourceSite('missav', 'MissAV', ''),
+      ]);
+      final store = await _open();
+      await store.setSource('missav');
+      // 冷啟動重演：註冊表得返內置源，missav 未註冊。
+      installSourceFixture();
+      // missav 未入註冊表（冷啟動加密模組 key 未到）：保留
+      // 上次源等 pending，唔好跌去 exploreSources 第一個。
+      expect(store.source, 'missav');
+      expect(store.exploreSources.first.id, isNot('missav'));
+    });
+
     test('source switches survive a round trip', () async {
       installSourceFixture();
       final store = await _open();

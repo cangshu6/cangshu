@@ -29,6 +29,7 @@ import 'theme/system_color.dart';
 import 'users/unlock_page.dart';
 import 'widgets/focus_ring.dart';
 import 'widgets/glass.dart';
+import 'widgets/startup_splash.dart';
 
 class DuanjuApp extends StatefulWidget {
   const DuanjuApp({
@@ -65,6 +66,13 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   Color? _windowBackground;
   (Color, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
+
+  /// 啟動動畫：冷啟動蓋住主畫面 loading（唔露底、唔見閃源），
+  /// 初始源／模組清單就緒先淡出，上限逾時唔無限等。
+  final _splashStartedAt = DateTime.now();
+  var _splashVisible = true;
+  var _splashFading = false;
+  Timer? _splashTimer;
   late (ThemeData, ThemeData) _themes;
 
   @override
@@ -78,6 +86,44 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..addEarlyKeyEventHandler(_scrollPage)
       ..addLateKeyEventHandler(_escape);
     _loadSystemColor();
+    // 最短／上限兩個時間點重查淡出條件（就緒事件本身經
+    // store notify 觸發 rebuild，呢度只補時間到嘅情況）。
+    _splashTimer = Timer(startupSplashMinDuration, _recheckSplash);
+    Timer(startupSplashMaxDuration, _recheckSplash);
+  }
+
+  void _recheckSplash() {
+    if (mounted && _splashVisible && !_splashFading) setState(() {});
+  }
+
+  void _maybeDismissSplash(LocalStore? store, bool television) {
+    if (!_splashVisible || _splashFading) return;
+    final shellVisible =
+        store != null &&
+        store.acceptedTerms >= termsVersion &&
+        !store.locked &&
+        !shouldShowOnboarding(
+          seenVersion: store.onboardingSeenVersion,
+          loggedIn: store.syncState.paired,
+          television: television,
+        );
+    final initialSource = store?.source ?? '';
+    final ready = startupSplashReady(
+      storeReady: store != null,
+      shellVisible: shellVisible,
+      initialSourceReady:
+          initialSource.isEmpty ||
+          (store?.exploreSources.any((site) => site.id == initialSource) ??
+              false),
+      elapsed: DateTime.now().difference(_splashStartedAt),
+      bootstrapFailed: widget.bootstrapError != null,
+    );
+    if (!ready) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _splashVisible && !_splashFading) {
+        setState(() => _splashFading = true);
+      }
+    });
   }
 
   @override
@@ -88,6 +134,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..removeEarlyKeyEventHandler(_scrollPage)
       ..removeLateKeyEventHandler(_escape);
     WidgetsBinding.instance.removeObserver(this);
+    _splashTimer?.cancel();
     super.dispose();
   }
 
@@ -227,9 +274,9 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       const intent = DismissIntent();
       final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
       if (action != null &&
-          Actions.of(
-            context,
-          ).invokeActionIfEnabled(action, intent, context).$1) {
+          Actions.of(context)
+              .invokeActionIfEnabled(action, intent, context)
+              .$1) {
         return true;
       }
       final navigator = Navigator.maybeOf(context);
@@ -309,6 +356,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       unawaited(AppDevice.setTelevisionMode(television));
     }
     _television = television;
+    _maybeDismissSplash(store, television);
     if (store != null) {
       _coverBlur ??= store.blurCoversButton
           ? CoverBlur.values.byName(store.blurCoversLaunch)
@@ -402,8 +450,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                     // （DWM 邊框色＋未覆蓋 client area 填充色），主題
                     // 切換時原生邊框跟住變色，唔會露出系統灰帶。
                     if (WindowTitleBar.supported) {
-                      final background =
-                          Theme.of(context).scaffoldBackgroundColor;
+                      final background = Theme.of(context)
+                          .scaffoldBackgroundColor;
                       if (background != _windowBackground) {
                         _windowBackground = background;
                         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -449,7 +497,32 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         data: glassTheme(Theme.of(context)),
                         child: GlassAmbientBackdrop(
                           pureBlack: pureBlack,
-                          child: content,
+                          child: Stack(
+                            children: [
+                              content,
+                              if (_splashVisible)
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    ignoring: _splashFading,
+                                    child: AnimatedOpacity(
+                                      opacity: _splashFading ? 0 : 1,
+                                      duration: const Duration(
+                                        milliseconds: 350,
+                                      ),
+                                      curve: Curves.easeOut,
+                                      onEnd: () {
+                                        if (mounted && _splashFading) {
+                                          setState(
+                                            () => _splashVisible = false,
+                                          );
+                                        }
+                                      },
+                                      child: const StartupSplash(),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     );

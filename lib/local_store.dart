@@ -1476,12 +1476,18 @@ class LocalStore extends ChangeNotifier {
   String get source {
     if (locked) return '';
     final value = _userSettings['source'];
+    if (value is String && value.isNotEmpty) {
+      if (exploreSources.any((site) => site.id == value)) return value;
+      // 冷啟動註冊表未齊（加密模組 key 未到／同步未完成）時，
+      // 上次源未註冊或未可用：保留上次源，ExploreFeed 會停喺
+      // pending skeleton 等註冊表，唔好跌去第一個探索源
+      // （內置紅果）閃一下再跳返去，開 App 感覺卡。
+      if (!SourceSite.byId(value).available) return value;
+    }
     // 探索頁當前來源唔可以係直播模組（改由直播區入）或 MacCMS
-    // 通用源（只喺影視庫入）：舊設定指住呢啲源時退回第一個
-    // 探索來源。
-    return exploreSources.any((site) => site.id == value)
-        ? value as String
-        : exploreSources.firstOrNull?.id ?? '';
+    // 通用源（只喺影視庫入）：舊設定指住呢啲源（已知而且可用
+    // 但唔入探索清單）時退回第一個探索來源。
+    return exploreSources.firstOrNull?.id ?? '';
   }
 
   DownloadPreferences get downloadPreferences {

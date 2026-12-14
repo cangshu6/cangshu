@@ -37,14 +37,18 @@ func nativeSearchKeywordTokens(query string) []string {
 	return tokens
 }
 
-// nativeSearchMatchesKeywords 檢查項目嘅標題（連系列標題、標籤）
-// 係咪含晒全部關鍵字詞。冇有效關鍵字詞時視為全部通過。
+// nativeSearchMatchesKeywords 檢查項目嘅標題（連系列標題、標籤、
+// remark、badge）係咪含晒全部關鍵字詞。冇有效關鍵字詞時視為
+// 全部通過。remark/badge 要計：JavBus 等源標題係日文片名、
+// 番號放 remark/badge，淨查標題會將 abw-001 搜尋結果全部誤殺。
 func nativeSearchMatchesKeywords(item LibraryDrama, tokens []string) bool {
 	if len(tokens) == 0 {
 		return true
 	}
 	text := NativeSearchText(nativeZhCanonical(
-		item.Title + " " + item.SeriesTitle + " " + strings.Join(item.Tags, " ")))
+		item.Title + " " + item.SeriesTitle + " " + item.Remark + " " +
+			item.Badge + " " + strings.Join(item.Badges, " ") + " " +
+			strings.Join(item.Tags, " ")))
 	for _, token := range tokens {
 		if !strings.Contains(text, token) {
 			return false

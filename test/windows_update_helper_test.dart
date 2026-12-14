@@ -6,7 +6,7 @@ void main() {
     final args = windowsUpdateHelperArgs(
       setupPath: r'C:\Users\Test\AppData\Local\Temp\hopeapp-1.1.0-setup.exe',
       appPid: 4242,
-      currentExe: r'C:\Users\Test\AppData\Local\Programs\com.guoapp.app\hopeapp.exe',
+      currentExe: r'C:\Users\Test\AppData\Local\Programs\com.hopeapp.app\hopeapp.exe',
       logPath: r'C:\Users\Test\AppData\Local\Temp\hopeapp-update.log',
       readyPath: r'C:\Users\Test\AppData\Local\Temp\hopeapp-update-abc123.ready',
       nonce: 'abc123',
@@ -18,7 +18,7 @@ void main() {
       '--app-pid',
       '4242',
       '--current-exe',
-      r'C:\Users\Test\AppData\Local\Programs\com.guoapp.app\hopeapp.exe',
+      r'C:\Users\Test\AppData\Local\Programs\com.hopeapp.app\hopeapp.exe',
       '--log',
       r'C:\Users\Test\AppData\Local\Temp\hopeapp-update.log',
       '--ready',
