@@ -364,6 +364,7 @@ func (host *javbusURLHost) Fetch(_ context.Context, request HTTPRequest) (HTTPRe
 				`<a href="/actors/censored?page=2">2</a>`)}, nil
 	case strings.Contains(request.URL, "javdb.com/censored?vft=2") ||
 		strings.Contains(request.URL, "/censored?vft=2") ||
+		strings.Contains(request.URL, "/censored?vft=1&vst=1") ||
 		strings.Contains(request.URL, "/rankings/movies"):
 		return HTTPResponse{Status: 200, Body: []byte(
 			`<a href="/v/ZN3EA" class="box"><div class="cover"><img src="https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg"></div>` +
@@ -428,6 +429,15 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	}
 	if !strings.Contains(host.urls[len(host.urls)-1], "page=2") {
 		t.Fatalf("tag genre page2 url = %v", host.urls)
+	}
+
+	// 發布日期排序：censored|date 行 JavDB vst=1（實測
+	// 2026-12-15 /censored?vst=1 係發布日期降序，同預設唔同）。
+	if _, _, err := provider.CatalogPage(context.Background(), 1, "censored|date"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(host.urls[len(host.urls)-1], "vst=1") {
+		t.Fatalf("censored|date url = %v", host.urls)
 	}
 
 	// filter：含字幕、排行榜日榜單頁 hasMore=false。

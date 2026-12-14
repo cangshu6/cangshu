@@ -375,13 +375,52 @@ void main() {
   });
   test('filter category 組合（類別組互斥，無基本/排序）', () {
     expect(javbusCatalogCategory(JavbusListKind.censored), 'censored');
-    // 舊 basic/sort picks 唔再影響 category（組已刪）。
+    // 舊 basic pick 唔再影響 category（組已刪）；排序 date
+    // 加 |date 後綴（核心行 JavDB vst=1 發布日期排序）。
     expect(
       javbusCatalogCategory(
         JavbusListKind.censored,
-        picks: const {'basic': 'sub', 'sort': 'date'},
+        picks: const {'basic': 'sub'},
       ),
       'censored',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.censored,
+        picks: const {'sort': 'date'},
+      ),
+      'censored|date',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.uncensored,
+        picks: const {'sort': 'date'},
+      ),
+      'uncensored|date',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.censored,
+        picks: const {'genre-主題': '62', 'sort': 'date'},
+      ),
+      'genre:62|date',
+    );
+    // 揀類別唔清排序，揀排序唔清類別。
+    var withSort = javbusApplyPick(const {'sort': 'date'}, 'genre-主題', '62');
+    expect(withSort['sort'], 'date');
+    withSort = javbusApplyPick(withSort, 'sort', '');
+    expect(withSort['genre-主題'], '62');
+    // 本地日期排序：降序、空日期最後、同日保持原次序。
+    Drama dated(String id, String date) =>
+        Drama(id: id, source: 'javbus', title: id, onlineDate: date);
+    expect(
+      sortDramasByReleaseDate([
+        dated('a', '2026-01-01'),
+        dated('b', ''),
+        dated('c', '2027-01-13'),
+        dated('d', '2026-01-01'),
+      ]).map((row) => row.id).toList(),
+      ['c', 'a', 'd', 'b'],
     );
     expect(
       javbusCatalogCategory(
@@ -402,14 +441,19 @@ void main() {
     var picks = javbusApplyPick(const {'genre-主題': '62'}, 'genre-角色', '5w');
     expect(picks['genre-主題'], '');
     expect(picks['genre-角色'], '5w');
-    // 篩選組跟 JavDB 類別組：冇基本/排序，年份/時長登入牆唔出死 chip。
+    // 篩選組跟 JavDB 類別組：冇基本，有排序（發布日期），
+    // 年份/時長登入牆唔出死 chip。
     final names = [
       for (final group in javbusFilterGroups(JavbusListKind.censored))
         group.name,
     ];
     expect(names, containsAll(['主題', '角色', '服裝', '體型', '行為', '玩法', '類別']));
     expect(names, isNot(contains('基本')));
-    expect(names, isNot(contains('排序')));
+    expect(names.first, '排序');
+    expect(
+      javbusFilterGroups(JavbusListKind.uncensored).first.name,
+      '排序',
+    );
     expect(names, isNot(contains('年份')));
     expect(names, isNot(contains('時長')));
     // 登入牆項目唔出：排行榜只有公開四項。

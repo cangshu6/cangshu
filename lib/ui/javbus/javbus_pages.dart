@@ -136,6 +136,7 @@ class _PagedGrid extends StatefulWidget {
     this.coverAspect = 'portrait',
     this.displayMode = 'grid',
     this.identity = '',
+    this.sortByDate = false,
   });
   final LocalStore store;
   final Future<CatalogPage> Function(int page, bool force) load;
@@ -146,6 +147,10 @@ class _PagedGrid extends StatefulWidget {
   /// （coverCardAspectFor／catalogDisplayMode），呼叫方傳入。
   final String coverAspect;
   final String displayMode;
+
+  /// 發布日期排序：已載入項本地按日期降序顯示（站方排序
+  /// 參數做唔到嘅列表都真係排到，見 sortDramasByReleaseDate）。
+  final bool sortByDate;
 
   /// 內容身份（分類／篩選）：變咗就重置重載。根頁用同一個
   /// GlobalKey 俾桌面刷新掣搵到 state，唔可以靠換 key 重置。
@@ -335,6 +340,9 @@ class _PagedGridState extends State<_PagedGrid> {
       );
     }
     final inset = _inset(context);
+    final displayItems = widget.sortByDate
+        ? sortDramasByReleaseDate(_items)
+        : _items;
     final showFooter = _loading || _hasMore || _error.isNotEmpty;
     // 列表模式（跟模組目錄 catalogDisplayMode 一致）：一行一項。
     if (widget.displayMode == 'list') {
@@ -344,9 +352,9 @@ class _PagedGridState extends State<_PagedGrid> {
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(inset, 4, inset, 96),
-          itemCount: _items.length + (showFooter ? 1 : 0),
+          itemCount: displayItems.length + (showFooter ? 1 : 0),
           itemBuilder: (context, index) {
-            if (index >= _items.length) {
+            if (index >= displayItems.length) {
               return Padding(
                 padding: const EdgeInsets.all(16),
                 child: _footer(context),
@@ -354,7 +362,7 @@ class _PagedGridState extends State<_PagedGrid> {
             }
             return _JavbusListRow(
               store: widget.store,
-              drama: _items[index],
+              drama: displayItems[index],
               actress: widget.actresses,
               coverAspect: widget.coverAspect,
             );
@@ -414,12 +422,12 @@ class _PagedGridState extends State<_PagedGrid> {
             physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.fromLTRB(inset, 12, inset, 96),
             gridDelegate: delegate,
-            itemCount: _items.length + (showFooter ? 1 : 0),
+            itemCount: displayItems.length + (showFooter ? 1 : 0),
             itemBuilder: (context, index) {
-              if (index >= _items.length) return _footer(context);
+              if (index >= displayItems.length) return _footer(context);
               return _JavbusCard(
                 store: widget.store,
-                drama: _items[index],
+                drama: displayItems[index],
                 actress: widget.actresses,
                 coverAspect: widget.coverAspect,
               );
@@ -869,6 +877,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   key: _gridKey,
                   store: widget.store,
                   actresses: false,
+                  sortByDate: _picks['sort'] == 'date',
                   identity: javbusCatalogCategory(_kind, picks: _picks),
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,

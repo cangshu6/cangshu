@@ -546,14 +546,14 @@ function validCategory(category) {
   // （含短評）|date（發布日期排序），可組合 sub+date；無碼
   // 基本分類。FC2／熱播要登入，已刪走唔再係合法分類。
   if (/^censored(\|(sub|review|date)(\+(sub|review|date))?)?$/.test(cat) ||
-      cat === "uncensored" ||
+      cat === "uncensored" || cat === "uncensored|date" ||
       /^rank:(daily|weekly|monthly|fanza)$/.test(cat)) {
     return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
     return cat.length > "searchstar:".length;
   }
-  var match = /^(uncensored-)?([a-z]+):([A-Za-z0-9_-]+)$/.exec(cat);
+  var match = /^(uncensored-)?([a-z]+):([A-Za-z0-9_-]+)(\|date)?$/.exec(cat);
   if (match && LIST_KINDS[match[2]]) {
     return true;
   }
@@ -1325,7 +1325,8 @@ function dbCatalogPath(page, category) {
   if (genre) {
     return {
       path: "/search?q=" + encodeURIComponent(b64urlDecode(genre[1])) +
-        "&f=all" + (page > 1 ? "&page=" + page : ""),
+        "&f=all" + (filter === "date" ? "&vst=1" : "") +
+        (page > 1 ? "&page=" + page : ""),
       actresses: false
     };
   }

@@ -28,16 +28,25 @@ String javbusActressesCategory(JavbusListKind kind) =>
 
 /// 篩選組（跟模組 FilterBar 同款）：只留 JavBus 公開類別頁分組
 /// （主題／角色／服裝／體型／行為／玩法／類別／其他，有碼無碼
-/// 各自一套，2026-12-14 實測抽取）。「基本」「排序」已按用戶
-/// 要求刪走。年份／時長實測（2026-12-14）：JavDB 類別篩選
+/// 各自一套，2026-12-14 實測抽取）。「基本」已按用戶要求
+/// 刪走；「排序」2026-12-15 加返發布日期排序（實測 JavDB
+/// /censored?vst=1 係發布日期降序，同預設排序結果明顯唔同；
+/// 無碼行 JavBus 本來已按日期排，再加本地日期排序保證）。
+/// 年份／時長實測（2026-12-14）：JavDB 類別篩選
 /// /tags（含年份／時長組）要登入，/censored 無年份／時長公開
 /// 參數（year= 參數被忽略），日期排序列表封頂約 100 頁、
 /// JavBus 列表封頂不足 200 頁，深年份篩選公開路徑做唔到，
 /// 所以年份／時長唔出死 chip。類別列表行 JavBus genre 頁，
 /// 一次只揀一個類別（見 javbusApplyPick）。
+const _javbusSortGroup = CatalogFilterGroup('sort', '排序', [
+  CatalogFilterOption('', '默认'),
+  CatalogFilterOption('date', '发布日期'),
+]);
+
 List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
     kind == JavbusListKind.censored
     ? const [
+        _javbusSortGroup,
         CatalogFilterGroup('genre-主題', '主題', [
           CatalogFilterOption('', '全部'),
           CatalogFilterOption('62', '折磨'),
@@ -558,6 +567,7 @@ List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
         ]),
       ]
     : const [
+        _javbusSortGroup,
         CatalogFilterGroup('genre-主題', '主題', [
           CatalogFilterOption('', '全部'),
           CatalogFilterOption('hd', '高清'),
@@ -983,7 +993,8 @@ List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
 bool _isGenreGroup(String groupId) => groupId.startsWith('genre-');
 
 /// 篩選揀選互斥規則：一次只揀一個類別，揀新類別清走其他
-/// 類別組。回傳新 map。
+/// 類別組；排序組獨立，揀類別唔清排序、揀排序唔清類別。
+/// 回傳新 map。
 Map<String, String> javbusApplyPick(
   Map<String, String> picks,
   String groupId,
@@ -992,26 +1003,44 @@ Map<String, String> javbusApplyPick(
   final next = {...picks, groupId: optionId};
   if (_isGenreGroup(groupId) && optionId.isNotEmpty) {
     for (final key in next.keys.toList()) {
-      if (key != groupId) next[key] = '';
+      if (key != groupId && _isGenreGroup(key)) next[key] = '';
     }
   }
   return next;
 }
 
 /// 篩選 picks -> catalog category：揀咗類別行 genre:<id>／
-/// uncensored-genre:<id>，冇揀行有碼／無碼基本列表。
+/// uncensored-genre:<id>，冇揀行有碼／無碼基本列表；揀咗
+/// 發布日期排序加 |date 後綴（有碼基本列表核心行 JavDB
+/// vst=1 真排序，類別／無碼核心盡量帶參數、UI 再本地按
+/// 日期排已載入項保證效果）。
 String javbusCatalogCategory(
   JavbusListKind kind, {
   Map<String, String> picks = const {},
 }) {
+  final suffix = picks['sort'] == 'date' ? '|date' : '';
   for (final entry in picks.entries) {
     if (_isGenreGroup(entry.key) && entry.value.isNotEmpty) {
-      return kind == JavbusListKind.uncensored
-          ? 'uncensored-genre:${entry.value}'
-          : 'genre:${entry.value}';
+      return (kind == JavbusListKind.uncensored
+              ? 'uncensored-genre:${entry.value}'
+              : 'genre:${entry.value}') +
+          suffix;
     }
   }
-  return kind == JavbusListKind.uncensored ? 'uncensored' : 'censored';
+  return (kind == JavbusListKind.uncensored ? 'uncensored' : 'censored') +
+      suffix;
+}
+
+/// 已載入項按發布日期降序（本地排序後備：無碼／類別列表
+/// 站方冇公開排序參數時用；日期空／唔啱格式排最後，同日
+/// 保持原次序）。純函數，方便測試。
+List<Drama> sortDramasByReleaseDate(List<Drama> items) {
+  final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
+  indexed.sort((a, b) {
+    final byDate = b.$2.onlineDate.compareTo(a.$2.onlineDate);
+    return byDate != 0 ? byDate : a.$1.compareTo(b.$1);
+  });
+  return [for (final row in indexed) row.$2];
 }
 
 /// 日本AV可見門檻：只贊助（試用唔計）而且唔係綠色模式。
