@@ -42,7 +42,7 @@ def validate_package(package, prefix):
 
 
 def write_app_config():
-    display = app.display_name
+    display = app.mobile_display_name
     config = root / 'ios' / 'Flutter' / 'AppVariant.xcconfig'
     config.write_text(f'PRODUCT_BUNDLE_IDENTIFIER = {app.bundle_identifier}\n'
                       f'APP_DISPLAY_NAME = {display}\n', encoding='utf-8')

@@ -12,6 +12,8 @@ ENVIRONMENT_DEFINES = ['PROJECT_URL', 'TELEGRAM_GROUP_URL', 'TELEGRAM_CHANNEL_UR
 class AppBuild:
     slug = 'hopeapp'
     display_name = 'Hopeapp'
+    # 手機（iOS/Android）桌面顯示名；Windows/macOS 用 display_name。
+    mobile_display_name = 'Hope'
 
     @property
     def bundle_identifier(self):
