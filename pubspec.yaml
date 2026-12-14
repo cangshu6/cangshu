@@ -60,6 +60,7 @@ flutter:
     - assets/danmaku_emoji/
     - assets/certs/cacert.pem
     - assets/actor_alias.json
+    - assets/app_icon.png
   fonts:
     - family: NotoSansTC
       fonts:

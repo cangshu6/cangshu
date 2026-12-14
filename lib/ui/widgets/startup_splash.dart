@@ -28,7 +28,7 @@ bool startupSplashReady({
   return !shellVisible || initialSourceReady;
 }
 
-/// 啟動動畫：品牌標記（菲林框＋H）淡入放大、App 名、細進度條。
+/// 啟動動畫：新 icon（霓虹立體 H）淡入＋輕微縮放光暈、App 名、細進度條。
 /// 蓋住主畫面 loading，載入完成由呼叫方淡出（AnimatedOpacity）。
 class StartupSplash extends StatefulWidget {
   const StartupSplash({super.key});
@@ -59,7 +59,7 @@ class _StartupSplashState extends State<StartupSplash>
       curve: Curves.easeOutCubic,
     );
     return ColoredBox(
-      color: theme.scaffoldBackgroundColor,
+      color: const Color(0xFF0B0E14),
       child: Center(
         child: FadeTransition(
           opacity: curve,
@@ -69,51 +69,31 @@ class _StartupSplashState extends State<StartupSplash>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 88,
-                  height: 88,
+                  width: 104,
+                  height: 104,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(22),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [colors.primary, colors.tertiary],
-                    ),
-                  ),
-                  child: Stack(
-                    children: [
-                      // 菲林孔：左右兩列小圓點。
-                      for (final side in [10.0, 68.0])
-                        Positioned(
-                          left: side,
-                          top: 12,
-                          child: Column(
-                            spacing: 10,
-                            children: [
-                              for (var i = 0; i < 4; i++)
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: colors.onPrimary.withValues(
-                                      alpha: 0.75,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      Center(
-                        child: Text(
-                          'H',
-                          style: TextStyle(
-                            fontSize: 44,
-                            fontWeight: FontWeight.w800,
-                            color: colors.onPrimary,
-                          ),
-                        ),
+                    borderRadius: BorderRadius.circular(26),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF22D3EE).withValues(alpha: 0.35),
+                        blurRadius: 36,
+                        spreadRadius: 2,
+                        offset: const Offset(-6, 0),
+                      ),
+                      BoxShadow(
+                        color: const Color(0xFFEC4899).withValues(alpha: 0.35),
+                        blurRadius: 36,
+                        spreadRadius: 2,
+                        offset: const Offset(6, 0),
                       ),
                     ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(26),
+                    child: Image.asset(
+                      'assets/app_icon.png',
+                      fit: BoxFit.cover,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 18),
@@ -121,6 +101,7 @@ class _StartupSplashState extends State<StartupSplash>
                   zh(appName),
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
+                    color: Colors.white,
                   ),
                 ),
                 const SizedBox(height: 22),

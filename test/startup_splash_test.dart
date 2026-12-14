@@ -56,7 +56,7 @@ void main() {
       const MaterialApp(home: StartupSplash()),
     );
     await tester.pump(const Duration(milliseconds: 700));
-    expect(find.text('H'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
     expect(find.text('Hopeapp'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
   });
