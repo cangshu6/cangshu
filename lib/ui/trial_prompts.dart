@@ -7,7 +7,7 @@ import 'widgets/focus_ring.dart';
 
 /// 試用期三個提示（全部標準書面語中文，經 zh() 跟繁簡設定）：
 ///   1. 註冊成功：伺服器派咗試用先彈，話俾用戶聽有幾多日試用
-///      （見 [showTrialWelcomeDialog]）；2026-12-31 起新註冊
+///      （見 [showTrialWelcomeDialog]）；2026-12-15 起新註冊
 ///      無試用，伺服器唔再派 trial，呢個提示就唔彈。
 ///   2. 試用到期：提示需贊助先解鎖，去贊助入口（見 [maybeShowTrialPrompts]）。
 ///   3. 試用剩 1 日：開 app 時提示一次（見 [maybeShowTrialPrompts]）。
@@ -29,7 +29,7 @@ bool _claim(String key) => _claimedPrompts.add(key);
 
 /// 註冊成功提示：只喺伺服器真係派咗試用嗰陣彈，話俾用戶聽有幾多日
 /// 試用。日數用伺服器俾嘅實際剩餘日數；伺服器只話有試用、唔知幾多日時
-/// 用約定嘅 3 日。2026-12-31 起新註冊無試用，伺服器唔再派 trial，
+/// 用約定嘅 3 日。2026-12-15 起新註冊無試用，伺服器唔再派 trial，
 /// 呢個提示就唔彈，唔好再用舊嘅「註冊送 3 日」假設呃用戶。
 /// 呼叫前要等權益刷新完成（經 [refreshEntitlements] 做一次新鮮嘅
 /// /entitlements，唔用註冊嗰刻未刷新嘅舊快取做決定）：伺服器係權威，

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../theme_color.dart';
 import '../../zh_script.dart';
@@ -314,6 +315,46 @@ class AppearanceSettings extends StatelessWidget {
               value: store.useBundledFont,
               onChanged: (value) =>
                   saveSetting(context, () => store.setUseBundledFont(value)),
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: '底部栏显示影视库',
+              subtitle: '关闭后收纳到「我的」页面入口',
+              value: store.tabBarMaccms,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setTabBarShown(StowableTab.maccms, value),
+              ),
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: '底部栏显示直播',
+              subtitle: '关闭后收纳到「我的」页面入口',
+              value: store.tabBarLive,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setTabBarShown(StowableTab.live, value),
+              ),
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: '底部栏显示追剧',
+              subtitle: '关闭后收纳到「我的」页面入口',
+              value: store.tabBarFollow,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setTabBarShown(StowableTab.follow, value),
+              ),
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: '底部栏显示日本AV',
+              subtitle: '关闭后收纳到「我的」页面入口',
+              value: store.tabBarJavbus,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setTabBarShown(StowableTab.javbus, value),
+              ),
             ),
             const Divider(indent: 16, endIndent: 16),
             SwitchTile(

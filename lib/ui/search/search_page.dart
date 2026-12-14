@@ -303,6 +303,7 @@ class _SearchPageState extends State<SearchPage> {
       // 綠色模式（顯示成人內容關閉）：搜尋選擇器唔出 adult 源
       for (final site in widget.store.sources)
         if ((widget.store.showAdultContent || !site.adult) &&
+            !site.tabOnly &&
             site.macCms == macOnly)
           site,
     ];

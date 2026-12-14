@@ -12,6 +12,7 @@ import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../history/history_page.dart';
+import '../javbus/javbus_pages.dart';
 import '../search/search_page.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
@@ -28,7 +29,7 @@ import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 import '../widgets/glass.dart';
 
-enum _FollowTab { dramas, tags, library }
+enum _FollowTab { dramas, actresses, tags, library }
 
 typedef _View = ({
   List<Drama> follows,
@@ -619,6 +620,16 @@ class _FollowPageState extends State<FollowPage> {
         shownTags: shownTags,
         selection: _selection?.intersection(activeIds),
       );
+      if (_tab == _FollowTab.actresses && javbusGateOpen(widget.store)) {
+        final wide = AppScope.formFactorOf(context) != FormFactor.phone;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _tabSwitch(view, inset: wide ? 24 : 16),
+            Expanded(child: JavbusFollowList(store: widget.store)),
+          ],
+        );
+      }
       return switch (AppScope.formFactorOf(context)) {
         FormFactor.phone => _phone(context, view),
         FormFactor.pad || FormFactor.window => _wide(context, view),
@@ -795,6 +806,19 @@ class _FollowPageState extends State<FollowPage> {
               onTap: () => _switchTab(_FollowTab.dramas),
             ),
           ),
+          if (javbusGateOpen(widget.store))
+            FocusRing(
+              radius: 999,
+              child: GlassChip(
+                key: const ValueKey('follow-tab-actresses'),
+                label: zh('女优'),
+                badge: widget.store.actressFollows.isEmpty
+                    ? null
+                    : '${widget.store.actressFollows.length}',
+                selected: _tab == _FollowTab.actresses,
+                onTap: () => _switchTab(_FollowTab.actresses),
+              ),
+            ),
           FocusRing(
             radius: 999,
             child: GlassChip(

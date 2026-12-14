@@ -319,6 +319,7 @@ class SyncEngine extends ChangeNotifier {
         lastPullTs: 0,
         lastSyncAt: 0,
         adultUnlocked: false,
+        sponsored: false,
         moduleKey: '',
         trialUntilMs: 0,
         trialExpiredPromptShownForMs: 0,
@@ -433,6 +434,10 @@ class SyncEngine extends ChangeNotifier {
       syncable.add(id);
       excluded.add(id);
     }
+    // 日本AV JavBus 內建源同 MacCMS 一樣：追劇／歷史照同步，
+    // 唔出模組 payload／墓碑。（女優追蹤行 user settings 同步。）
+    syncable.add('javbus');
+    excluded.add('javbus');
     for (final entry in store.moduleOrigins.entries) {
       if (entry.value == 'local') {
         syncable.remove(entry.key);

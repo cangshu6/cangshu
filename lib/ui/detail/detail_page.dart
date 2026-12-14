@@ -13,6 +13,7 @@ import '../../models.dart';
 import '../../same_title.dart';
 import '../../store_gate.dart';
 import '../app_scope.dart';
+import '../javbus/javbus_pages.dart';
 import '../redeem_dialog.dart';
 import '../comic/comic_reader_page.dart';
 import '../novel/novel_reader_page.dart';
@@ -771,6 +772,22 @@ class _DetailPageState extends State<DetailPage> {
   /// 撳演員：cast 帶 actor 參照（模組申報）→ 開該演員作品目錄；
   /// 冇 actor → 只搜該模組（同 tag 點擊一致嘅 scoped 搜尋）。
   void _openCast(Drama drama, CastMember member) {
+    // 日本AV可見（贊助＋非綠色）時，演員名先對 JavBus 女優：
+    // 精確唯一先入女優詳情，0／多個／查唔到跌返下面舊行為。
+    if (drama.source != 'javbus' && javbusGateOpen(widget.store)) {
+      unawaited(
+        tryOpenJavbusActressByName(context, widget.store, member.name).then((
+          opened,
+        ) {
+          if (!opened && mounted) _openCastLegacy(drama, member);
+        }),
+      );
+      return;
+    }
+    _openCastLegacy(drama, member);
+  }
+
+  void _openCastLegacy(Drama drama, CastMember member) {
     // MacCMS 搜唔到演員，演員列只顯示（_castSection 已唔包撳壓，
     // 呢度再兜底一次）。
     if (isMacCmsSource(widget.store, drama.source)) return;

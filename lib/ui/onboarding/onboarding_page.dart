@@ -32,7 +32,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     (
       Icons.timer_outlined,
       '註冊即享 3 日試用',
-      '試用期內可試用全部模組。試用結束後保留 12 個免費模組，其餘模組需贊助後使用。2026 年 12 月 31 日起，新註冊帳號不再提供試用期。',
+      '試用期內可試用全部模組。試用結束後保留 12 個免費模組，其餘模組需贊助後使用。2026 年 12 月 15 日起，新註冊帳號不再提供試用期。',
     ),
     (
       Icons.favorite_rounded,

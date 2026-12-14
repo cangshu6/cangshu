@@ -321,6 +321,7 @@ class SourceSite {
     this.download = true,
     this.origin = '',
     this.macCms = false,
+    this.tabOnly = false,
   });
   factory SourceSite.fromJson(Map<String, dynamic> json) => SourceSite(
     stringValue(json['id']),
@@ -368,6 +369,7 @@ class SourceSite {
     download: json['download'] != false,
     origin: stringValue(json['origin']),
     macCms: json['maccms'] == true,
+    tabOnly: json['tabOnly'] == true,
   );
   final String id;
   final String name;
@@ -461,6 +463,9 @@ class SourceSite {
   // 核心標記嘅 MacCMS 通用源（影視庫，伺服器管理、唔係模組）：
   // 影視庫範圍用嚟同伺服器清單快取取聯集。
   final bool macCms;
+  // 核心標記嘅 tab 專用源（例如日本AV JavBus）：只喺自己嘅
+  // 底部 tab 出現，唔入探索／多模組搜尋源清單。
+  final bool tabOnly;
 
   /// 實際生效的收藏種類：有申報用申報；有 library 能力但冇申報
   /// 時預設只有 favorites（向後相容舊模組）；冇 library 能力回空。

@@ -4,10 +4,16 @@ import 'package:flutter/services.dart';
 import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
+import '../../javbus.dart';
 import '../../local_store.dart';
+import '../../maccms_sources.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../downloads/downloads_page.dart';
+import '../explore/explore_page.dart';
+import '../follow/follow_page.dart';
+import '../javbus/javbus_pages.dart';
+import '../../live/live_page.dart';
 import '../modules/auth_hub_page.dart';
 import '../modules/modules_page.dart';
 import '../shell/app_shell.dart';
@@ -64,10 +70,85 @@ class MinePage extends StatelessWidget {
   void _openSettings(BuildContext context) =>
       openPage<void>(context, (_) => SettingsPage(store: store));
 
+  /// 被收納嘅底部 tab 入口行：賬號同步下面、下載上面；
+  /// 本身唔可用（未登入影視庫／未贊助日本AV／綠色模式）唔出。
+  List<Widget> _stowedEntries(BuildContext context) {
+    final entries = <Widget>[];
+    void add(
+      StowableTab tab, {
+      required bool available,
+      required IconData icon,
+      required String title,
+      required VoidCallback onTap,
+      int badge = 0,
+    }) {
+      if (tabStowedEntry(
+        available: available,
+        showInBar: store.tabBarShown(tab),
+      )) {
+        entries.add(_Entry(icon: icon, title: title, onTap: onTap, badge: badge));
+      }
+    }
+
+    add(
+      StowableTab.maccms,
+      available: store.syncState.paired,
+      icon: Icons.video_library_outlined,
+      title: '影视库',
+      onTap: () => openPage<void>(
+        context,
+        (_) => ExplorePage(
+          store: store,
+          sourceScope: macCmsVisibleSourceIds(store),
+          scopeKey: macCmsScopeKey,
+        ),
+      ),
+    );
+    add(
+      StowableTab.live,
+      available: true,
+      icon: Icons.live_tv_outlined,
+      title: '直播',
+      onTap: () =>
+          openPage<void>(context, (_) => LiveTabPage(store: store)),
+    );
+    add(
+      StowableTab.follow,
+      available: true,
+      icon: Icons.bookmark_border_rounded,
+      title: '追剧',
+      badge:
+          store.follows
+              .where(
+                (drama) => store.following(drama.id)?.hasUpdates ?? false,
+              )
+              .length +
+          (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0),
+      onTap: () => openPage<void>(
+        context,
+        (_) => FollowPage(
+          store: store,
+          entryFocus: FocusNode(),
+          onExitUp: () {},
+        ),
+      ),
+    );
+    add(
+      StowableTab.javbus,
+      available: javbusGateOpen(store),
+      icon: Icons.local_movies_outlined,
+      title: '日本AV',
+      onTap: () =>
+          openPage<void>(context, (_) => JavbusPage(store: store)),
+    );
+    return entries;
+  }
+
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
     children: [
+      ..._stowedEntries(context),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -104,6 +185,7 @@ class MinePage extends StatelessWidget {
 
   Widget _wide(BuildContext context) {
     final items = <Widget>[
+      ..._stowedEntries(context),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -282,10 +364,16 @@ class _SyncCard extends StatelessWidget {
 }
 
 class _Entry extends StatelessWidget {
-  const _Entry({required this.icon, required this.title, required this.onTap});
+  const _Entry({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.badge = 0,
+  });
   final IconData icon;
   final String title;
   final VoidCallback onTap;
+  final int badge;
 
   @override
   Widget build(BuildContext context) {
@@ -318,6 +406,8 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
               ),
+              if (badge > 0)
+                Badge(label: Text(badge > 99 ? '99+' : '$badge')),
               Icon(
                 Icons.chevron_right_rounded,
                 size: 20,

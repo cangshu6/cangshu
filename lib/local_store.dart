@@ -9,6 +9,7 @@ import 'diary_service.dart';
 import 'download_preferences.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
+import 'javbus.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
@@ -81,6 +82,10 @@ const _backupFlags = {
   'blurCoversButton',
   'blurCoversOnLaunch',
   'blurAllCovers',
+  'tabBarMaccms',
+  'tabBarLive',
+  'tabBarFollow',
+  'tabBarJavbus',
 };
 String get _blocked => zh('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');
 String get _unreadable => zh('读写本地记录时系统报错，已锁定访问，原有记录已保留。请稍后重新读取；反复出现时请查看日记里的报错内容。');
@@ -761,7 +766,10 @@ class LocalStore extends ChangeNotifier {
   List<SourceSite> get exploreSources => sources
       .where(
         (site) =>
-            !site.live && !site.macCms && !collapsedSources.contains(site.id),
+            !site.live &&
+            !site.macCms &&
+            !site.tabOnly &&
+            !collapsedSources.contains(site.id),
       )
       .toList();
   List<SourceSite> get permittedSources => [
@@ -1267,6 +1275,54 @@ class LocalStore extends ChangeNotifier {
   /// 顯示成人內容（18+ 片源）：關閉即綠色模式——限制級站源喺
   /// 選源/搜尋/直播入面隱藏。預設開（同舊行為一致）。
   bool get showAdultContent => _flag('showAdultContent', true);
+
+  /// 底部欄收納開關（預設開＝喺底部欄顯示；關＝收納去「我的」
+  /// 頁入口行）。全域 settings，自動同步＋入備份白名單。
+  bool tabBarShown(StowableTab tab) => _flag(stowSettingKey(tab), true);
+  bool get tabBarMaccms => tabBarShown(StowableTab.maccms);
+  bool get tabBarLive => tabBarShown(StowableTab.live);
+  bool get tabBarFollow => tabBarShown(StowableTab.follow);
+  bool get tabBarJavbus => tabBarShown(StowableTab.javbus);
+
+  /// 女優追蹤記錄：user settings list，自動同步（唔喺
+  /// syncExcludedUserKeys）＋入備份 library 白名單。
+  List<ActressFollow> get actressFollows => [
+    for (final row in _list(_userSettings['actressFollows']))
+      ?ActressFollow.fromJson(row),
+  ];
+
+  Future<void> setActressFollows(List<ActressFollow> follows) =>
+      _userSetting('actressFollows', [
+        for (final follow in follows) follow.toJson(),
+      ]);
+
+  Future<void> toggleActressFollow({
+    required String id,
+    required String name,
+    String avatar = '',
+  }) async {
+    final follows = actressFollows;
+    if (follows.any((follow) => follow.id == id)) {
+      await setActressFollows([
+        for (final follow in follows)
+          if (follow.id != id) follow,
+      ]);
+    } else {
+      await setActressFollows([
+        ...follows,
+        ActressFollow(id: id, name: name, avatar: avatar),
+      ]);
+    }
+  }
+
+  Future<void> markActressSeen(String id) async {
+    final follows = actressFollows;
+    if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
+    await setActressFollows([
+      for (final follow in follows)
+        follow.id == id ? markActressSeenFollow(follow) : follow,
+    ]);
+  }
 
   /// 內置思源黑體：關閉改用系統原生字體。
   bool get useBundledFont => _flag('useBundledFont', true);
@@ -1789,6 +1845,8 @@ class LocalStore extends ChangeNotifier {
           : Future.value();
   Future<void> setShowAdultContent(bool value) =>
       _setting('showAdultContent', value);
+  Future<void> setTabBarShown(StowableTab tab, bool value) =>
+      _setting(stowSettingKey(tab), value);
   Future<void> setUseBundledFont(bool value) =>
       _setting('useBundledFont', value);
   Future<void> setComicReadMode(String value) =>
@@ -2256,6 +2314,10 @@ class LocalStore extends ChangeNotifier {
       'deleteAfterAutoExport': deleteAfterAutoExport,
       'deleteAfterManualExport': deleteAfterManualExport,
       'televisionKeyboard': televisionKeyboard,
+      'tabBarMaccms': tabBarMaccms,
+      'tabBarLive': tabBarLive,
+      'tabBarFollow': tabBarFollow,
+      'tabBarJavbus': tabBarJavbus,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
@@ -2271,6 +2333,7 @@ class LocalStore extends ChangeNotifier {
         'downloadPreferences': _map(_userSettings['downloadPreferences']),
         'recentSearches': _list(_userSettings['recentSearches']),
         'favoriteTags': _list(_userSettings['favoriteTags']),
+        'actressFollows': _list(_userSettings['actressFollows']),
       },
     });
     if (utf8.encode(content).length > 8 * 1024 * 1024) {
@@ -2450,6 +2513,7 @@ class LocalStore extends ChangeNotifier {
           'downloadPreferences': raw['downloadPreferences'] ?? {},
           'recentSearches': raw['recentSearches'] ?? [],
           'favoriteTags': raw['favoriteTags'] ?? [],
+          'actressFollows': raw['actressFollows'] ?? [],
         },
       );
     } else {

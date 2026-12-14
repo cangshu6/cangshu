@@ -10,6 +10,7 @@ import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
 import '../../follow_updater.dart';
+import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../store_gate.dart';
@@ -21,6 +22,7 @@ import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../../live/live_page.dart';
 import '../../live/live_sources.dart';
+import '../javbus/javbus_pages.dart';
 import '../mine/mine_page.dart';
 import '../../maccms_sources.dart';
 import '../trial_prompts.dart';
@@ -43,6 +45,9 @@ enum AppTab {
   maccms('影视库', Icons.video_library_outlined, Icons.video_library_rounded),
   live('直播', Icons.live_tv_outlined, Icons.live_tv_rounded),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+  // 日本AV：JavBus 內建源專用 tab，只贊助（試用唔計）＋
+  // 非綠色模式先見，見 _tabs 把關。
+  javbus('日本AV', Icons.local_movies_outlined, Icons.local_movies_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
   const AppTab(this.label, this.icon, this.selectedIcon);
@@ -260,6 +265,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       }
       // 試用提示（開 app 時）：到期 / 剩 1 日各只彈一次。
       unawaited(_checkTrialPromptsAtStartup(context));
+      unawaited(maybeCheckActressUpdates(context, widget.store));
       // 背景自動驗證（+210，第 9 項按需為主）：呢度只建立實例、掛
       // 好守衛，唔喺冷啟動逐個驗晒全部模組；按需驗證喺開模組嗰陣
       // 行，403 補驗經 BackgroundVerifier.requestVerify 入隊。
@@ -490,15 +496,36 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 直播源全部冇內容時直播分頁都唔顯示。
   /// IndexedStack 仍按 AppTab.values 全數掛載（index 對齊），
   /// 呢度只影響導覽列同 build 入面嘅 _tab 兜底。
+  bool _tabAvailable(AppTab tab) => switch (tab) {
+    AppTab.explore || AppTab.mine => true,
+    AppTab.maccms => widget.store.syncState.paired,
+    AppTab.live => _liveAvailable,
+    AppTab.follow => true,
+    AppTab.javbus => javbusGateOpen(widget.store),
+  };
+
+  StowableTab? _stowable(AppTab tab) => switch (tab) {
+    AppTab.maccms => StowableTab.maccms,
+    AppTab.live => StowableTab.live,
+    AppTab.follow => StowableTab.follow,
+    AppTab.javbus => StowableTab.javbus,
+    AppTab.explore || AppTab.mine => null,
+  };
+
   List<AppTab> get _tabs => [
     for (final tab in AppTab.values)
-      if (tab != AppTab.maccms || widget.store.syncState.paired)
-        if (tab != AppTab.live || _liveAvailable) tab,
+      if (tabInBar(
+        available: _tabAvailable(tab),
+        showInBar: switch (_stowable(tab)) {
+          final stowable? => widget.store.tabBarShown(stowable),
+          null => true,
+        },
+      ))
+        tab,
   ];
 
   void _select(AppTab tab) {
-    if (tab == AppTab.maccms && !widget.store.syncState.paired) return;
-    if (tab == AppTab.live && !_liveAvailable) return;
+    if (!_tabs.contains(tab)) return;
     _barsShown.value = true;
     setState(() => _tab = tab);
     if (tab == AppTab.explore) _explore.currentState?.ensureCategories();
@@ -631,6 +658,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
+    AppTab.javbus => JavbusPage(store: widget.store),
     AppTab.mine => MinePage(
       store: widget.store,
       downloads: _downloads!,
@@ -767,7 +795,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           AppTab.mine => _mineEntry,
                           AppTab.explore ||
                           AppTab.maccms ||
-                          AppTab.live => null,
+                          AppTab.live ||
+                          AppTab.javbus => null,
                         };
                         if (event is KeyUpEvent ||
                             event.logicalKey != LogicalKeyboardKey.arrowDown ||
@@ -1143,9 +1172,13 @@ class _FollowUpdateBadge extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, child) {
-      final count = store.follows
-          .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
-          .length;
+      final count =
+          store.follows
+              .where(
+                (drama) => store.following(drama.id)?.hasUpdates ?? false,
+              )
+              .length +
+          (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0);
       return Badge(
         isLabelVisible: count > 0,
         label: ToggleIconSwitcher(

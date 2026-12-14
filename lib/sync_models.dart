@@ -337,6 +337,7 @@ class SyncState {
     this.autoSync = true,
     this.lastError = '',
     this.adultUnlocked = false,
+    this.sponsored = false,
     this.moduleKey = '',
     this.trialUntilMs = 0,
     this.trialExpiredPromptShownForMs = 0,
@@ -367,6 +368,11 @@ class SyncState {
   /// 由伺服器刷新，離線時用快取判斷鎖定顯示；真正下載仍以伺服器
   /// /store/file 的 403 為準。解除配對時重置。
   bool adultUnlocked;
+
+  /// 真贊助快取（GET /entitlements 的 sponsored）：純試用
+  /// 帳號為 false。日本AV tab 只贊助先見，唔認試用。舊伺服器
+  /// 冇呢個欄位時由 StoreGate fallback 推算。登出時重置。
+  bool sponsored;
 
   /// 免費模組名單快取（GET /entitlements 的 freeModuleIds，+202）：
   /// 伺服器為準；未登入／從未攞到（舊伺服器）時為空，判斷改用
@@ -405,6 +411,7 @@ class SyncState {
     String? deviceId,
     String? lastError,
     bool? adultUnlocked,
+    bool? sponsored,
     String? moduleKey,
     int? trialUntilMs,
     int? trialExpiredPromptShownForMs,
@@ -420,6 +427,7 @@ class SyncState {
     autoSync: true,
     lastError: lastError ?? this.lastError,
     adultUnlocked: adultUnlocked ?? this.adultUnlocked,
+    sponsored: sponsored ?? this.sponsored,
     moduleKey: moduleKey ?? this.moduleKey,
     trialUntilMs: trialUntilMs ?? this.trialUntilMs,
     trialExpiredPromptShownForMs:
@@ -440,6 +448,7 @@ class SyncState {
     'autoSync': autoSync,
     'lastError': lastError,
     'adultUnlocked': adultUnlocked,
+    'sponsored': sponsored,
     'moduleKey': moduleKey,
     'trialUntilMs': trialUntilMs,
     'trialExpiredPromptShownForMs': trialExpiredPromptShownForMs,
@@ -464,6 +473,7 @@ class SyncState {
     autoSync: true,
     lastError: json['lastError'] as String? ?? '',
     adultUnlocked: json['adultUnlocked'] == true,
+    sponsored: json['sponsored'] == true,
     moduleKey: json['moduleKey'] as String? ?? '',
     trialUntilMs: (json['trialUntilMs'] as num?)?.toInt() ?? 0,
     trialExpiredPromptShownForMs:

@@ -11,6 +11,7 @@ import 'app_http.dart';
 import 'app_update.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
+import 'javbus.dart';
 import 'local_store.dart';
 import 'source_modules.dart';
 import 'trial_status.dart';
@@ -163,11 +164,23 @@ class StoreGate {
       final result = await _getJson('/entitlements');
       final adult = result['adult'] == true;
       final wasAdult = adultUnlocked;
+      // sponsored：伺服器有俾就用真值；舊伺服器冇欄位就
+      // fallback（成人權益＋唔喺試用期內當贊助，試用中唔計）。
+      final trialForSponsor = TrialStatus.fromEntitlements(result);
+      final sponsored = result['sponsored'] is bool
+          ? result['sponsored'] == true
+          : sponsoredFallback(
+              adultUnlocked: adult,
+              trialActive: trialForSponsor.active,
+            );
       final trial = TrialStatus.fromEntitlements(result);
       final state = store.syncState;
       var next = state;
       if (adult != adultUnlocked) {
         next = next.copyWith(adultUnlocked: adult);
+      }
+      if (sponsored != state.sponsored) {
+        next = next.copyWith(sponsored: sponsored);
       }
       if (wasAdult && !adult) {
         // 試用／贊助到期：清走本地帳號密鑰，等同登出（見
