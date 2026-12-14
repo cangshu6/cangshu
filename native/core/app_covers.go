@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -52,18 +53,30 @@ type nativeCoverCache struct {
 	// grid of covers from the same host does not repeat the failing
 	// plain routes for every image.
 	fingerprintHosts map[string]bool
-	size             int64
-	limit            int64
+	// normalHosts remembers hosts that answered on a plain route
+	// this session, so they skip probe coordination. Session-only:
+	// a CDN can start rejecting plain routes at any time, and the
+	// full route sequence below re-probes on failure anyway.
+	normalHosts map[string]bool
+	// probes single-flights route discovery per unknown host: the
+	// first cover from a host probes the routes while concurrent
+	// covers from the same host wait for the verdict instead of
+	// each repeating the failing routes.
+	probes map[string]chan struct{}
+	size   int64
+	limit  int64
 }
 
 func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverCache {
 	cache := &nativeCoverCache{
 		directory: filepath.Join(directory, "covers-v1"), downloader: downloader,
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
-		slots: make(chan struct{}, 4), limit: nativeCoverCacheBytes,
+		slots: make(chan struct{}, 8), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
-		fingerprintHosts: map[string]bool{},
+		fingerprintHosts: map[string]bool{}, normalHosts: map[string]bool{},
+		probes: map[string]chan struct{}{},
 	}
+	cache.loadCoverHostRoutes()
 	files, _ := os.ReadDir(cache.directory)
 	for _, file := range files {
 		if strings.HasPrefix(file.Name(), ".decode-") && !file.IsDir() {
@@ -155,16 +168,22 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 }
 
 func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fallback string, call *nativeCoverCall) {
-	ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
-	defer cancel()
 	var data []byte
 	var err error
+	// Queueing for a slot must not eat the download budget: a grid
+	// of covers can wait behind earlier images, and the 25s limit
+	// only starts once this cover actually begins downloading.
+	queueCtx, cancelQueue := context.WithTimeout(context.Background(), 90*time.Second)
 	select {
 	case cache.slots <- struct{}{}:
+		cancelQueue()
+		ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
 		data, err = cache.download(ctx, drama.Cover, referer)
+		cancel()
 		<-cache.slots
-	case <-ctx.Done():
-		err = ctx.Err()
+	case <-queueCtx.Done():
+		cancelQueue()
+		err = queueCtx.Err()
 	}
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
@@ -198,16 +217,52 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 	if parsed, parseErr := url.Parse(address); parseErr == nil {
 		host = strings.ToLower(parsed.Host)
 	}
-	if host != "" && cache.coverHostNeedsFingerprint(host) {
-		if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
-			return data, nil
+	for {
+		if host == "" || cache.coverHostNormal(host) {
+			return cache.downloadRoutes(ctx, address, referer, host)
 		}
-		// Fingerprint route stopped working for this host: forget
-		// it and fall through to the normal routes below.
-		cache.setCoverHostFingerprint(host, false)
+		if cache.coverHostNeedsFingerprint(host) {
+			if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
+				return data, nil
+			}
+			// Fingerprint route stopped working for this host:
+			// forget it (persisted) and re-probe the plain routes.
+			cache.setCoverHostFingerprint(host, false)
+			continue
+		}
+		leader, done := cache.beginCoverProbe(host)
+		if leader {
+			data, err := cache.downloadRoutes(ctx, address, referer, host)
+			cache.finishCoverProbe(host)
+			return data, err
+		}
+		// Another cover from this host is probing the routes;
+		// wait for its verdict, then take the proven route
+		// directly instead of repeating the failing attempts.
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	data, err := cache.downloadOnce(ctx, address, referer, true)
+}
+
+// downloadRoutes runs the full route sequence for one cover and
+// records which route worked for the host.
+func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, referer, host string) ([]byte, error) {
+	// Plain attempts get a short budget and fast-fail on HTTP 400
+	// (no alternate-DNS sweep): a host rejecting Go's TLS
+	// fingerprint answers 400 on every plain address, and sweeping
+	// them only delays the fingerprint route that works.
+	fastCtx := context.WithValue(ctx, nativeCoverFastFailKey{}, true)
+	attempt := func(browserHeaders bool) ([]byte, error) {
+		attemptCtx, cancel := context.WithTimeout(fastCtx, 10*time.Second)
+		defer cancel()
+		return cache.downloadOnce(attemptCtx, address, referer, browserHeaders)
+	}
+	data, err := attempt(true)
 	if err == nil {
+		cache.setCoverHostNormal(host)
 		return data, nil
 	}
 	// Some CDNs (e.g. uploads.mangadex.org) answer browser-like
@@ -215,20 +270,26 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 	// 403 when Sec-Fetch metadata is present) while serving plain
 	// clients normally. Retry once without the browser fingerprint
 	// before giving up.
-	if plain, plainErr := cache.downloadOnce(ctx, address, referer, false); plainErr == nil {
+	if plain, plainErr := attempt(false); plainErr == nil {
+		cache.setCoverHostNormal(host)
 		return plain, nil
 	}
 	// Some cover CDNs answer Go HTTP/2 / pinned-edge requests with
 	// HTTP 400 while plain HTTP/1.1 clients get 200 for the same URL
 	// and headers. Last resort: direct HTTP/1.1, no pinned address.
 	plainCtx := context.WithValue(ctx, nativeCoverPlainKey{}, true)
-	if plain, plainErr := cache.downloadOnce(plainCtx, address, referer, false); plainErr == nil {
+	plainAttemptCtx, cancelPlain := context.WithTimeout(plainCtx, 10*time.Second)
+	plain, plainErr := cache.downloadOnce(plainAttemptCtx, address, referer, false)
+	cancelPlain()
+	if plainErr == nil {
+		cache.setCoverHostNormal(host)
 		return plain, nil
 	}
 	// Last resort: some cover CDNs reject Go's TLS fingerprint with
 	// HTTP 400 on every plain route above while browsers get 200.
 	// Retry through the Chrome-fingerprint transport; remember the
-	// host so later covers from it go straight there.
+	// host (persisted) so later covers go straight there, even
+	// after an app restart.
 	if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
 		if host != "" {
 			cache.setCoverHostFingerprint(host, true)
@@ -251,15 +312,127 @@ func (cache *nativeCoverCache) coverHostNeedsFingerprint(host string) bool {
 
 func (cache *nativeCoverCache) setCoverHostFingerprint(host string, needed bool) {
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	if cache.fingerprintHosts == nil {
 		cache.fingerprintHosts = map[string]bool{}
 	}
+	changed := cache.fingerprintHosts[host] != needed
 	if needed {
 		cache.fingerprintHosts[host] = true
+		delete(cache.normalHosts, host)
 	} else {
 		delete(cache.fingerprintHosts, host)
 	}
+	cache.mu.Unlock()
+	if changed {
+		cache.saveCoverHostRoutes()
+	}
+}
+
+func (cache *nativeCoverCache) coverHostNormal(host string) bool {
+	if host == "" {
+		return false
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.normalHosts[host]
+}
+
+func (cache *nativeCoverCache) setCoverHostNormal(host string) {
+	if host == "" {
+		return
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.normalHosts == nil {
+		cache.normalHosts = map[string]bool{}
+	}
+	cache.normalHosts[host] = true
+}
+
+// beginCoverProbe claims route discovery for an unknown host. The
+// leader runs the full route sequence; followers wait on the
+// returned channel, closed by finishCoverProbe.
+func (cache *nativeCoverCache) beginCoverProbe(host string) (bool, <-chan struct{}) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.probes == nil {
+		cache.probes = map[string]chan struct{}{}
+	}
+	if done, probing := cache.probes[host]; probing {
+		return false, done
+	}
+	done := make(chan struct{})
+	cache.probes[host] = done
+	return true, done
+}
+
+func (cache *nativeCoverCache) finishCoverProbe(host string) {
+	cache.mu.Lock()
+	done := cache.probes[host]
+	delete(cache.probes, host)
+	cache.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
+// Fingerprint-host memory persists next to the cached covers so a
+// host that only answers through the browser-fingerprint transport
+// goes straight there after an app restart, instead of every cover
+// repeating the failing plain routes once per session.
+type nativeCoverHostRoutes struct {
+	FingerprintHosts []string `json:"fingerprintHosts"`
+}
+
+func (cache *nativeCoverCache) coverHostRoutesPath() string {
+	if cache.directory == "" {
+		return ""
+	}
+	return filepath.Join(cache.directory, "host-routes.json")
+}
+
+func (cache *nativeCoverCache) loadCoverHostRoutes() {
+	path := cache.coverHostRoutesPath()
+	if path == "" {
+		return
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var routes nativeCoverHostRoutes
+	if json.Unmarshal(body, &routes) != nil {
+		return
+	}
+	for _, host := range routes.FingerprintHosts {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host == "" || len(host) > 253 || strings.ContainsAny(host, " /\\") {
+			continue
+		}
+		if len(cache.fingerprintHosts) >= 512 {
+			break
+		}
+		cache.fingerprintHosts[host] = true
+	}
+}
+
+func (cache *nativeCoverCache) saveCoverHostRoutes() {
+	path := cache.coverHostRoutesPath()
+	if path == "" {
+		return
+	}
+	cache.mu.Lock()
+	hosts := make([]string, 0, len(cache.fingerprintHosts))
+	for host := range cache.fingerprintHosts {
+		hosts = append(hosts, host)
+	}
+	cache.mu.Unlock()
+	sort.Strings(hosts)
+	body, err := json.Marshal(nativeCoverHostRoutes{FingerprintHosts: hosts})
+	if err != nil {
+		return
+	}
+	_ = writeNativeCacheFile(path, body)
 }
 
 func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, referer string, browserHeaders bool) ([]byte, error) {

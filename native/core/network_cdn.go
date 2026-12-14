@@ -2,10 +2,10 @@ package core
 
 import (
 	"context"
-	"io"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,6 +38,17 @@ func newCDNTransport(base *http.Transport, resolver *dnsResolver) *cdnTransport 
 // PowerShell/.NET (HTTP/1.1, system DNS) get 200 for the same URL
 // and headers.
 type nativeCoverPlainKey struct{}
+
+// nativeCoverFastFailKey marks plain cover attempts that must not
+// sweep alternate DNS addresses after an HTTP 400: a CDN rejecting
+// Go's TLS fingerprint answers 400 from every edge address, and
+// sweeping them only delays the fingerprint route that works.
+// Connection errors still fall through to alternate addresses.
+type nativeCoverFastFailKey struct{}
+
+func coverFastFail(request *http.Request) bool {
+	return request.Context().Value(nativeCoverFastFailKey{}) == true
+}
 
 func coverBadRequest(request *http.Request, response *http.Response) bool {
 	return request.Context().Value(nativeCoverNetworkKey{}) == true &&
@@ -97,6 +108,12 @@ func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response,
 		if err == nil && !coverBadRequest(request, response) {
 			return response, nil
 		}
+		if coverBadRequest(request, response) && coverFastFail(request) {
+			transport.mu.Lock()
+			delete(transport.preferred, routeKey)
+			transport.mu.Unlock()
+			return response, nil
+		}
 		if coverBadRequest(request, response) {
 			// Pinned edge node answered 400 (wrong vhost/node for
 			// this cover host): forget it and try the plain route.
@@ -147,6 +164,11 @@ func (transport *cdnTransport) roundTripResolved(request *http.Request, proxyURL
 			attempted = true
 			response, err := transport.roundTripAddress(request, proxyURL, routeKey, address)
 			if err == nil && coverBadRequest(request, response) {
+				if coverFastFail(request) {
+					// One 400 is verdict enough for a fast-fail
+					// cover attempt; do not sweep more addresses.
+					return response, nil
+				}
 				drainResponse(response)
 				lastErr = errors.New("cover CDN HTTP 400")
 				continue
