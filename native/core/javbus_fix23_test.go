@@ -378,3 +378,175 @@ func TestJavBusFix23LegacyCachePurgeOnce(t *testing.T) {
 			engine.catalogs)
 	}
 }
+
+// ---- 故障注入（第一段閘證據） ----
+
+type javbusFix23FaultHost struct {
+	javbusFix23Host
+	mode string
+}
+
+func (host *javbusFix23FaultHost) Fetch(
+	ctx context.Context, request HTTPRequest,
+) (HTTPResponse, error) {
+	url := request.URL
+	switch host.mode {
+	case "empty":
+		if strings.Contains(url, "avbase.net/works?q=") {
+			return HTTPResponse{Status: 200, Body: javbusFix23Page(
+				map[string]any{"works": []any{}, "total": 0})}, nil
+		}
+	case "malformed":
+		if strings.Contains(url, "avbase.net") {
+			return HTTPResponse{Status: 200,
+				Body: []byte("<html>no next data</html>")}, nil
+		}
+	case "vr":
+		if strings.Contains(url, "avbase.net/works?q=ABC-002") {
+			return HTTPResponse{Status: 200, Body: javbusFix23Page(
+				map[string]any{"works": []any{func() map[string]any {
+					work := javbusFix23Work("", "ABC-002",
+						"abc00002", "fanza",
+						"https://pics.dmm.co.jp/x.jpg")
+					work["title"] = "VR専用作品"
+					return work
+				}()}, "total": 1})}, nil
+		}
+	case "placeholder":
+		if strings.Contains(url, "avbase.net/works?q=MIDV-001") {
+			return HTTPResponse{Status: 200, Body: javbusFix23Page(
+				map[string]any{"works": []any{javbusFix23Work(
+					"moodyz", "MIDV-001", "midv00001", "fanza",
+					"https://pics.dmm.co.jp/digital/video/"+
+						"midv00001/midv00001pl.jpg")},
+					"total": 1})}, nil
+		}
+		if strings.Contains(url, "avbase.net/works/moodyz:MIDV-001") {
+			return HTTPResponse{Status: 200, Body: javbusFix23Page(
+				map[string]any{"work": javbusFix23Work(
+					"moodyz", "MIDV-001", "midv00001", "fanza",
+					"https://pics.dmm.co.jp/digital/video/"+
+						"midv00001/midv00001pl.jpg")})}, nil
+		}
+		if strings.Contains(url, "pics.dmm.co.jp") &&
+			request.Method == "HEAD" {
+			return HTTPResponse{Status: 200, Header: map[string][]string{
+				"Content-Length": {"2732"},
+			}}, nil
+		}
+	case "segment403":
+		if strings.Contains(url, "media.javtrailers.com") {
+			if strings.Contains(url, "playlist.m3u8") {
+				return HTTPResponse{Status: 200, Body: []byte(
+					"#EXTM3U\nseg-1.ts\n")}, nil
+			}
+			return HTTPResponse{Status: 403},
+				errors.New("HTTP 403")
+		}
+		if strings.Contains(url, "sync.happyav.eu.org/avbase/trailer") {
+			return HTTPResponse{Status: 200,
+				Body: []byte(`{"trailerUrl":""}`)}, nil
+		}
+	case "proxy":
+		if strings.Contains(url, "avbase.net") {
+			return HTTPResponse{Status: 403,
+				Body: []byte("Just a moment...")}, nil
+		}
+		if strings.Contains(url, "sync.happyav.eu.org/javdb/account") {
+			raw, _ := json.Marshal(map[string]any{
+				"ok": true,
+				"cover": "https://pics.dmm.co.jp/digital/video/" +
+					"midv00001/midv00001pl.jpg",
+				"images": []string{
+					"https://pics.dmm.co.jp/digital/video/" +
+						"midv00001/midv00001jp-1.jpg"},
+				"trailerUrl":  "",
+				"trailerKind": "none",
+				"media":       "avbase",
+			})
+			return HTTPResponse{Status: 200, Body: raw}, nil
+		}
+	}
+	return host.javbusFix23Host.Fetch(ctx, request)
+}
+
+func javbusFix23FaultProvider(
+	t *testing.T, mode string,
+) (Provider, *javbusFix23FaultHost) {
+	t.Helper()
+	host := &javbusFix23FaultHost{mode: mode}
+	host.state = map[string][]byte{}
+	token, _ := json.Marshal(map[string]string{
+		"token": "test-token", "serverUrl": "https://sync.happyav.eu.org",
+	})
+	host.state["module-javbus-api"] = token
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return module.provider(host), host
+}
+
+// avbase 空結果／格式變：後補回 fallback，唔 crash、唔錯圖。
+func TestJavBusFix23FaultEmptyAndMalformed(t *testing.T) {
+	for _, mode := range []string{"empty", "malformed"} {
+		provider, _ := javbusFix23FaultProvider(t, mode)
+		media := javbusFix23Avmedia(t, provider, "MIDV-001")
+		if media["media"] != "fallback" || media["cover"] != "" {
+			t.Fatalf("%s media = %v", mode, media)
+		}
+	}
+}
+
+// 分割版/VR 精確番號都唔用：唔出錯圖。
+func TestJavBusFix23FaultVrFiltered(t *testing.T) {
+	provider, _ := javbusFix23FaultProvider(t, "vr")
+	media := javbusFix23Avmedia(t, provider, "ABC-002")
+	if media["cover"] != "" || media["media"] != "fallback" {
+		t.Fatalf("vr media = %v", media)
+	}
+}
+
+// DMM placeholder 細圖當冇圖。
+func TestJavBusFix23FaultPlaceholderCover(t *testing.T) {
+	provider, _ := javbusFix23FaultProvider(t, "placeholder")
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if media["cover"] != "" {
+		t.Fatalf("placeholder cover = %v", media["cover"])
+	}
+}
+
+// playlist 200 但 segment 403：唔出死掣。
+func TestJavBusFix23FaultTrailerSegment403(t *testing.T) {
+	provider, _ := javbusFix23FaultProvider(t, "segment403")
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if media["trailerUrl"] != "" {
+		t.Fatalf("trailer = %v, want empty", media["trailerUrl"])
+	}
+}
+
+// App 直連 avbase 403：經中間層代查攞到官網圖。
+func TestJavBusFix23FaultProxyFallback(t *testing.T) {
+	provider, _ := javbusFix23FaultProvider(t, "proxy")
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if media["media"] != "avbase-proxy" ||
+		!strings.Contains(media["cover"].(string), "midv00001pl.jpg") {
+		t.Fatalf("proxy media = %v", media)
+	}
+}
+
+// avmedia 快取損壞：詳情照出，唔 crash。
+func TestJavBusFix23FaultCorruptCache(t *testing.T) {
+	host := &javbusFix23Host{}
+	provider := javbusFix23Provider(t, host)
+	host.state["module-javbus-avmedia"] = []byte("{not json")
+	detail, _, err := provider.Detail(
+		context.Background(), "MIDV-001|v:vidmidv")
+	if err != nil || detail.Title == "" {
+		t.Fatalf("detail = %+v err=%v", detail, err)
+	}
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if media["media"] != "avbase" {
+		t.Fatalf("media after corrupt cache = %v", media)
+	}
+}
