@@ -655,6 +655,7 @@ class Drama {
     this.peers = const [],
     this.images = const [],
     this.trailerUrl = '',
+    this.diagnostic = '',
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -717,6 +718,12 @@ class Drama {
   // 模組在 detail() 回傳的公開預告片直鏈（可選）：詳情頁有
   // 先出「預告片」掣。未申報/登入牆攞唔到時為空。
   final String trailerUrl;
+  // 模組在 detail() 回傳的診斷分類 token（可選，fix18）：
+  // 日本AV詳情頁解析成人話顯示（來源域名／頁面登入狀態／
+  // 預告片直鏈來源／保存 Cookie 數目等），俾用戶截圖睇邊
+  // 一步斷。只含分類，唔含 Cookie 內容／帳號資料；唔寫入
+  // toJson（唔入本機存儲／同步，避免過時診斷殘留）。
+  final String diagnostic;
   String get releaseLabel => zh(switch (releaseStatus) {
     'finished' || 'completed' => '已完结',
     'ongoing' => '连载中',
@@ -769,6 +776,7 @@ class Drama {
         if (stringValue(row).isNotEmpty) stringValue(row),
     ],
     trailerUrl: stringValue(json['trailerUrl']),
+    diagnostic: stringValue(json['diagnostic']),
   );
   Map<String, dynamic> toJson() => {
     'metadataSchema': 1,
@@ -837,6 +845,7 @@ class Drama {
     peers: peers ?? this.peers,
     images: images,
     trailerUrl: trailerUrl,
+    diagnostic: diagnostic,
   );
 
   Drama merge(Drama fresh) {
@@ -889,6 +898,7 @@ class Drama {
       seriesTitle: fresh.seriesTitle.isEmpty ? seriesTitle : fresh.seriesTitle,
       images: fresh.images.isEmpty ? images : fresh.images,
       trailerUrl: fresh.trailerUrl.isEmpty ? trailerUrl : fresh.trailerUrl,
+      diagnostic: fresh.diagnostic,
     );
   }
 }

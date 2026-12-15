@@ -91,6 +91,11 @@ type Drama struct {
 	// 站方公開預告片直鏈（mp4/m3u8），前端詳情頁有先出
 	// 「預告片」掣。未申報/登入牆攞唔到時為空，唔出掣。
 	TrailerURL string `json:"trailerUrl,omitempty"`
+	// Diagnostic 由模組在 detail() 回傳的 drama 上申報（可選）：
+	// 分類 token 字串（來源域名／頁面狀態／直鏈來源等），
+	// 前端詳情頁解析成人話顯示俾用戶截圖診斷。唔含 cookie
+	// 內容／帳號資料；NativeNormalize 清洗長度同字元集。
+	Diagnostic string `json:"diagnostic,omitempty"`
 	SortMetadata *sortMetadataState `json:"sortMetadata,omitempty"`
 }
 

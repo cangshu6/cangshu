@@ -251,11 +251,21 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
         } catch (_) {}
       }
 
-      await _repository.sourceAccount(widget.source, 'setCookies', {
-        'cookie': cookieHeader,
-        'ua': ua,
-        if (localStorageKeys.isNotEmpty) 'localStorage': localStorage,
-      });
+      final saveResult = await _repository.sourceAccount(
+        widget.source,
+        'setCookies',
+        {
+          'cookie': cookieHeader,
+          'ua': ua,
+          if (localStorageKeys.isNotEmpty) 'localStorage': localStorage,
+        },
+      );
+      // fix18：模組保存後探測登入狀態嘅結果（probe）交返
+      // 嚟顯示——authed 先係已確認登入版；unknown 係探測
+      // 判唔到（限流／標記形態唔同），保存成功唔等於確認
+      // 咗登入，唔好再俾用戶以為保存即登入到。冇申報
+      // probe 嘅模組維持原有文案。
+      final probeState = saveResult['probe']?.toString() ?? '';
       LibraryLogin.invalidate(widget.source);
       // 記錄本機完成時間，登入與驗證中心顯示「已驗證/已保存」用：
       // 自動保存型係驗證完成，手動保存型係登入狀態已保存。
@@ -293,6 +303,7 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
             '${localStorage.isNotEmpty ? '、${localStorage.length} 个登录令牌' : ''}'
             '和浏览器 UA'
             '${bridged ? '，并已启用浏览器桥接抓页' : ''}。'
+            '${probeState == 'authed' ? '已确认登录状态。' : probeState == 'unknown' ? '但未能确认登录状态，请打开一部作品详情查看诊断信息。' : ''}'
             '可以返回模块正常使用了。',
           );
         });

@@ -514,4 +514,24 @@ void main() {
     );
   });
 
+  test('fix18 詳情診斷 token 解析成人話', () {
+    final lines = javbusDiagnosticLines(
+      'source=javdb.com;page=authed;trailer=page;tile=authed;box=1;'
+      'cookies=11;expired=0;ua=1;cache=0;fail=none;stills=10',
+    );
+    expect(lines.length, greaterThanOrEqualTo(8));
+    expect(lines.join('\n'), contains('javdb.com'));
+    expect(lines.join('\n'), contains('11'));
+    // 後備來源＋失敗原因要講明，唔好靜默冇預告片掣。
+    final fallback = javbusDiagnosticLines(
+      'source=www.javbus.com;page=fallback;trailer=none;tile=none;'
+      'box=0;cookies=11;expired=1;ua=1;cache=1;fail=loginwall;stills=8',
+    );
+    expect(fallback.join('\n'), contains('www.javbus.com'));
+    expect(fallback.length, greaterThan(lines.length));
+    // 空／認唔到嘅 token 唔顯示診斷區。
+    expect(javbusDiagnosticLines(''), isEmpty);
+    expect(javbusDiagnosticLines('garbage'), isEmpty);
+  });
+
 }

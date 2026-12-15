@@ -1972,3 +1972,60 @@ int javbusSearchTabFor(String query) {
   if (text.isEmpty) return 0;
   return RegExp(r'^[A-Za-z0-9\-_ ]+$').hasMatch(text) ? 0 : 1;
 }
+
+/// 詳情診斷顯示（fix18）：核心 detail() 回傳分類 token
+/// （source/page/trailer/tile/box/cookies/expired/ua/cache/
+/// fail/stills），呢度解析成人話逐行顯示，俾用戶截圖睇
+/// 邊一步斷（保存探測放行但詳情冇預告片嗰陣：係頁面匿名
+/// 版、跌咗後備來源、定係登入版但抽唔到直鏈）。文案書面
+/// 語、經 zh() 繁簡跟轉；只顯示分類同數目，唔顯示 Cookie
+/// 內容／帳號資料／直鏈地址。token 空或者認唔到回空清單，
+/// 詳情頁唔顯示診斷區。
+List<String> javbusDiagnosticLines(String diagnostic) {
+  final fields = <String, String>{};
+  for (final pair in diagnostic.split(';')) {
+    final at = pair.indexOf('=');
+    if (at <= 0) continue;
+    fields[pair.substring(0, at).trim()] = pair.substring(at + 1).trim();
+  }
+  if (fields.isEmpty) return const [];
+  final page = switch (fields['page']) {
+    'authed' => '登录版',
+    'anon' => '匿名版（未登录状态）',
+    'fallback' => '后备来源页面',
+    _ => '未能确认',
+  };
+  final trailer = switch (fields['trailer']) {
+    'page' => '已取得（页面内嵌）',
+    'official' => '已取得（官网后备）',
+    'endpoint' => '已取得（站方接口）',
+    _ => '未取得',
+  };
+  final tile = switch (fields['tile']) {
+    'authed' => '登录版预告片格',
+    'anon' => '匿名版预告片格（指向登录）',
+    'preview' => '只有预告片标记',
+    _ => '没有预告片格',
+  };
+  final fail = switch (fields['fail']) {
+    'loginwall' => 'JavDB 登录限制',
+    'ratelimit' => 'JavDB 请求限流',
+    'network' => 'JavDB 网络失败',
+    _ => '',
+  };
+  final cookies = fields['cookies'] ?? '0';
+  final expired = fields['expired'] == '1';
+  return [
+    zh('诊断信息（截图反馈时请包含这一区）'),
+    zh('详情来源：${fields['source'] ?? '未知'}'),
+    zh('页面状态：$page'),
+    zh('预告片直链：$trailer'),
+    zh('预告片格：$tile'),
+    zh('预告片容器：${fields['box'] == '1' ? '有' : '没有'}'),
+    zh('已保存 Cookie：$cookies 个${expired ? '（已标记过期）' : ''}'),
+    zh('浏览器 UA：${fields['ua'] == '1' ? '已保存' : '未保存'}'),
+    zh('详情缓存：${fields['cache'] == '1' ? '命中缓存' : '实时取得'}'),
+    if (fail.isNotEmpty) zh('JavDB 失败原因：$fail'),
+    zh('剧照：${fields['stills'] ?? '0'} 张'),
+  ];
+}

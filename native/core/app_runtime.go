@@ -102,6 +102,10 @@ type LibraryDrama struct {
 	// 預告片直鏈）：NativeNormalize 逐欄抄寫，漏咗預告片掣
 	// 永遠唔出（同 Images 一樣嘅接線位）。
 	TrailerURL string `json:"trailerUrl,omitempty"`
+	// Diagnostic 是模組 detail() 回傳 drama.diagnostic（分類
+	// token）：NativeNormalize 逐欄抄寫，漏咗診斷顯示永遠
+	// 到唔到前端（同 TrailerURL 一樣嘅接線位）。
+	Diagnostic string `json:"diagnostic,omitempty"`
 	// Peers 为旧版跨源聚合搜索的合并字段（其它站源的同一部剧）。
 	// 现跨源结果平铺返回、不再合并，此字段恒空，仅保留兼容旧快照。
 	Peers []LibraryDrama `json:"peers,omitempty"`
@@ -317,7 +321,8 @@ func NativeNormalize(drama Drama) LibraryDrama {
 		Folder: drama.Folder, Comic: drama.Comic, Novel: drama.Novel,
 		SeriesID: drama.SeriesID, SeriesTitle: drama.SeriesTitle,
 		Images:     NativeImages(drama.Images),
-		TrailerURL: NativeTrailerURL(drama.TrailerURL)}
+		TrailerURL: NativeTrailerURL(drama.TrailerURL),
+		Diagnostic: NativeDiagnostic(drama.Diagnostic)}
 }
 
 // NativeBadges 清洗模組申報的版本標籤：去空白、去重、每項上限
@@ -362,6 +367,24 @@ func NativeImages(images []string) []string {
 		}
 	}
 	return out
+}
+
+// NativeDiagnostic 清洗模組申報的診斷 token：只留
+// [a-z0-9=;._/-] 分類字元、上限 200 字，唔俾模組借診斷
+// 欄位夾帶 cookie／帳號資料去前端顯示或同步。
+func NativeDiagnostic(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) > 200 {
+		raw = raw[:200]
+	}
+	for _, r := range raw {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' ||
+			r == '=' || r == ';' || r == '.' || r == '_' ||
+			r == '/' || r == '-') {
+			return ""
+		}
+	}
+	return raw
 }
 
 // NativeTrailerURL 清洗模組申報的預告片直鏈：只留 http(s)。

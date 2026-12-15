@@ -890,6 +890,13 @@ function detail(sourceId) {
   var parsed = null;
   var parsedFromDB = false;
   var resolvedVideoId = "";
+  // fix18 診斷快照：詳情來源域名／頁面狀態／快取／
+  // 預告片格形態，喺攞到詳情嗰刻記低，之後官網／後備
+  // 請求唔會覆蓋。只記分類，唔記 cookie／帳號資料。
+  var diag = {
+    source: "", page: "unknown", cache: false,
+    tile: "none", box: false
+  };
   // JavDB 失敗原因（loginwall/ratelimit/network）：最後兩邊都
   // 攞唔到時分明報「站方限制請稍後」定「真係找不到」，唔好
   // 將登入牆誤報做作品不存在（用戶以為部片冇咗）。
@@ -905,7 +912,16 @@ function detail(sourceId) {
       var dbDetailHtml = fetchDB("/v/" + videoId);
       if (dbDetailHtml === null) return false;
       var candidate = parseDBDetail(dbDetailHtml);
+      var meta = dbLastFetchMeta;
       candidate.trailer = resolveDbTrailer(candidate, videoId);
+      if (!candidate.trailer) candidate.trailerSource = "none";
+      diag = {
+        source: str(meta.base).replace(/^https?:\/\//, "") || "javdb.com",
+        page: candidate.authState || meta.authState || "unknown",
+        cache: !!meta.cached,
+        tile: candidate.previewTile || "none",
+        box: !!candidate.previewBox
+      };
       // 欄位解析唔到番號都照收（標題/封面喺度就係詳情），
       // 唔好跌去 JavBus 404 先報找不到。
       if (candidate.fields.code || candidate.title || candidate.cover) {
@@ -979,6 +995,8 @@ function detail(sourceId) {
         var pageHtml = fetchPage("/" + encodeURIComponent(variant), "bigImage");
         if (pageHtml !== null && pageHtml.indexOf("bigImage") >= 0) {
           parsed = parseDetail(pageHtml, sid);
+          diag = { source: "www.javbus.com", page: "fallback",
+            cache: false, tile: "none", box: false };
         }
       } catch (error) {
         // 試下一個形態。
@@ -1002,6 +1020,8 @@ function detail(sourceId) {
             );
             if (foundHtml !== null && foundHtml.indexOf("bigImage") >= 0) {
               parsed = parseDetail(foundHtml, sid);
+              diag = { source: "www.javbus.com", page: "fallback",
+                cache: false, tile: "none", box: false };
             }
           }
         }
@@ -1044,6 +1064,14 @@ function detail(sourceId) {
               if (Object.keys(retryParsed.fields).length > fieldCount) {
                 parsed = retryParsed;
                 parsedFromDB = true;
+                diag = {
+                  source: str(dbLastFetchMeta.base)
+                    .replace(/^https?:\/\//, "") || "javdb.com",
+                  page: retryParsed.authState || "unknown",
+                  cache: !!dbLastFetchMeta.cached,
+                  tile: retryParsed.previewTile || "none",
+                  box: !!retryParsed.previewBox
+                };
               }
             }
             break;
@@ -1114,7 +1142,10 @@ function detail(sourceId) {
         } catch (altError2) {}
       }
       if (altImages.length > 0) parsed.images = altImages;
-      if (!parsed.trailer && altTrailer) parsed.trailer = altTrailer;
+      if (!parsed.trailer && altTrailer) {
+        parsed.trailer = altTrailer;
+        parsed.trailerSource = "page";
+      }
     } catch (altOuter) {}
   }
   // fix15 劇照最後守衛（官網／JavBus 後備層都適用）：去重、
@@ -1174,10 +1205,31 @@ function detail(sourceId) {
     return member && !isInternalIdName(member.name, member.actor);
   });
 
+  // fix18 診斷字串：分類 token，前端解析成人話顯示俾
+  // 用戶截圖（來源域名／頁面登入狀態／預告片直鏈來源／
+  // 預告片格形態／保存 cookie 數目／係咪過期／快取／
+  // JavDB 失敗原因／劇照數）。唔含 cookie 內容、帳號
+  // 資料、直鏈 URL。
+  var authNow = dbLoadAuth();
+  var diagnostic = [
+    "source=" + (diag.source || "unknown"),
+    "page=" + diag.page,
+    "trailer=" + (parsed.trailer
+      ? (parsed.trailerSource || "page") : "none"),
+    "tile=" + diag.tile,
+    "box=" + (diag.box ? "1" : "0"),
+    "cookies=" + (authNow ? dbCookieCount(authNow.cookie) : 0),
+    "expired=" + (authNow && authNow.expired ? "1" : "0"),
+    "ua=" + (authNow && authNow.ua ? "1" : "0"),
+    "cache=" + (diag.cache ? "1" : "0"),
+    "fail=" + (dbFailure || "none"),
+    "stills=" + (parsed.images ? parsed.images.length : 0)
+  ].join(";");
   return {
     drama: {
       id: host.dramaId(sid),
       source: host.source,
+      diagnostic: diagnostic,
       // sourceId 帶返 JavDB video id 持久化（歷史/追劇再入
       // 詳情直達，唔使搜尋反查）；drama id 仍以番號計。
       sourceId: resolvedVideoId ? sid + "|v:" + resolvedVideoId : sid,
@@ -1245,7 +1297,8 @@ function extraMetadata(drama, id) {
       remark: d.remark,
       badge: d.badge,
       images: d.images || [],
-      trailerUrl: d.trailerUrl || ""
+      trailerUrl: d.trailerUrl || "",
+      diagnostic: d.diagnostic || ""
     };
   } catch (error) {
     return null;
@@ -1440,19 +1493,40 @@ function dbAbsorbCookies(base, cookieHeader, requestAuthed) {
 // 判讀：有登出連結＝登入版；預告片格 href=/login（或
 // signin 標記）＝匿名版；有登入連結冇登出連結＝匿名版；
 // 兩樣都冇＝未知（唔誤殺版式變動）。
-function dbPageAuthState(body) {
+function dbPageAuthState(body, probePage) {
   var html = str(body);
-  if (/href="\/logout(?:[?#"]|$)/.test(html)) return "authed";
-  if (/data-auth-open="signin"/.test(html)) return "anon";
-  var anchorRe = /<a\b[^>]*href="[^"]*\/login(?:[?#][^"]*)?"[^>]*>([\s\S]*?)<\/a>/gi;
-  var hit;
-  var hasLoginLink = false;
-  while ((hit = anchorRe.exec(html)) !== null) {
-    hasLoginLink = true;
-    if (/(?:預告片|预告片)/.test(hit[1])) return "anon";
+  // fix18：標記形態唔可以只認雙引號相對路徑——單引號、
+  // 絕對 URL、登出表單 action、預告片格登入形態
+  // href="#preview-video-box"（Edge 登入實測）都係登入版
+  // 證據。fix17 只認 href="/logout，首頁登出掣形態唔同
+  // 嗰陣探測回 unknown 照放行保存，用戶見「已保存」但
+  // 其實冇確認過登入狀態，詳情冇預告片都唔知邊步斷。
+  if (/(?:href|action)\s*=\s*["'](?:https?:\/\/[^"']*)?\/logout(?:[?#"']|$)/i
+      .test(html)) return "authed";
+  if (/href\s*=\s*["']#preview-video-box["']/i.test(html)) return "authed";
+  if (/data-auth-open\s*=\s*["'](?:signout|logout)["']/i.test(html)) {
+    return "authed";
   }
-  if (hasLoginLink) return "anon";
+  if (/data-auth-open\s*=\s*["']signin["']/i.test(html)) return "anon";
+  if (/<a\b[^>]*href\s*=\s*["'][^"']*\/login(?:[?#][^"']*)?["']/i
+      .test(html)) return "anon";
+  // 密碼輸入框只喺探測頁（首頁／登入頁）先算匿名證據：
+  // 詳情頁可能內嵌登入彈窗模板，登入版都有密碼框，
+  // 唔可以憑呢樣將登入版誤判匿名。
+  if (probePage &&
+      /<input\b[^>]*type\s*=\s*["']?password\b/i.test(html)) {
+    return "anon";
+  }
   return "unknown";
+}
+
+// 保存 cookie 數目（只數名，唔記內容）：診斷顯示用，
+// 用戶截圖可以對照保存嗰陣報嘅數目有冇唔同。
+function dbCookieCount(cookie) {
+  return str(cookie).split(";").filter(function (pair) {
+    var at = pair.indexOf("=");
+    return at > 0 && pair.slice(0, at).trim() !== "";
+  }).length;
 }
 
 // fix17 保存驗證：setCookies 後即刻用保存嘅 cookie 探測
@@ -1460,10 +1534,10 @@ function dbPageAuthState(body) {
 // session cookie 冇攞到），唔好假報「已登入」等用戶開
 // 詳情先發現冇預告片。網絡／限流／未知一律放行，唔阻
 // 保存；探測只睇登入／登出標記，唔記 cookie。
-function dbProbeSavedAuth(cookie, ua) {
+function dbProbePage(cookie, ua, path) {
   try {
     var res = host.fetch({
-      url: "https://javdb.com/",
+      url: "https://javdb.com" + path,
       headers: {
         "User-Agent": ua || USER_AGENT,
         "Accept-Language": "zh-TW,zh;q=0.9",
@@ -1480,10 +1554,21 @@ function dbProbeSavedAuth(cookie, ua) {
         .test(body)) {
       return "unknown";
     }
-    return dbPageAuthState(body);
+    return dbPageAuthState(body, true);
   } catch (error) {
     return "unknown";
   }
+}
+
+function dbProbeSavedAuth(cookie, ua) {
+  var state = dbProbePage(cookie, ua, "/");
+  // fix18：首頁判唔到（unknown）唔好即刻放行當冇事——
+  // 再探登入頁：已登入會跳返首頁／出登出標記，未登入
+  // 出登入表單（密碼框）。兩頁都判唔到先回 unknown，
+  // 保存照行但結果會標明未確認（見 account setCookies），
+  // 唔再假報已確認登入。
+  if (state === "unknown") state = dbProbePage(cookie, ua, "/login");
+  return state;
 }
 
 // 登入是否真係失效：撞登入牆唔等於過期（403 限流都係牆），
@@ -1496,27 +1581,11 @@ function dbProbeExpired() {
   var now = Date.now();
   if (now - dbAuthProbeAt < 5 * 60 * 1000) return;
   dbAuthProbeAt = now;
-  try {
-    var res = host.fetch({
-      url: "https://javdb.com/",
-      headers: {
-        "User-Agent": auth.ua || USER_AGENT,
-        "Accept-Language": "zh-TW,zh;q=0.9",
-        Referer: "https://javdb.com/",
-        Cookie: auth.cookie
-      },
-      timeoutMs: 10000,
-      limit: 2 * 1024 * 1024,
-      anyStatus: true
-    });
-    if (Number(res && res.status) !== 200) return;
-    var body = str(res.body);
-    if (dbPageAuthState(body) === "anon") {
-      auth.expired = true;
-      dbSaveAuth();
-      dbClearCaches();
-    }
-  } catch (error) {}
+  if (dbProbeSavedAuth(auth.cookie, auth.ua) === "anon") {
+    auth.expired = true;
+    dbSaveAuth();
+    dbClearCaches();
+  }
 }
 
 function account(command, payload) {
@@ -1531,7 +1600,8 @@ function account(command, payload) {
     // 直接報錯叫用戶登入後再保存，唔好存低匿名 cookie
     // 假報已登入。探測唔到（網絡／限流）照保存。
     var probeUa = str(payload && payload.ua).trim();
-    if (dbProbeSavedAuth(cookie, probeUa) === "anon") {
+    var probeState = dbProbeSavedAuth(cookie, probeUa);
+    if (probeState === "anon") {
       throw new Error("未取得登录状态，请在页面登录后再保存");
     }
     dbAuthLoaded = true;
@@ -1546,7 +1616,14 @@ function account(command, payload) {
     // 登入前後內容唔同（預告片／無碼／FC2）：清走匿名快取
     // 同登入牆冷卻，唔好繼續出舊結果。
     dbClearCaches();
-    return { loggedIn: true };
+    // probe 交返前端顯示：authed＝已確認登入版，
+    // unknown＝探測判唔到（限流／標記形態唔同），保存
+    // 成功唔等於確認咗，唔好再俾用戶以為保存即登入到。
+    return {
+      loggedIn: true,
+      probe: probeState,
+      cookieCount: dbCookieCount(cookie)
+    };
   }
   if (cmd === "clearCookies" || cmd === "logout") {
     dbAuthLoaded = true;
@@ -1561,7 +1638,8 @@ function account(command, payload) {
   return {
     loggedIn: dbLoggedIn(),
     expired: dbAuthExpired(),
-    savedAt: auth ? auth.savedAt : 0
+    savedAt: auth ? auth.savedAt : 0,
+    cookieCount: auth ? dbCookieCount(auth.cookie) : 0
   };
 }
 
@@ -1646,6 +1724,7 @@ function fetchDBOnce(base, path) {
     base: base,
     cookie: cookie,
     authed: requestAuthed,
+    authState: dbPageAuthState(body),
     body: body
       .replace(/<a\b[^>]*href="magnet:[^"]*"[^>]*>[\s\S]*?<\/a>/gi, "")
       .replace(/magnet:\?[^\s"'<>]+/gi, "")
@@ -1657,6 +1736,11 @@ var dbTagsCache = {};
 var dbWallUntil = {};
 var dbRateLimitUntil = 0; // 全域限流冷卻（fix15，唔跟登入清快取）
 var dbLastSession = { base: "https://javdb.com", cookie: "", authed: false };
+// fix18 診斷：最近一次 fetchDB 嘅來源域名／係咪快取／
+// 頁面登入狀態，詳情組診斷字串用（只記分類，唔記內容）。
+var dbLastFetchMeta = {
+  base: "", cached: false, requestAuthed: false, authState: "unknown"
+};
 
 function fetchDB(path, tryOnce) {
   // 先同步登入狀態：其他 instance 剛登入／登出時，轉換偵測
@@ -1677,6 +1761,11 @@ function fetchDB(path, tryOnce) {
         authed: !!cached.authed
       };
     }
+    dbLastFetchMeta = {
+      base: cached.base || "", cached: true,
+      requestAuthed: !!cached.authed,
+      authState: cached.authState || dbPageAuthState(cached.body)
+    };
     return cached.body;
   }
   // 登入牆冷卻：搜尋／tag 類路徑全域名撞牆後 45 秒內唔再
@@ -1689,14 +1778,28 @@ function fetchDB(path, tryOnce) {
   // 延長限流）；有 stale 快取照出舊內容，冇先出限流錯誤
   // 俾用戶重試，唔好成版請求風暴。
   if (now < dbRateLimitUntil) {
-    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    if (cached && now - cached.at < CACHE_STALE_MS) {
+      dbLastFetchMeta = {
+        base: cached.base || "", cached: true,
+        requestAuthed: !!cached.authed,
+        authState: cached.authState || dbPageAuthState(cached.body)
+      };
+      return cached.body;
+    }
     var limited = new Error(
       "JavDB 正在处理的请求较多（站方限流），请稍后再试");
     limited.ratelimit = true;
     throw limited;
   }
   if (dbWallUntil[wallKey] && now < dbWallUntil[wallKey]) {
-    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    if (cached && now - cached.at < CACHE_STALE_MS) {
+      dbLastFetchMeta = {
+        base: cached.base || "", cached: true,
+        requestAuthed: !!cached.authed,
+        authState: cached.authState || dbPageAuthState(cached.body)
+      };
+      return cached.body;
+    }
     var cooled = new Error("JavDB loginwall");
     cooled.loginwall = true;
     throw cooled;
@@ -1721,10 +1824,16 @@ function fetchDB(path, tryOnce) {
           base: result.base, cookie: result.cookie || "",
           authed: !!result.authed
         };
+        dbLastFetchMeta = {
+          base: result.base, cached: false,
+          requestAuthed: !!result.authed,
+          authState: result.authState || "unknown"
+        };
         pageCache[key] = {
           at: Date.now(), body: result.body,
           base: result.base, cookie: result.cookie || "",
-          authed: !!result.authed
+          authed: !!result.authed,
+          authState: result.authState || "unknown"
         };
         var keys = Object.keys(pageCache);
         if (keys.length > 160) {
@@ -1771,7 +1880,14 @@ function fetchDB(path, tryOnce) {
         lastError.kind === "anonpage")) break;
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
-  if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+  if (cached && now - cached.at < CACHE_STALE_MS) {
+    dbLastFetchMeta = {
+      base: cached.base || "", cached: true,
+      requestAuthed: !!cached.authed,
+      authState: cached.authState || dbPageAuthState(cached.body)
+    };
+    return cached.body;
+  }
   if (lastError && lastError.kind === "anonpage") {
     // 全部域名都回匿名版：探測保存嘅登入係咪真失效。
     // 真失效標過期（UI 會叫重新登入，唔再假報已登入）；
@@ -2354,6 +2470,15 @@ function parseDBDetail(html) {
       previewBoxHtml = html.slice(boxOpen.index, boxEnd);
     }
     trailer = trailerSrcIn(previewBoxHtml);
+    // fix18：容器本身帶 data-src 直鏈／data-url endpoint
+    // 嘅形態都認（video 元素未渲染 src 嗰陣唔好漏）。
+    if (!trailer) {
+      var boxSrc = normalizeTrailerSrc(
+        attrOf(boxOpen[0], "data-src") || attrOf(boxOpen[0], "src"));
+      if (/^https?:\/\/[^"]+\.(?:mp4|m3u8)/i.test(boxSrc)) {
+        trailer = boxSrc;
+      }
+    }
     var boxVideoTag = /<video\b[^>]*>/i.exec(previewBoxHtml);
     if (boxVideoTag) {
       previewThumb = attrOf(boxVideoTag[0], "poster") || previewThumb;
@@ -2364,6 +2489,10 @@ function parseDBDetail(html) {
   // 記低俾下面劇照剔除，位置俾窗口邏輯用；呢格本身
   // 唔可以當劇照（tile-item 收集嗰陣再剔一次，雙保險）。
   var previewTileIndex = -1;
+  // fix18 診斷：預告片格形態（authed＝href 指向預告片
+  // 容器、anon＝指向登入、preview＝只有 class／字樣、
+  // none＝冇格），截圖一眼分到頁面係登入版定匿名版。
+  var previewTileKind = "none";
   var anchorRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
   var anchorHit;
   while ((anchorHit = anchorRe.exec(html)) !== null) {
@@ -2380,6 +2509,25 @@ function parseDBDetail(html) {
         /(?:預告片|预告片)/.test(anchorHit[1]));
     if (!isPreviewTile) continue;
     previewTileIndex = anchorHit.index;
+    previewTileKind = anchorHref === "#preview-video-box"
+      ? "authed"
+      : (/\/login(?:[?#]|$)/.test(anchorHref) ||
+          /signin/.test(anchorHref) ||
+          /data-auth-open\s*=\s*["']signin["']/.test(anchorTag))
+        ? "anon"
+        : "preview";
+    // 格本身帶 data-url endpoint／data-src 直鏈都收，
+    // 唔好淨係等容器入面嘅 video 元素。
+    if (!trailerEndpoint) {
+      trailerEndpoint = attrOf(anchorTag, "data-url") ||
+        attrOf(anchorTag, "data-preview-url") || "";
+    }
+    if (!trailer) {
+      var tileSrc = normalizeTrailerSrc(attrOf(anchorTag, "data-src"));
+      if (/^https?:\/\/[^"]+\.(?:mp4|m3u8)/i.test(tileSrc)) {
+        trailer = tileSrc;
+      }
+    }
     var tileImg = /<img\b[^>]*>/i.exec(anchorHit[1]);
     if (tileImg) {
       previewThumb = attrOf(tileImg[0], "src") ||
@@ -2556,6 +2704,13 @@ function parseDBDetail(html) {
     cast: cast,
     trailer: trailer,
     trailerEndpoint: trailerEndpoint,
+    // fix18 診斷欄位（只記分類，唔記 URL／cookie）：
+    // 頁面登入狀態、預告片格形態、有冇預告片容器、
+    // 直鏈來源（page＝頁面內嵌、endpoint＝後備請求）。
+    authState: dbPageAuthState(html),
+    previewTile: previewTileKind,
+    previewBox: previewBoxAt >= 0,
+    trailerSource: trailer ? "page" : trailerEndpoint ? "endpoint" : "none",
     previewThumb: previewThumb,
     csrf: csrfMatch ? csrfMatch[1] : "",
     images: stills.map(function (row) { return row.url; })
@@ -3074,6 +3229,7 @@ function applyOfficialMedia(sid, parsed) {
     // 播到），DMM 官網只做後備；無碼樣片維持現狀官網優先。
     if (official.trailer && (isDateCode || !parsed.trailer)) {
       parsed.trailer = official.trailer;
+      parsed.trailerSource = "official";
     }
   } catch (error) {
     // 官網探測失敗靜默跌返現有來源，唔阻詳情。
