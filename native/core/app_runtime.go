@@ -370,12 +370,14 @@ func NativeImages(images []string) []string {
 }
 
 // NativeDiagnostic 清洗模組申報的診斷 token：只留
-// [a-z0-9=;._/-] 分類字元、上限 200 字，唔俾模組借診斷
-// 欄位夾帶 cookie／帳號資料去前端顯示或同步。
+// [a-z0-9=;._/-] 分類字元、上限 384 字（fix20 逐域名
+// 嘗試分類 attempts token 需要，仍然只係分類字元），
+// 唔俾模組借診斷欄位夾帶 cookie／帳號資料去前端顯示
+// 或同步。
 func NativeDiagnostic(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if len(raw) > 200 {
-		raw = raw[:200]
+	if len(raw) > 384 {
+		raw = raw[:384]
 	}
 	for _, r := range raw {
 		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' ||

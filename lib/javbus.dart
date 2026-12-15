@@ -2018,8 +2018,49 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     'geo' => '自家 API 出口受地区限制',
     'geo-direct-trailer' => '自家 API 出口受地区限制，预告片由直连补上',
     'ok-direct-trailer' => '自家 API 已取得，预告片由直连补上',
+    // fix20：已保存登录时详情直连优先，API 官网后备直链
+    // 不再抢先；诊断要分明详情是哪一条通道提供的。
+    'direct' => '直连（已保存登录，优先直连）',
+    'geo-direct' => '自家 API 出口受地区限制，详情由直连提供',
+    'ok-direct' => '详情由直连提供',
     _ => '',
   };
+  // fix20：保存时探測結果（已確認登入版／未能確認／舊保存
+  // 未記錄），同逐域名直連嘗試分類，截圖一眼分到斷點係
+  // 保存未確認、邊個域名回匿名版／登入牆／限流，定係
+  // 登入版但抽唔到直鏈。只顯示分類，唔顯示 Cookie 內容。
+  final probe = switch (fields['probe']) {
+    'authed' => '保存时已确认登录版',
+    'unknown' => '保存时未能确认登录状态',
+    _ => '',
+  };
+  String attemptLabel(String entry) {
+    final match = RegExp(r'^(.+?\.com|cooldown)-(.+)$').firstMatch(entry);
+    if (match == null) return entry;
+    final host = match.group(1)!;
+    final kind = match.group(2)!;
+    final label = switch (kind) {
+      'authed' => '登录版',
+      'anon' => '匿名版',
+      'unknown' => '未能确认',
+      'anonpage' => '匿名版（Cookie 未生效）',
+      'loginwall' => '登录墙',
+      'loginwall403' => '登录墙/封锁（403）',
+      'ratelimit' => '限流',
+      'network' => '网络错误',
+      'missing' => '找不到（404）',
+      _ when kind.startsWith('ratelimit') => '限流（${kind.substring(9)}）',
+      _ when kind.startsWith('cache-') =>
+        '缓存（${attemptLabel('x.com-${kind.substring(6)}').split('：').last}）',
+      _ => kind,
+    };
+    return host == 'cooldown' ? '冷却中未请求：$label' : '$host：$label';
+  }
+
+  final attemptsRaw = fields['attempts'] ?? '';
+  final attempts = attemptsRaw.isEmpty || attemptsRaw == 'none'
+      ? ''
+      : attemptsRaw.split('/').map(attemptLabel).join('；');
   final cookies = fields['cookies'] ?? '0';
   final expired = fields['expired'] == '1';
   return [
@@ -2033,6 +2074,8 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     zh('浏览器 UA：${fields['ua'] == '1' ? '已保存' : '未保存'}'),
     zh('详情缓存：${fields['cache'] == '1' ? '命中缓存' : '实时取得'}'),
     if (api.isNotEmpty) zh('数据通道：$api'),
+    if (probe.isNotEmpty) zh('保存探测：$probe'),
+    if (attempts.isNotEmpty) zh('JavDB 直连尝试：$attempts'),
     if (fail.isNotEmpty) zh('JavDB 失败原因：$fail'),
     zh('剧照：${fields['stills'] ?? '0'} 张'),
   ];

@@ -529,6 +529,19 @@ void main() {
     );
     expect(fallback.join('\n'), contains('www.javbus.com'));
     expect(fallback.length, greaterThan(lines.length));
+    // fix20：逐域名直連嘗試＋保存探測要講明，截圖分到
+    // 邊個域名回匿名版／登入牆，唔係淨係知跌咗後備。
+    final attempts = javbusDiagnosticLines(
+      'source=www.javbus.com;page=fallback;trailer=none;tile=none;'
+      'box=0;cookies=11;expired=0;ua=1;cache=0;fail=loginwall;'
+      'probe=unknown;'
+      'attempts=javdb.com-anonpage/javdb581.com-anonpage/'
+      'javdb582.com-loginwall403;stills=20;api=geo',
+    );
+    expect(attempts.join('\n'), contains('javdb.com'));
+    expect(attempts.join('\n'), contains('Cookie 未生效'));
+    expect(attempts.join('\n'), contains('403'));
+    expect(attempts.join('\n'), contains('未能確認'));
     // 空／認唔到嘅 token 唔顯示診斷區。
     expect(javbusDiagnosticLines(''), isEmpty);
     expect(javbusDiagnosticLines('garbage'), isEmpty);

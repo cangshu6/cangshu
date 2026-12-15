@@ -733,6 +733,9 @@ function searchDirect(page, query) {
 }
 
 function detailDirect(sourceId) {
+  // fix20：逐域名嘗試分類由呢度重新記，詳情診斷帶出
+  // （邊個域名回登入版／匿名版／登入牆／限流／網絡錯誤）。
+  dbAttemptLog = [];
   var sid = str(sourceId).trim();
   if (!sid) {
     throw new Error("JavBus 条目 ID 为空");
@@ -1223,6 +1226,8 @@ function detailDirect(sourceId) {
     "ua=" + (authNow && authNow.ua ? "1" : "0"),
     "cache=" + (diag.cache ? "1" : "0"),
     "fail=" + (dbFailure || "none"),
+    "probe=" + (authNow && authNow.probe ? authNow.probe : "none"),
+    "attempts=" + (dbAttemptLog.length ? dbAttemptLog.join("/") : "none"),
     "stills=" + (parsed.images ? parsed.images.length : 0)
   ].join(";");
   return {
@@ -1372,7 +1377,9 @@ function dbLoadAuth() {
         cookie: str(data.cookie).trim(),
         ua: str(data.ua).trim(),
         savedAt: Number(data.savedAt) || 0,
-        expired: data.expired === true
+        expired: data.expired === true,
+        probe: data.probe === "authed" || data.probe === "unknown"
+          ? data.probe : ""
       };
     }
   } catch (error) {
@@ -1609,7 +1616,11 @@ function accountDirect(command, payload) {
       cookie: cookie,
       ua: probeUa,
       savedAt: Date.now(),
-      expired: false
+      expired: false,
+      // fix20：保存探測結果跟登入狀態一齊存，詳情診斷
+      // 講明保存嗰陣係已確認登入版定未能確認，唔使用戶
+      // 重新登入先分到（只記分類，唔記 cookie 內容）。
+      probe: probeState
     };
     dbAuthProbeAt = 0;
     dbSaveAuth();
@@ -1668,19 +1679,24 @@ function fetchDBOnce(base, path) {
       var matched = /HTTP (\d{3})/.exec(str((error && error.message) || error));
       status = matched ? Number(matched[1]) : 0;
     }
-    if (status === 404) return { kind: "missing" };
-    if (status === 429 || status === 503) return { kind: "ratelimit" };
+    if (status === 404) return { kind: "missing", base: base, status: status };
+    if (status === 429 || status === 503) {
+      return { kind: "ratelimit", base: base, status: status };
+    }
     // 403 係站方封鎖（實測搜尋連打後三域名一律 403 空 body），
     // 同登入牆一樣處理：唔退避重打、入冷卻、錯誤訊息講明
     // 站方限制，唔好當網絡錯誤重打九次再誤報找不到。
     if (status === 403 || (error && error.blocked)) {
-      return { kind: "loginwall" };
+      return { kind: "loginwall", base: base, status: status || 403 };
     }
-    return { kind: "network", message: str((error && error.message) || error) };
+    return { kind: "network", base: base, status: status,
+      message: str((error && error.message) || error) };
   }
-  if (res && Number(res.status) === 404) return { kind: "missing" };
+  if (res && Number(res.status) === 404) {
+    return { kind: "missing", base: base, status: 404 };
+  }
   if (res && (Number(res.status) === 429 || Number(res.status) === 503)) {
-    return { kind: "ratelimit" };
+    return { kind: "ratelimit", base: base, status: Number(res.status) };
   }
   var body = str(res && res.body);
   // fix15 限流頁識別：JavDB 限流唔一定回 429/503，真機
@@ -1689,10 +1705,12 @@ function fetchDBOnce(base, path) {
   // 請求越打越多越限流。認到訊息即當 ratelimit 處理。
   if (/正在處理的請求較多|正在处理的请求较多|請求較多|请求较多|too many requests|rate limit/i
       .test(body)) {
-    return { kind: "ratelimit" };
+    return { kind: "ratelimit", base: base,
+      status: Number(res && res.status) || 200 };
   }
   if (body.indexOf("openAuthModal") >= 0 || /<title>\s*登入/.test(body)) {
-    return { kind: "loginwall" };
+    return { kind: "loginwall", base: base,
+      status: Number(res && res.status) || 200 };
   }
   // fix17：帶登入 cookie 但回匿名版頁面（cookie 擷取唔全
   // ／鏡像唔認主域 session）唔可以當成功收同快取——有碼
@@ -1701,7 +1719,8 @@ function fetchDBOnce(base, path) {
   // 匿名先探測係咪真過期。
   var requestAuthed = !!(auth && auth.cookie && !auth.expired);
   if (requestAuthed && dbPageAuthState(body) === "anon") {
-    return { kind: "anonpage", base: base };
+    return { kind: "anonpage", base: base,
+      status: Number(res && res.status) || 200 };
   }
   // fix13：預告片 endpoint 要 same-origin session cookie
   // （網頁 JS fetch(dataset.url,{credentials:"same-origin",
@@ -1742,6 +1761,29 @@ var dbLastFetchMeta = {
   base: "", cached: false, requestAuthed: false, authState: "unknown"
 };
 
+// fix20 逐域名嘗試分類（只記域名＋分類＋狀態碼，唔記
+// cookie／帳號／URL 路徑）：詳情診斷 attempts token 用，
+// 分明邊個域名回登入版／匿名版／登入牆／限流／網絡錯誤，
+// 唔再淨係知「跌咗後備」。
+var dbAttemptLog = [];
+function dbNoteAttempt(host, kind) {
+  var entry = str(host).replace(/^https?:\/\//, "") + "-" + kind;
+  if (dbAttemptLog[dbAttemptLog.length - 1] === entry) return;
+  if (dbAttemptLog.length < 12) dbAttemptLog.push(entry);
+}
+function dbAttemptKind(result) {
+  if (!result) return "network";
+  if (result.kind === "ok") return result.authState || "unknown";
+  if (result.kind === "loginwall" && result.status === 403) {
+    return "loginwall403";
+  }
+  if (result.kind === "ratelimit" && result.status &&
+      result.status !== 200) {
+    return "ratelimit" + result.status;
+  }
+  return result.kind || "network";
+}
+
 function fetchDB(path, tryOnce) {
   // 先同步登入狀態：其他 instance 剛登入／登出時，轉換偵測
   // 會清走匿名頁面快取，唔好喺清之前就回舊快取（fix15）。
@@ -1755,6 +1797,8 @@ function fetchDB(path, tryOnce) {
   var cached = pageCache[key];
   var now = Date.now();
   if (cached && now - cached.at < CACHE_FRESH_MS) {
+    dbNoteAttempt(cached.base || "javdb.com",
+      "cache-" + (cached.authState || dbPageAuthState(cached.body)));
     if (cached.base) {
       dbLastSession = {
         base: cached.base, cookie: cached.cookie || "",
@@ -1786,6 +1830,7 @@ function fetchDB(path, tryOnce) {
       };
       return cached.body;
     }
+    dbNoteAttempt("cooldown", "ratelimit");
     var limited = new Error(
       "JavDB 正在处理的请求较多（站方限流），请稍后再试");
     limited.ratelimit = true;
@@ -1800,6 +1845,7 @@ function fetchDB(path, tryOnce) {
       };
       return cached.body;
     }
+    dbNoteAttempt("cooldown", "loginwall");
     var cooled = new Error("JavDB loginwall");
     cooled.loginwall = true;
     throw cooled;
@@ -1819,6 +1865,7 @@ function fetchDB(path, tryOnce) {
     for (var bi = 0; bi < DB_BASES.length; bi++) {
       var b = (startBase + bi) % DB_BASES.length;
       var result = fetchDBOnce(DB_BASES[b], path);
+      dbNoteAttempt(DB_BASES[b], dbAttemptKind(result));
       if (result.kind === "ok") {
         dbLastSession = {
           base: result.base, cookie: result.cookie || "",
@@ -3327,7 +3374,57 @@ function search(page, query) {
   return searchDirect(page, query);
 }
 
+// fix20 診斷 token 讀寫小工具（分類字串，唔含內容）。
+function diagField(diagnostic, key) {
+  var parts = str(diagnostic).split(";");
+  for (var i = 0; i < parts.length; i++) {
+    var at = parts[i].indexOf("=");
+    if (at > 0 && parts[i].slice(0, at) === key) {
+      return parts[i].slice(at + 1);
+    }
+  }
+  return "";
+}
+function diagWith(diagnostic, key, value) {
+  var parts = str(diagnostic).split(";").filter(function (part) {
+    return part && part.indexOf(key + "=") !== 0;
+  });
+  parts.push(key + "=" + value);
+  return parts.join(";");
+}
+
 function detail(sourceId) {
+  // fix20 根因（fix19 真機診斷實證）：舊版先行自家 API，
+  // API 詳情只要有預告片直鏈就即刻 return——伺服器出口
+  // 受地區限制、跌 JavBus 後備再補 DMM 官網直鏈嗰陣，
+  // 直鏈係官網後備（本機網絡播唔到嘅死掣），而 App 直連
+  // 帶保存 cookie 根本冇行過，診斷 source=www.javbus.com
+  // 其實係伺服器嗰邊嘅結果，唔係本機直連失敗。
+  // 修法：本機已保存登入就直連優先（用戶揀繼續修直連）；
+  // 直連攞到 JavDB 頁面／接口預告片即用直連，唔俾 API
+  // 官網後備搶先。直連冇 JavDB 預告片先試 API 補，API
+  // 官網直鏈要喺本機網絡探測播到先出掣（伺服器探測過
+  // 唔等於用戶網絡播到），探測唔到就跌返直連結果。
+  var directResult = null;
+  var directError = null;
+  if (dbLoggedIn()) {
+    try {
+      directResult = detailDirect(sourceId);
+    } catch (error) {
+      directError = error;
+    }
+    if (directResult && directResult.drama &&
+        directResult.drama.trailerUrl) {
+      var directTrailerKind =
+        diagField(directResult.drama.diagnostic, "trailer");
+      if (directTrailerKind === "page" ||
+          directTrailerKind === "endpoint") {
+        directResult.drama.diagnostic = diagWith(
+          directResult.drama.diagnostic, "api", "direct");
+        return directResult;
+      }
+    }
+  }
   var apiDetail = null;
   var apiMeta = null;
   try {
@@ -3337,40 +3434,95 @@ function detail(sourceId) {
       apiMeta = data.apiMeta || null;
     }
   } catch (error) {}
-  if (!apiDetail) return detailDirect(sourceId);
+  if (!apiDetail) {
+    if (directResult) {
+      directResult.drama.diagnostic = diagWith(
+        directResult.drama.diagnostic, "api", "direct");
+      return directResult;
+    }
+    if (directError) {
+      // 直連失敗、API 又唔通：再行一次直連交返原本錯誤
+      // 訊息（登入過期／限流分明），唔好吞成未知錯誤。
+      return detailDirect(sourceId);
+    }
+    return detailDirect(sourceId);
+  }
   var drama = apiDetail.drama;
   var apiTag = apiMeta && apiMeta.geoBlocked ? "geo" : "ok";
+  var apiTrailerKind = diagField(drama.diagnostic, "trailer");
+  // API 官網後備直鏈：伺服器網絡探測過先出，唔等於用戶
+  // 本機網絡播到（DMM 日本地區限制真機實證播唔到）。
+  // 本機再探測一次，播唔到就清走唔出死掣，落去直連補。
+  if (drama.trailerUrl && apiTrailerKind === "official" &&
+      !probeTrailer(drama.trailerUrl)) {
+    drama.trailerUrl = "";
+    drama.diagnostic = diagWith(drama.diagnostic, "trailer", "none");
+    apiTrailerKind = "none";
+  }
   if (drama.trailerUrl) {
-    drama.diagnostic = str(drama.diagnostic) +
-      (drama.diagnostic ? ";" : "") + "api=" + apiTag;
+    // API 有 JavDB 預告片（伺服器登入版行得通）或者官網
+    // 直鏈本機探測播到：用 API 版；直連嘗試分類併入診斷，
+    // 截圖分到直連嗰邊發生咩事。
+    if (directResult && directResult.drama) {
+      var directAttempts =
+        diagField(directResult.drama.diagnostic, "attempts");
+      if (directAttempts) {
+        drama.diagnostic = diagWith(
+          drama.diagnostic, "attempts", directAttempts);
+      }
+      var directProbe =
+        diagField(directResult.drama.diagnostic, "probe");
+      if (directProbe) {
+        drama.diagnostic = diagWith(drama.diagnostic, "probe", directProbe);
+      }
+    }
+    drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
     return {
       drama: drama,
       cast: Array.isArray(apiDetail.cast) ? apiDetail.cast : [],
       chapters: []
     };
   }
-  // API 詳情冇預告片（伺服器出口地區限制／匿名）：直連再試
-  // 一次補預告片／劇照，欄位保留 API 版；直連失敗照出 API 版。
-  try {
-    var direct = detailDirect(sourceId);
-    if (direct && direct.drama) {
-      if (direct.drama.trailerUrl) {
-        drama.trailerUrl = direct.drama.trailerUrl;
-        apiTag += "-direct-trailer";
-      }
-      if (Array.isArray(direct.drama.images) &&
-          direct.drama.images.length >
-            (Array.isArray(drama.images) ? drama.images.length : 0)) {
-        drama.images = direct.drama.images;
-      }
-      if ((!drama.cast || drama.cast.length === 0) &&
-          direct.drama.cast && direct.drama.cast.length > 0) {
-        drama.cast = direct.drama.cast;
-      }
+  // API 詳情冇（播到嘅）預告片：直連補預告片／劇照，
+  // 欄位保留 API 版；直連一早行過就用返嗰份，唔重打。
+  var direct = directResult;
+  if (!direct && !directError) {
+    try {
+      direct = detailDirect(sourceId);
+    } catch (error) {}
+  }
+  if (direct && direct.drama) {
+    if (direct.drama.trailerUrl) {
+      // 直連版預告片已經喺本機探測／頁面內嵌確認，優先
+      // 過 API 冇預告片嘅版本；成份用直連診斷，數據通道
+      // 標明 API 受限、詳情由直連提供。
+      direct.drama.diagnostic = diagWith(
+        direct.drama.diagnostic, "api", apiTag + "-direct");
+      return direct;
     }
-  } catch (error) {}
-  drama.diagnostic = str(drama.diagnostic) +
-    (drama.diagnostic ? ";" : "") + "api=" + apiTag;
+    if (Array.isArray(direct.drama.images) &&
+        direct.drama.images.length >
+          (Array.isArray(drama.images) ? drama.images.length : 0)) {
+      drama.images = direct.drama.images;
+      drama.diagnostic = diagWith(drama.diagnostic, "stills",
+        String(direct.drama.images.length));
+    }
+    if ((!drama.cast || drama.cast.length === 0) &&
+        direct.drama.cast && direct.drama.cast.length > 0) {
+      drama.cast = direct.drama.cast;
+    }
+    // 兩邊都冇預告片：診斷以直連為準（來源／逐域名嘗試／
+    // 保存探測都係本機嗰邊），用戶截圖先分到直連斷點；
+    // 欄位仍用 API 版（資料較齊嗰陣唔好換走）。
+    var directDiag = direct.drama.diagnostic;
+    ["source", "page", "tile", "box", "cookies", "expired",
+     "ua", "cache", "fail", "probe", "attempts"].forEach(
+      function (key) {
+        var value = diagField(directDiag, key);
+        if (value) drama.diagnostic = diagWith(drama.diagnostic, key, value);
+      });
+  }
+  drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
   return {
     drama: drama,
     cast: Array.isArray(apiDetail.cast) && apiDetail.cast.length > 0
