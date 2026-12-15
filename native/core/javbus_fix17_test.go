@@ -206,17 +206,19 @@ func TestJavBusFix17MirrorAnonymousPageNotAccepted(t *testing.T) {
 	})
 	host.state["module-javbus-auth"] = saved
 
-	// 主域 403、鏡像回匿名版：唔可以當登入版詳情出
-	// （冇預告片＋封面劇照），要報站方限制；登入狀態
-	// 本身有效（首頁探測登入版），唔可以誤標過期。
+	// 主域 403、鏡像回匿名版：唔可以當登入版詳情出。
+	// fix20 搬機：唔帶 cookie 匿名再試出公開詳情，
+	// 診斷標明匿名版、冇預告片掣，唔冒充登入版；
+	// 登入狀態唔誤標過期。
 	detail, _, err := provider.Detail(ctx, "ABC-172|v:vid172")
-	if err == nil {
-		t.Fatalf("mirror anonymous detail accepted: trailer=%q images=%v",
-			detail.TrailerURL, detail.Images)
+	if err != nil {
+		t.Fatalf("mirror anonymous detail err = %v", err)
 	}
-	if !strings.Contains(err.Error(), "暂时限制") &&
-		!strings.Contains(err.Error(), "登录限制") {
-		t.Fatalf("mirror anonymous err = %v", err)
+	if detail.TrailerURL != "" ||
+		!strings.Contains(detail.Diagnostic, "page=anon") ||
+		!strings.Contains(detail.Diagnostic, "anonpage") {
+		t.Fatalf("mirror anonymous detail trailer=%q diagnostic=%q",
+			detail.TrailerURL, detail.Diagnostic)
 	}
 	status, err := account.Account(ctx, "", nil)
 	if err != nil || status.(map[string]any)["loggedIn"] != true ||

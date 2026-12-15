@@ -206,8 +206,9 @@ func TestJavBusFix18DetailDiagnosticFallbackSource(t *testing.T) {
 	})
 	host.state["module-javbus-auth"] = saved
 
-	// JavDB 詳情三域名都匿名版：跌 JavBus 後備出詳情，
-	// 診斷要講明後備來源＋JavDB 失敗原因，唔好靜默冇掣。
+	// JavDB 詳情三域名帶 cookie 都匿名版：fix20 搬機
+	// 唔帶 cookie 匿名再試出到 JavDB 公開詳情，診斷
+	// 講明匿名版＋逐域名嘗試，唔好靜默冇掣。
 	detail, _, err := provider.Detail(ctx, "ABC-182|v:vid182")
 	if err != nil {
 		t.Fatalf("vid182 detail err = %v", err)
@@ -216,8 +217,8 @@ func TestJavBusFix18DetailDiagnosticFallbackSource(t *testing.T) {
 		t.Fatalf("vid182 trailer = %q, want empty", detail.TrailerURL)
 	}
 	for _, want := range []string{
-		"source=www.javbus.com", "page=fallback", "trailer=none",
-		"cookies=2", "fail=loginwall",
+		"source=javdb.com", "page=anon", "trailer=none",
+		"cookies=2", "javdb.com-anonpage", "javdb.com-anon",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)

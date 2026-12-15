@@ -1614,6 +1614,10 @@ function dbProbeSavedAuth(cookie, ua) {
 // 匿名兩樣調轉。探測唔到（網絡／限流）唔標過期，寧願
 // 下次再探，唔好誤報要重新登入。5 分鐘內只探一次。
 function dbProbeExpired() {
+  // 中間層鏡像唔認主域 cookie 唔等於登入過期（主域喺
+  // 第二部機 451 探測唔到）：唔標過期，唔好叫用戶
+  // 重新登入都係同一結果。App 直連探主域先標。
+  if (host.isMiddleware) return;
   var auth = dbLoadAuth();
   if (!auth || !auth.cookie || auth.expired) return;
   var now = Date.now();
@@ -1685,9 +1689,9 @@ function accountDirect(command, payload) {
   };
 }
 
-function fetchDBOnce(base, path) {
+function fetchDBOnce(base, path, forceAnon) {
   var res;
-  var auth = dbLoadAuth();
+  var auth = forceAnon ? null : dbLoadAuth();
   var headers = {
     "User-Agent": auth && auth.cookie && auth.ua ? auth.ua : USER_AGENT,
     "Accept-Language": "zh-TW,zh;q=0.9",
@@ -1826,10 +1830,10 @@ function dbAttemptKind(result) {
   return result.kind || "network";
 }
 
-function fetchDB(path, tryOnce) {
+function fetchDB(path, tryOnce, forceAnon) {
   // 先同步登入狀態：其他 instance 剛登入／登出時，轉換偵測
   // 會清走匿名頁面快取，唔好喺清之前就回舊快取（fix15）。
-  var authNow = dbLoadAuth();
+  var authNow = forceAnon ? null : dbLoadAuth();
   // fix17：快取 key 分登入狀態（savedAt 唔同即唔同登入
   // session）。匿名版頁面唔可以俾登入後請求用，登入版
   // 亦唔可以俾登出後用；stale 後備同樣只認同一 key。
@@ -1904,13 +1908,13 @@ function fetchDB(path, tryOnce) {
   // 上面說明）；匿名照舊輪換分散限流。
   // 中間層匿名喺兩個鏡像之間輪換分散限流，主域（451）
   // 只作最後後備，唔好三分一請求白打封鎖域名。
-  var startBase = dbLoggedIn()
+  var startBase = !forceAnon && dbLoggedIn()
     ? 0
     : dbBaseCursor++ % (host.isMiddleware ? 2 : DB_BASES.length);
   for (var attempt = 0; attempt <= (tryOnce ? 0 : delays.length); attempt++) {
     for (var bi = 0; bi < DB_BASES.length; bi++) {
       var b = (startBase + bi) % DB_BASES.length;
-      var result = fetchDBOnce(DB_BASES[b], path);
+      var result = fetchDBOnce(DB_BASES[b], path, forceAnon);
       dbNoteAttempt(DB_BASES[b], dbAttemptKind(result));
       if (result.kind === "ok") {
         dbLastSession = {
@@ -1981,6 +1985,26 @@ function fetchDB(path, tryOnce) {
       authState: cached.authState || dbPageAuthState(cached.body)
     };
     return cached.body;
+  }
+  // fix20 搬機實測：保存 cookie 帶去鏡像回登入牆
+  // （主域 session 鏡像唔認／已失效），匿名反而出到
+  // 公開列表／詳情。帶 cookie 全域名登入牆／匿名版
+  // 嗰陣，公開路徑唔帶 cookie 再試一次，唔好俾壞
+  // cookie 拖到跌 JavBus 後備；登入專屬路徑（FC2／
+  // 無碼／熱播／TOP250）唔試匿名，照報登入問題。
+  // attempts 兩段都留低，診斷分明 cookie 未生效。
+  if (!forceAnon && dbLoggedIn() && lastError &&
+      (lastError.kind === "loginwall" ||
+       lastError.kind === "anonpage") &&
+      !/^\/(fc2|uncensored)(\/|\?|$)/.test(path) &&
+      !/^\/rankings\/(playback|top)(\?|$)/.test(path) &&
+      !/[?&]t=(uncensored|fc2)(&|$)/.test(path) &&
+      !/^\/tags\/(uncensored|fc2)(\?|$)/.test(path)) {
+    try {
+      return fetchDB(path, true, true);
+    } catch (anonError) {
+      // 匿名都攞唔到：落去原本登入牆處理。
+    }
   }
   if (lastError && lastError.kind === "anonpage") {
     // 全部域名都回匿名版：探測保存嘅登入係咪真失效。

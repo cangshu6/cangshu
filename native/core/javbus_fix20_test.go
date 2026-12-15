@@ -197,9 +197,10 @@ func TestJavBusFix20DirectAnonAllDomainsDiagnostic(t *testing.T) {
 	javbusFix20SaveAuth(t, host, "unknown")
 	ctx := context.Background()
 
-	// 直連三域名都匿名版、API 官網直鏈本機播唔到：
-	// 詳情照出後備資料，冇死掣，診斷逐域名講明匿名版
-	// ＋保存探測未確認，截圖分到斷點。
+	// 直連三域名帶 cookie 都匿名版、API 官網直鏈本機
+	// 播唔到：唔帶 cookie 匿名再試出到 JavDB 公開詳情
+	// （搬機實測壞 cookie 唔好拖到跌 JavBus），冇死掣，
+	// 診斷逐域名講明匿名版＋保存探測未確認。
 	detail, _, err := provider.Detail(ctx, "ABC-202|v:vid202")
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
@@ -208,7 +209,10 @@ func TestJavBusFix20DirectAnonAllDomainsDiagnostic(t *testing.T) {
 		t.Fatalf("trailer = %q, want empty", detail.TrailerURL)
 	}
 	for _, want := range []string{
+		// 欄位係 API 版（JavBus 後備），attempts 講明直連
+		// 帶 cookie 匿名版、唔帶 cookie 匿名出到。
 		"source=www.javbus.com", "page=fallback", "trailer=none",
+		"javdb.com-anon",
 		"probe=unknown", "api=geo",
 		"javdb.com-anonpage", "javdb581.com-anonpage",
 		"javdb582.com-anonpage",
