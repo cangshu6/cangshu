@@ -2185,33 +2185,111 @@ function parseDBDetail(html) {
       name: link ? textOf(link[2]) : value
     };
   }
-  // 預告片（fix13 改返 JavDB 來源，用戶話 JavDB 網頁播到、
-  // DMM 官網日本地區限制海外播唔到）：網頁版預告片係
-  // previewVideo target 元素帶 data-url，JS startPreview
-  // 以 X-CSRF-Token＋same-origin cookie GET 嗰個 endpoint，
-  // 回 JSON {url: 簽名 HLS 直鏈} 再用 hls.js 播（實測
-  // 2026-12-15 拆 javdb.com app.js）。測試機網絡匿名頁
-  // 係登入牆容器（data-auth-open=signin、href=/login，
-  // 冇 previewVideo 元素）；用戶網絡網頁播到即係嗰邊頁面
-  // 帶 data-url，所以解析層認齊：#preview-video／
-  // previewVideo target 嘅 data-url endpoint、video/source
-  // 直鏈、舊 preview-video-container 內直鏈。endpoint
-  // 由 resolveDbTrailer 跟返網頁同一方法攞直鏈，攞唔到
-  // （登入牆）就唔出死掣。唔猜 CDN previews 路徑
-  // （實測 403 AccessDenied，要簽名）。
+  // 預告片（fix16，2026-12-15 用戶 Edge 登入實測更正
+  // fix13/fix15 方向）：登入後直鏈內嵌喺詳情頁 HTML 嘅
+  // #preview-video-box 容器入面 <video src="...mp4">，
+  // gallery 第一格 href="#preview-video-box" 撳落彈出
+  // 播放；未登入嗰格 href="/login"、頁面冇 video src。
+  // 唔係 endpoint 請求，唔使打 preview endpoint。fix15
+  // 認唔到係因為容器 regex 只捉到 #preview-video-box
+  // 開頭 tag 本身（src 喺入面嘅 video 元素，唔喺容器
+  // tag），全頁後備又只認雙引號絕對 mp4/m3u8。fix16
+  // 直接抽容器入面 video/source 嘅 src：屬性順序、單雙
+  // 引號、protocol-relative、相對路徑都認，&amp; 還原。
+  // endpoint 只留做後備：容器冇直鏈但元素明確帶
+  // data-url 先由 resolveDbTrailer 打一次；真實登入頁
+  // 有直鏈就零額外請求、唔食限流額度。成頁猜 endpoint
+  // 路徑嗰段刪走（會誤打請求）。未登入冇直鏈唔出死掣。
   var previewThumb = "";
   var trailer = "";
   var trailerEndpoint = "";
   var csrfMatch =
     /<meta[^>]*name="csrf-token"[^>]*content="([^"]+)"/.exec(html) ||
     /<meta[^>]*content="([^"]+)"[^>]*name="csrf-token"/.exec(html);
+  var normalizeTrailerSrc = function (src) {
+    var value = str(src).trim().replace(/&amp;/g, "&");
+    if (!value || /^(?:blob|data|javascript):/i.test(value)) return "";
+    if (value.indexOf("//") === 0) value = "https:" + value;
+    else if (value.charAt(0) === "/") {
+      value = (dbLastSession.base || "https://javdb.com") + value;
+    }
+    return /^https?:\/\/[^\s"']+$/i.test(value) ? value : "";
+  };
+  var trailerSrcIn = function (fragment) {
+    var tagRe = /<(?:video|source)\b[^>]*>/gi;
+    var tag;
+    while ((tag = tagRe.exec(fragment)) !== null) {
+      var src = normalizeTrailerSrc(
+        attrOf(tag[0], "src") || attrOf(tag[0], "data-src"));
+      if (src) return src;
+    }
+    return "";
+  };
+  // #preview-video-box 容器（任意 tag、id 單雙引號、屬性
+  // 順序不限）：同名 tag 深度計數抽成個容器，唔伸去
+  // 容器外嘅 video。
+  var previewBoxAt = -1;
+  var boxOpen =
+    /<([a-z][a-z0-9-]*)\b[^>]*\bid\s*=\s*(?:"preview-video-box"|'preview-video-box')[^>]*>/i
+      .exec(html);
+  if (boxOpen) {
+    previewBoxAt = boxOpen.index;
+    var previewBoxHtml = boxOpen[0];
+    if (!/^(?:video|source)$/i.test(boxOpen[1])) {
+      var depth = 1;
+      var scanRe = new RegExp(
+        "<(/?)" + boxOpen[1] + "\\b[^>]*?(/?)>", "gi");
+      scanRe.lastIndex = boxOpen.index + boxOpen[0].length;
+      var scan;
+      var boxEnd = html.length;
+      while ((scan = scanRe.exec(html)) !== null) {
+        if (scan[1]) {
+          depth--;
+          if (depth === 0) {
+            boxEnd = scanRe.lastIndex;
+            break;
+          }
+        } else if (!scan[2]) {
+          depth++;
+        }
+      }
+      previewBoxHtml = html.slice(boxOpen.index, boxEnd);
+    }
+    trailer = trailerSrcIn(previewBoxHtml);
+    var boxVideoTag = /<video\b[^>]*>/i.exec(previewBoxHtml);
+    if (boxVideoTag) {
+      previewThumb = attrOf(boxVideoTag[0], "poster") || previewThumb;
+    }
+  }
+  // gallery 預告片格：登入 href="#preview-video-box"、
+  // 未登入 href="/login"（內含預告片字樣）。格入面縮圖
+  // 記低俾下面劇照剔除，位置俾窗口邏輯用；呢格本身
+  // 唔可以當劇照（tile-item 收集嗰陣再剔一次，雙保險）。
+  var previewTileIndex = -1;
+  var anchorRe = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
+  var anchorHit;
+  while ((anchorHit = anchorRe.exec(html)) !== null) {
+    var anchorTag = anchorHit[0].slice(0, anchorHit[0].indexOf(">") + 1);
+    var anchorHref = attrOf(anchorTag, "href");
+    var isPreviewTile = anchorHref === "#preview-video-box" ||
+      (/\/login(?:[?#]|$)/.test(anchorHref) &&
+        /(?:預告片|预告片)/.test(anchorHit[1]));
+    if (!isPreviewTile) continue;
+    previewTileIndex = anchorHit.index;
+    var tileImg = /<img\b[^>]*>/i.exec(anchorHit[1]);
+    if (tileImg) {
+      previewThumb = attrOf(tileImg[0], "src") ||
+        attrOf(tileImg[0], "data-src") || previewThumb;
+    }
+    break;
+  }
+  // 後備形態（舊版式）：previewVideo target 元素帶
+  // data-url endpoint、#preview-video video 直鏈、舊
+  // preview-video-container。只喺 #preview-video-box
+  // 抽唔到直鏈時先用，唔覆蓋上面嘅直鏈。
   var previewVideoMatch =
     /<video\b([^>]*(?:id="preview-video"|previewVideo)[^>]*)>([\s\S]*?)<\/video>/i
       .exec(html) ||
-    // fix15：認齊 preview 容器形態——data-target="previewVideo"
-    // （舊版 regex 要 data-<段>-target，呢種寫法永遠唔中）、
-    // data-*-target、data-controller 含 preview、class/id 含
-    // preview-video 嘅任意元素；endpoint 屬性名亦唔止 data-url。
     /<[^>]*(?:data-(?:[a-z-]+-)?target="previewVideo"|data-controller="[^"]*preview[^"]*"|(?:id|class)="[^"]*preview-video[^"]*")[^>]*>/i
       .exec(html);
   if (previewVideoMatch) {
@@ -2220,14 +2298,15 @@ function parseDBDetail(html) {
       attrOf(pvAttrs, "data-preview-url") ||
       attrOf(pvAttrs, "data-stream-url") ||
       attrOf(pvAttrs, "data-video-url") || "";
-    var pvSrc = attrOf(pvAttrs, "src") || attrOf(pvAttrs, "data-src") || "";
-    if (!pvSrc && previewVideoMatch[2]) {
-      var pvSource =
-        /<source\b[^>]*\bsrc="([^"]+)"/i.exec(previewVideoMatch[2]);
-      if (pvSource) pvSrc = pvSource[1];
-    }
-    if (/^https?:\/\/[^"]+\.(?:mp4|m3u8)/i.test(pvSrc)) {
-      trailer = pvSrc.replace(/&amp;/g, "&");
+    if (!trailer) {
+      var pvSrc = normalizeTrailerSrc(
+        attrOf(pvAttrs, "src") || attrOf(pvAttrs, "data-src"));
+      if (!pvSrc && previewVideoMatch[2]) {
+        pvSrc = trailerSrcIn(previewVideoMatch[2]);
+      }
+      if (/^https?:\/\/[^\"]+\.(?:mp4|m3u8)/i.test(pvSrc)) {
+        trailer = pvSrc;
+      }
     }
     previewThumb = attrOf(pvAttrs, "poster") || previewThumb;
   }
@@ -2236,28 +2315,27 @@ function parseDBDetail(html) {
   if (previewMatch) {
     var thumbMatch = /<img\b[^>]*src="([^"]+)"/.exec(previewMatch[1]);
     if (thumbMatch) previewThumb = thumbMatch[1];
-    var videoMatch =
-      /<(?:video|source)\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i
-        .exec(previewMatch[1]);
-    if (videoMatch) trailer = videoMatch[1].replace(/&amp;/g, "&");
-  }
-  if (!trailerEndpoint) {
-    // fix15 後備：endpoint 可能掛喺容器外層元素或者寫喺
-    // data 屬性入面，成頁搵 preview stream 路徑形態
-    // （/v/<id>/preview_stream 等），唔猜 CDN 簽名路徑。
-    var endpointMatch =
-      /(?:data-(?:url|preview-url|stream-url|video-url)|href)="((?:https:\/\/(?:javdb\.com|javdb581\.com|javdb582\.com))?\/[^"]*preview[_-]?(?:stream|video)[^"]*)"/i
-        .exec(html);
-    if (endpointMatch) {
-      trailerEndpoint = endpointMatch[1].replace(/&amp;/g, "&");
+    if (!trailer) {
+      var legacySrc = trailerSrcIn(previewMatch[1]);
+      if (/^https?:\/\/[^\"]+\.(?:mp4|m3u8)/i.test(legacySrc)) {
+        trailer = legacySrc;
+      }
     }
   }
   if (!trailer) {
-    // 容器外嘅 video/source 直鏈都認（舊格式後備）。
-    var trailerMatch =
-      /<video\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html) ||
-      /<source\b[^>]*\bsrc="(https?:\/\/[^"]+\.(?:mp4|m3u8)[^"]*)"/i.exec(html);
-    if (trailerMatch) trailer = trailerMatch[1].replace(/&amp;/g, "&");
+    // 容器外嘅 video/source 直鏈都認（舊格式後備，
+    // 單雙引號／protocol-relative 都得，只認 mp4/m3u8
+    // 唔亂捉其他 video）。
+    var anyTagRe = /<(?:video|source)\b[^>]*>/gi;
+    var anyTag;
+    while ((anyTag = anyTagRe.exec(html)) !== null) {
+      var anySrc = normalizeTrailerSrc(
+        attrOf(anyTag[0], "src") || attrOf(anyTag[0], "data-src"));
+      if (/^https?:\/\/[^\"]+\.(?:mp4|m3u8)/i.test(anySrc)) {
+        trailer = anySrc;
+        break;
+      }
+    }
   }
   // 劇照：samples/<xx>/<vid>_<l|s>_<n>.jpg。版式要寬容：
   // 用戶實測 10 套有 8 套冇劇照，解析唔可以只認一種形態——
@@ -2283,7 +2361,9 @@ function parseDBDetail(html) {
   //    冇 tile-item 時靠縮圖集合剔走預告片封面；
   // 3) 同詳情封面逐字相同嘅圖唔入劇照。
   var previewTileAt = -1;
-  if (previewVideoMatch) previewTileAt = previewVideoMatch.index;
+  if (previewTileIndex >= 0) previewTileAt = previewTileIndex;
+  else if (previewBoxAt >= 0) previewTileAt = previewBoxAt;
+  else if (previewVideoMatch) previewTileAt = previewVideoMatch.index;
   else if (previewMatch) previewTileAt = previewMatch.index;
   else {
     var signinPreview =
@@ -2332,6 +2412,15 @@ function parseDBDetail(html) {
   var tileRe = /<a\b[^>]*class="[^"]*tile-item[^"]*"[^>]*>[\s\S]*?<\/a>/gi;
   var tileHit;
   while ((tileHit = tileRe.exec(html)) !== null) {
+    // fix16：預告片格就算帶 tile-item class 都唔入劇照
+    // （登入 href="#preview-video-box"、未登入
+    // href="/login"），第一格封面唔可以當劇照出。
+    var tileTag = tileHit[0].slice(0, tileHit[0].indexOf(">") + 1);
+    var tileHref = attrOf(tileTag, "href");
+    if (tileHref === "#preview-video-box" ||
+        /\/login(?:[?#]|$)/.test(tileHref)) {
+      continue;
+    }
     if (/jdbstatic\.com\/samples\//.test(tileHit[0])) {
       tileStillHtml += tileHit[0];
     }
@@ -2366,8 +2455,10 @@ function parseDBDetail(html) {
   };
 }
 
-// fix13：跟 JavDB 網頁同一方法攞預告片直鏈——GET 詳情頁
-// previewVideo 元素嘅 data-url endpoint，帶頁面 CSRF token
+// fix16：endpoint 只係後備——真實登入頁直鏈已喺
+// #preview-video-box 抽到，parsed.trailer 有值就直接回、
+// 零額外請求。只有容器冇直鏈但元素明確帶 data-url
+// （舊版式）先 GET 嗰個 endpoint，帶頁面 CSRF token
 // 同 same-origin session cookie，回 JSON {url} 簽名 HLS。
 // 匿名登入牆頁面冇 endpoint，呢度直接回空；endpoint 回
 // 401/403/非 JSON 一律回空唔出死掣，跌返 DMM 後備探測。
