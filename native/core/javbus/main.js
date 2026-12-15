@@ -3868,6 +3868,25 @@ function fc2dbFetch(path) {
   pageCache[cacheKey] = { at: Date.now(), body: body };
   return body;
 }
+function fc2dbWorkItem(id, title, cover, date) {
+  var code = "FC2-PPV-" + id;
+  return {
+    id: host.dramaId("fc2db:" + id),
+    source: host.source,
+    sourceId: "fc2db:" + id,
+    title: title || code,
+    name: title || code,
+    cover: cover || "",
+    onlineDate: date || "",
+    tags: [],
+    remark: code,
+    badge: code,
+    description: "",
+    desc: "",
+    intro: "",
+    folder: false
+  };
+}
 function fc2dbParseWorks(html) {
   var items = [];
   var seen = {};
@@ -3883,23 +3902,12 @@ function fc2dbParseWorks(html) {
     var cover = img ? attrOf(img[0], "src") : "";
     var titleMatch = /line-clamp-2">([^<]+)</.exec(body);
     var dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(body);
-    var code = "FC2-PPV-" + id;
-    items.push({
-      id: host.dramaId("fc2db:" + id),
-      source: host.source,
-      sourceId: "fc2db:" + id,
-      title: titleMatch ? textOf(titleMatch[1]) : code,
-      name: titleMatch ? textOf(titleMatch[1]) : code,
-      cover: cover,
-      onlineDate: dateMatch ? dateMatch[1] : "",
-      tags: [],
-      remark: code,
-      badge: code,
-      description: "",
-      desc: "",
-      intro: "",
-      folder: false
-    });
+    items.push(fc2dbWorkItem(
+      id,
+      titleMatch ? textOf(titleMatch[1]) : "",
+      cover,
+      dateMatch ? dateMatch[1] : ""
+    ));
   }
   return items;
 }
@@ -3965,6 +3973,38 @@ function fc2dbCatalog(page, category) {
   }
   var html = fc2dbFetch(path);
   if (html === null) return { items: [], hasMore: false };
+  // fix26：精確番號搜尋 fc2db 會 302 跳去作品詳情頁
+  // （2026-12-16 Oracle 第二部機實測搜 1402216／5021492
+  // 都跳 /work/<id>/，og:url 指住詳情頁），詳情頁冇列表
+  // card，parseWorks 回空令搜尋空白。偵測 og:url 係
+  // /work/<id>/ 就用詳情頁本身合成單一列表項（h1 標題、
+  // og:image 封面、販売日），sourceId fc2db:<id> 同列表
+  // 一致，撳入去行 fc2dbDetail。
+  if (cat.indexOf("fc2db-search:") === 0 && page <= 1) {
+    var ogUrl = /<meta[^>]*property="og:url"[^>]*content="([^"]+)"/i
+      .exec(html);
+    var workMatch = ogUrl &&
+      /fc2db\.net\/work\/(\d+)\//.exec(decodeEntities(ogUrl[1]));
+    if (workMatch) {
+      var wid = workMatch[1];
+      var h1 = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html);
+      var title = h1 ? textOf(h1[1]) : "";
+      title = title.replace(/^\[FC2-PPV-\d+\]\s*/, "");
+      var ogImage = /<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i
+        .exec(html);
+      var cover = ogImage ? decodeEntities(ogImage[1]) : "";
+      if (!cover) {
+        var img = /<img\b[^>]*class="[^"]*wp-post-image[^"]*"[^>]*>/i
+          .exec(html);
+        cover = img ? attrOf(img[0], "src") : "";
+      }
+      var date = /(\d{4}-\d{2}-\d{2})/.exec(html);
+      return {
+        items: [fc2dbWorkItem(wid, title, cover, date ? date[1] : "")],
+        hasMore: false
+      };
+    }
+  }
   // 搜尋 0 件頁跟住「おすすめ作品」推薦 card，唔好當結果。
   if (cat.indexOf("fc2db-search:") === 0 &&
       /作品\s*0\s*件|見つかりませんでした/.test(html)) {
@@ -4285,6 +4325,13 @@ function catalogPage(page, category) {
       // 當真空列表：跌返直連用本機 cookie 再試。
       if (data.items.length === 0 && dbLoginRequiredCategory(category)) {
         throw new Error("javdb api empty login category");
+      }
+      // fix26：FC2 精確番號搜尋中間層舊版會回空（詳情頁
+      // parse 唔到列表），唔好當真冇結果，跌返直連再試；
+      // 直連真係 0 件先出空列表。
+      if (data.items.length === 0 &&
+          str(category).indexOf("fc2db-search:") === 0) {
+        throw new Error("javdb api empty fc2db search");
       }
       // fix21：API 回滿頁但 hasMore false（中間層舊版／
       // 分頁連結認唔到）唔可以令列表得一頁，滿頁照出

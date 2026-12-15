@@ -57,7 +57,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 700));
     expect(find.byType(Image), findsOneWidget);
-    expect(find.text('Hopeapp'), findsOneWidget);
+    expect(find.text('Hope'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
   });
 }

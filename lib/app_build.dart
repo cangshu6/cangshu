@@ -1,2 +1,2 @@
-const appName = 'Hopeapp';
+const appName = 'Hope';
 const appSlug = 'hopeapp';

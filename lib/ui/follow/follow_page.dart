@@ -831,14 +831,12 @@ class _FollowPageState extends State<FollowPage> {
                   label: zh('日本AV'),
                   badge:
                       (widget.store.actressFollows.length +
-                                  widget.store.favorites
-                                      .where(
-                                        (d) => d.source == javbusSourceId,
-                                      )
-                                      .length) ==
-                              0
-                          ? null
-                          : '${widget.store.actressFollows.length + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
+                              widget.store.favorites
+                                  .where((d) => d.source == javbusSourceId)
+                                  .length) ==
+                          0
+                      ? null
+                      : '${widget.store.actressFollows.length + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
                   selected: _tab == _FollowTab.actresses,
                   onTap: () => _switchTab(_FollowTab.actresses),
                 ),
@@ -1834,6 +1832,8 @@ class _FollowPageState extends State<FollowPage> {
                   drama: drama,
                   radius: width / 2,
                   details: false,
+                  placeholder: InitialAvatar(name: drama.title, fontSize: 28),
+                  retryable: false,
                 ),
               ),
             ),

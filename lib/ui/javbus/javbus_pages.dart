@@ -7,6 +7,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../app_device.dart';
 import '../../cast_avatar.dart';
 import '../../cover_loader.dart';
 import '../../javbus.dart';
@@ -19,6 +20,10 @@ import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../detail/detail_page.dart';
 import '../modules/browser_auth_view.dart';
+import '../player/player_glass_controls.dart';
+import '../player/player_surface.dart' show formatClock;
+import '../player/player_tap.dart';
+import '../player/window_fullscreen.dart';
 import '../shell/app_shell.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/catalog_display_toggle.dart';
@@ -26,6 +31,7 @@ import '../widgets/cover_aspect_toggle.dart';
 import '../widgets/pull_refresh.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
+import '../widgets/contained_slider.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/page_header.dart';
 import '../widgets/drama_grid.dart';
@@ -363,8 +369,7 @@ class _PagedGridState extends State<_PagedGrid> {
     final generation = _enrichGeneration;
     final codes = <String>[
       for (final item in _items)
-        if (RegExp(r'^[A-Za-z]{2,}-\d{2,}[A-Za-z]*$')
-                .hasMatch(item.remark) &&
+        if (RegExp(r'^[A-Za-z]{2,}-\d{2,}[A-Za-z]*$').hasMatch(item.remark) &&
             (item.cover.contains('jdbstatic.com') ||
                 item.cover.contains('javbus.com')))
           item.remark,
@@ -376,11 +381,8 @@ class _PagedGridState extends State<_PagedGrid> {
         return;
       }
       try {
-        final result = await AppScope.of(context).repository.sourceAccount(
-          javbusSourceId,
-          'avmedia',
-          {'code': code},
-        );
+        final result = await AppScope.of(context).repository
+            .sourceAccount(javbusSourceId, 'avmedia', {'code': code});
         if (!mounted ||
             generation != _enrichGeneration ||
             identity != widget.identity) {
@@ -525,9 +527,11 @@ class _PagedGridState extends State<_PagedGrid> {
             mainAxisExtent: tile + 64,
           );
         } else {
-          final base =
-              dramaGridDelegate(context, width, coverAspect: widget.coverAspect)
-                  as SliverGridDelegateWithFixedCrossAxisCount;
+          final base = dramaGridDelegate(
+            context,
+            width,
+            coverAspect: widget.coverAspect,
+          ) as SliverGridDelegateWithFixedCrossAxisCount;
           final tile = dramaTileWidth(
             context,
             width,
@@ -622,6 +626,11 @@ class _JavbusCard extends StatelessWidget {
                           radius: 999,
                           details: false,
                           exploreBlur: true,
+                          placeholder: InitialAvatar(
+                            name: actressDisplayName(drama.title),
+                            fontSize: 28,
+                          ),
+                          retryable: false,
                         ),
                       ),
                     ),
@@ -690,6 +699,11 @@ class _JavbusListRow extends StatelessWidget {
                   radius: 999,
                   details: false,
                   exploreBlur: true,
+                  placeholder: InitialAvatar(
+                    name: actressDisplayName(drama.title),
+                    fontSize: 20,
+                  ),
+                  retryable: false,
                 ),
               ),
             )
@@ -821,9 +835,8 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
     var loggedIn = widget.store.loginSavedAt(javbusSourceId) != null;
     var expired = false;
     try {
-      final result = await AppScope.of(
-        context,
-      ).repository.sourceAccount(javbusSourceId, '', const {});
+      final result = await AppScope.of(context).repository
+          .sourceAccount(javbusSourceId, '', const {});
       if (result['loggedIn'] is bool) {
         loggedIn = result['loggedIn'] == true;
       }
@@ -1289,9 +1302,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
       try {
         await syncJavbusApiToken(context, widget.store, javbusSourceId);
         if (!mounted) return;
-        final detail = await AppScope.of(
-          context,
-        ).repository.detail(widget.drama);
+        final detail = await AppScope.of(context).repository
+            .detail(widget.drama);
         if (mounted) setState(() => _detail = detail);
         unawaited(_backfillMedia(detail.drama));
         // 劇照空多數係連續開詳情觸發限流跌後備：背景隔
@@ -1301,9 +1313,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
             Future<void>.delayed(const Duration(seconds: 5), () async {
               if (!mounted) return;
               try {
-                final retry = await AppScope.of(
-                  context,
-                ).repository.detail(widget.drama);
+                final retry = await AppScope.of(context).repository
+                    .detail(widget.drama);
                 if (mounted && retry.drama.images.isNotEmpty) {
                   setState(() => _detail = retry);
                 }
@@ -1347,17 +1358,13 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
       return;
     }
     try {
-      final result = await AppScope.of(context).repository.sourceAccount(
-        javbusSourceId,
-        'avmedia',
-        {'code': code},
-      );
+      final result = await AppScope.of(context).repository
+          .sourceAccount(javbusSourceId, 'avmedia', {'code': code});
       // identity guard：連續開詳情，舊請求結果唔寫入新頁。
       if (!mounted || widget.drama.id != dramaId) return;
       final cover = '${result['cover'] ?? ''}';
       final images = [
-        for (final image in (result['images'] as List? ?? const []))
-          '$image',
+        for (final image in (result['images'] as List? ?? const [])) '$image',
       ].where((image) => image.isNotEmpty).toList();
       final trailer = '${result['trailerUrl'] ?? ''}';
       if (cover.isEmpty && images.isEmpty && trailer.isEmpty) return;
@@ -1426,257 +1433,258 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                 ),
               ),
               // fix25：日本AV 詳情收藏作品，同女優追蹤一樣
-          // 入 favorites/tracking 同步。
-          ListenableBuilder(
-            listenable: widget.store,
-            builder: (context, _) {
-              final saved = widget.store.isFavorite(drama.id);
-              return IconButton(
-                icon: Icon(
-                  saved
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                ),
-                tooltip: zh(saved ? '已收藏' : '收藏'),
-                onPressed: () => unawaited(
-                  widget.store.toggleFavorite(
-                    Drama(
-                      id: drama.id,
-                      source: drama.source,
-                      sourceId: drama.sourceId,
-                      title: drama.title,
-                      description: drama.description,
-                      cover: drama.cover,
-                      onlineDate: drama.onlineDate,
-                      tags: drama.tags,
-                      badge: drama.badge,
-                      remark: drama.remark,
+              // 入 favorites/tracking 同步。
+              ListenableBuilder(
+                listenable: widget.store,
+                builder: (context, _) {
+                  final saved = widget.store.isFavorite(drama.id);
+                  return IconButton(
+                    icon: Icon(
+                      saved
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
                     ),
+                    tooltip: zh(saved ? '已收藏' : '收藏'),
+                    onPressed: () => unawaited(
+                      widget.store.toggleFavorite(
+                        Drama(
+                          id: drama.id,
+                          source: drama.source,
+                          sourceId: drama.sourceId,
+                          title: drama.title,
+                          description: drama.description,
+                          cover: drama.cover,
+                          onlineDate: drama.onlineDate,
+                          tags: drama.tags,
+                          badge: drama.badge,
+                          remark: drama.remark,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              if (code.isNotEmpty)
+                Builder(
+                  builder: (buttonContext) => IconButton(
+                    icon: const Icon(Icons.swap_horiz_rounded),
+                    tooltip: zh('搜寻模组现有'),
+                    onPressed: () => _openVersions(buttonContext, code),
                   ),
                 ),
-              );
-            },
+            ],
           ),
-          if (code.isNotEmpty)
-            Builder(
-              builder: (buttonContext) => IconButton(
-                icon: const Icon(Icons.swap_horiz_rounded),
-                tooltip: zh('搜寻模组现有'),
-                onPressed: () => _openVersions(buttonContext, code),
-              ),
-            ),
-        ],
-      ),
-      body: detail == null
-          ? _error.isEmpty
-                // 載入中先出列表帶入嘅封面＋番號＋標題（骨架），
-                // 詳情數據返到先填欄位／劇照／演員，唔好成版
-                // spinner 等到齊先出（用戶回報詳情 load 好耐）。
-                ? ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                    children: [
-                      AspectRatio(
-                        aspectRatio: 800 / 536,
-                        child: DramaCover(drama: drama, details: false),
+          body: detail == null
+              ? _error.isEmpty
+                    // 載入中先出列表帶入嘅封面＋番號＋標題（骨架），
+                    // 詳情數據返到先填欄位／劇照／演員，唔好成版
+                    // spinner 等到齊先出（用戶回報詳情 load 好耐）。
+                    ? ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 800 / 536,
+                            child: DramaCover(drama: drama, details: false),
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            zhContent(drama.title),
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 24),
+                          const Center(child: CircularProgressIndicator()),
+                        ],
+                      )
+                    : Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(zh('载入失败')),
+                              const SizedBox(height: 8),
+                              // 顯示錯誤原文（網絡／驗證／內容／權益），
+                              // 唔好淨係「載入失敗」令用戶唔知咩事。
+                              Text(
+                                zh(_error),
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                              const SizedBox(height: 12),
+                              FilledButton(
+                                onPressed: () {
+                                  setState(() => _error = '');
+                                  unawaited(_load());
+                                },
+                                child: Text(zh('重试')),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 800 / 536,
+                      child: DramaCover(drama: drama, details: false),
+                    ),
+                    // 預告片掣：攞到站方公開預告片直鏈先出，字眼
+                    // 「預告片」（唔係立即播放，呢度冇正片播）。
+                    if (drama.trailerUrl.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: () => openPage<void>(
+                          context,
+                          (_) => _JavbusTrailerPage(drama: drama),
+                        ),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: Text(zh('预告片')),
                       ),
+                    ],
+                    if (drama.images.isNotEmpty) ...[
                       const SizedBox(height: 14),
                       Text(
-                        zhContent(drama.title),
-                        style: Theme.of(context).textTheme.titleMedium
+                        zh('剧照'),
+                        style: Theme.of(context).textTheme.titleSmall
                             ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      const SizedBox(height: 24),
-                      const Center(child: CircularProgressIndicator()),
-                    ],
-                  )
-                : Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(zh('载入失败')),
-                          const SizedBox(height: 8),
-                          // 顯示錯誤原文（網絡／驗證／內容／權益），
-                          // 唔好淨係「載入失敗」令用戶唔知咩事。
-                          Text(
-                            zh(_error),
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                                ),
-                          ),
-                          const SizedBox(height: 12),
-                          FilledButton(
-                            onPressed: () {
-                              setState(() => _error = '');
-                              unawaited(_load());
-                            },
-                            child: Text(zh('重试')),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-              children: [
-                AspectRatio(
-                  aspectRatio: 800 / 536,
-                  child: DramaCover(drama: drama, details: false),
-                ),
-                // 預告片掣：攞到站方公開預告片直鏈先出，字眼
-                // 「預告片」（唔係立即播放，呢度冇正片播）。
-                if (drama.trailerUrl.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: () => openPage<void>(
-                      context,
-                      (_) => _JavbusTrailerPage(drama: drama),
-                    ),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: Text(zh('预告片')),
-                  ),
-                ],
-                if (drama.images.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Text(
-                    zh('剧照'),
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    height: 110,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: drama.images.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 10),
-                      itemBuilder: (context, index) => InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () => openPage<void>(
-                          context,
-                          (_) => _JavbusStillsPage(
-                            drama: drama,
-                            images: drama.images,
-                            initial: index,
-                          ),
-                        ),
-                        child: AspectRatio(
-                          aspectRatio: 800 / 536,
-                          child: DramaCover(
-                            drama: Drama(
-                              id: '${drama.id}:still:$index',
-                              source: drama.source,
-                              sourceId: drama.sourceId,
-                              title: drama.title,
-                              cover: drama.images[index],
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: 110,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: drama.images.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 10),
+                          itemBuilder: (context, index) => InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => openPage<void>(
+                              context,
+                              (_) => _JavbusStillsPage(
+                                drama: drama,
+                                images: drama.images,
+                                initial: index,
+                              ),
                             ),
-                            details: false,
+                            child: AspectRatio(
+                              aspectRatio: 800 / 536,
+                              child: DramaCover(
+                                drama: Drama(
+                                  id: '${drama.id}:still:$index',
+                                  source: drama.source,
+                                  sourceId: drama.sourceId,
+                                  title: drama.title,
+                                  cover: drama.images[index],
+                                ),
+                                details: false,
+                              ),
+                            ),
                           ),
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 14),
+                    Text(
+                      zhContent(drama.title),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Text(
-                  zhContent(drama.title),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                for (final row in parseJavbusDescription(drama.description))
-                  if (row.value.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    const SizedBox(height: 12),
+                    for (final row in parseJavbusDescription(drama.description))
+                      if (row.value.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (row.label.isNotEmpty)
+                                SizedBox(
+                                  width: 84,
+                                  child: Text(
+                                    zhContent(row.label),
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              Expanded(child: Text(zhContent(row.value))),
+                            ],
+                          ),
+                        ),
+                    ..._refSections(context, drama),
+                    if (detail.cast.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        zh('演员'),
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 12,
                         children: [
-                          if (row.label.isNotEmpty)
-                            SizedBox(
-                              width: 84,
-                              child: Text(
-                                zhContent(row.label),
-                                style: TextStyle(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
+                          for (final member in detail.cast)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: member.actor.isEmpty
+                                  ? null
+                                  : () => openPage<void>(
+                                      context,
+                                      (_) => JavbusActressPage(
+                                        store: widget.store,
+                                        sourceId: member.actor.startsWith('av-')
+                                            ? javbusSourceId
+                                            : javbusSourceId,
+                                        actressId: member.actor,
+                                        name: member.name,
+                                        avatar: member.avatar,
+                                      ),
+                                    ),
+                              child: SizedBox(
+                                width: 84,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      width: 60,
+                                      height: 60,
+                                      child: _ActressAvatar(
+                                        store: widget.store,
+                                        actressId: member.actor,
+                                        name: member.name,
+                                        avatar: member.avatar,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      zhContent(
+                                        actressDisplayName(member.name),
+                                      ),
+                                      maxLines: 2,
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
-                          Expanded(child: Text(zhContent(row.value))),
                         ],
                       ),
-                    ),
-                ..._refSections(context, drama),
-                if (detail.cast.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    zh('演员'),
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 12,
-                    children: [
-                      for (final member in detail.cast)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: member.actor.isEmpty
-                              ? null
-                              : () => openPage<void>(
-                                  context,
-                                  (_) => JavbusActressPage(
-                                    store: widget.store,
-                                    sourceId: member.actor.startsWith('av-')
-                                        ? javbusSourceId
-                                        : javbusSourceId,
-                                    actressId: member.actor,
-                                    name: member.name,
-                                    avatar: member.avatar,
-                                  ),
-                                ),
-                          child: SizedBox(
-                            width: 84,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                SizedBox(
-                                  width: 60,
-                                  height: 60,
-                                  child: _ActressAvatar(
-                                    store: widget.store,
-                                    actressId: member.actor,
-                                    name: member.name,
-                                    avatar: member.avatar,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  zhContent(actressDisplayName(member.name)),
-                                  maxLines: 2,
-                                  textAlign: TextAlign.center,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                     ],
-                  ),
-                ],
-              ],
-            ),
+                  ],
+                ),
         ),
       ),
     );
@@ -1706,9 +1714,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
         const SizedBox(height: 14),
         Text(
           zh(labels[kind] ?? kind),
-          style: Theme.of(
-            context,
-          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(context).textTheme.titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -1779,9 +1786,18 @@ String _trailerReferer(String url) {
   return 'https://javdb.com/';
 }
 
-/// 預告片播放頁（fix25）：完整控制（進度條／快退快進／
-/// 速度／全屏），同模組播放器一樣有得拖。FC2 官方 embed
-/// 行 WebView 官方播放器。唔入播放歷史、唔包正片。
+/// 預告片播放頁（fix26 重寫）：控制列係 Stack overlay 蓋喺
+/// 影片上面（舊版 Column 排喺影片下面，橫屏溢出跌出畫面，
+/// 全屏退出掣跟住跌走），排版跟橫屏播放器：時間條獨立全闊
+/// 一行、工具列第二行（ContainedSlider／playerTapAction／
+/// formatClock／PlayerGlassPill 共用零件，唔用 PlaybackSession，
+/// 唔入播放歷史）。點按跟 playerTapAction：控制隱藏時只顯示、
+/// 顯示時切換播放，3 秒自動隱藏（暫停／拖動時唔隱藏）。
+/// 方向行 AppDevice（setPlayerOrientation／releaseOrientation），
+/// 唔再直接 SystemChrome 四方向洩漏；返回先退全屏，dispose
+/// 必還原方向同系統 UI。FC2 官方 embed 用同一外框（黑底／
+/// 標題列／全屏掣），官方播放器控制換唔走，onLoadStop 注入
+/// JS 自動 click 官方播放掣，減少一次點擊；唔抽簽名串流。
 class _JavbusTrailerPage extends StatefulWidget {
   const _JavbusTrailerPage({required this.drama});
   final Drama drama;
@@ -1795,9 +1811,17 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   VideoController? _controller;
   String _error = '';
   var _fullscreen = false;
+  var _visible = true;
+  var _dragging = false;
+  double? _seekValue;
+  var _rate = 1.0;
+  Timer? _hideTimer;
 
   bool get _isEmbed =>
       widget.drama.trailerUrl.contains('adult.contents.fc2.com/embed/');
+
+  bool get _pinned =>
+      _dragging || _error.isNotEmpty || !(_player?.state.playing ?? false);
 
   @override
   void initState() {
@@ -1807,7 +1831,19 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     _player = player;
     _controller = VideoController(player);
     player.stream.error.listen((error) {
-      if (mounted && error.isNotEmpty) setState(() => _error = error);
+      if (mounted && error.isNotEmpty) {
+        setState(() => _error = error);
+        _show();
+      }
+    });
+    player.stream.playing.listen((playing) {
+      if (!mounted) return;
+      if (playing) {
+        _scheduleHide();
+      } else {
+        _hideTimer?.cancel();
+        if (!_visible) setState(() => _visible = true);
+      }
     });
     unawaited(
       player.open(
@@ -1817,15 +1853,22 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
         ),
       ),
     );
+    _scheduleHide();
   }
 
   @override
   void dispose() {
-    if (_fullscreen) {
+    _hideTimer?.cancel();
+    // 必還原：方向交返 AppDevice（跟手機模式／自動），
+    // 系統 UI 還原 edgeToEdge，桌面視窗退出全屏。
+    if (desktopPlatform) {
+      if (_fullscreen) unawaited(setWindowFullScreen(false));
+    } else {
+      unawaited(AppDevice.releaseOrientation());
       unawaited(
-        SystemChrome.setPreferredOrientations(DeviceOrientation.values),
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+            .catchError((Object _) {}),
       );
-      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
     final player = _player;
     if (player != null) unawaited(player.dispose());
@@ -1833,150 +1876,423 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   }
 
   Future<void> _toggleFullscreen() async {
-    _fullscreen = !_fullscreen;
-    if (_fullscreen) {
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    } else {
-      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    final target = !_fullscreen;
+    setState(() => _fullscreen = target);
+    _show();
+    if (desktopPlatform) {
+      await setWindowFullScreen(target);
+      return;
     }
-    if (mounted) setState(() {});
+    if (target) {
+      await AppDevice.setPlayerOrientation(PlayerOrientation.landscape);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
+          .catchError((Object _) {});
+    } else {
+      await AppDevice.releaseOrientation();
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+          .catchError((Object _) {});
+    }
   }
 
-  String _fmt(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return d.inHours > 0 ? '${d.inHours}:$m:$sec' : '$m:$sec';
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || _pinned || !_visible) return;
+      setState(() => _visible = false);
+    });
   }
 
-  Widget _controls(Player player) {
+  void _show() {
+    if (!_visible && mounted) setState(() => _visible = true);
+    _scheduleHide();
+  }
+
+  /// 點按畫面（非按鈕位置）跟模組播放器同一規則。
+  void _singleTap() {
+    final player = _player;
+    if (player == null) return;
+    final action = playerTapAction(controlsVisible: _visible || _pinned);
+    _show();
+    if (action == PlayerTapAction.togglePlayback) {
+      unawaited(player.playOrPause());
+    }
+  }
+
+  void _seekBy(Duration offset) {
+    final player = _player;
+    if (player == null) return;
+    final duration = player.state.duration;
+    if (duration <= Duration.zero) return;
+    var target = player.state.position + offset;
+    if (target < Duration.zero) target = Duration.zero;
+    if (target > duration) target = duration;
+    unawaited(player.seek(target));
+    _show();
+  }
+
+  Widget _iconButton(
+    IconData icon,
+    String label,
+    VoidCallback? onPressed, {
+    double iconSize = 26,
+  }) => IconButton(
+    icon: Icon(icon, color: Colors.white, size: iconSize),
+    tooltip: zh(label),
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      fixedSize: const Size.square(44),
+      padding: EdgeInsets.zero,
+    ),
+  );
+
+  Widget _progress(Player player) {
     return StreamBuilder<Duration>(
       stream: player.stream.position,
       initialData: player.state.position,
       builder: (context, snapshot) {
-        final position = snapshot.data ?? Duration.zero;
         final duration = player.state.duration;
-        final maxMs = duration.inMilliseconds.toDouble();
-        return Container(
-          color: Colors.black54,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Row(
-            children: [
-              StreamBuilder<bool>(
-                stream: player.stream.playing,
-                initialData: player.state.playing,
-                builder: (context, playing) => IconButton(
-                  icon: Icon(
-                    playing.data == true
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                  ),
-                  onPressed: () => unawaited(player.playOrPause()),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.replay_10_rounded, color: Colors.white),
-                onPressed: () => unawaited(
-                  player.seek(position - const Duration(seconds: 10)),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.forward_10_rounded, color: Colors.white),
-                onPressed: () => unawaited(
-                  player.seek(position + const Duration(seconds: 10)),
-                ),
-              ),
-              Text(
-                '${_fmt(position)} / ${_fmt(duration)}',
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-              Expanded(
-                child: Slider(
-                  value: maxMs <= 0
-                      ? 0
-                      : position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble(),
-                  max: maxMs <= 0 ? 1 : maxMs,
-                  onChanged: maxMs <= 0
-                      ? null
-                      : (value) => unawaited(
-                          player.seek(Duration(milliseconds: value.toInt())),
-                        ),
-                ),
-              ),
-              PopupMenuButton<double>(
-                icon: const Icon(Icons.speed_rounded, color: Colors.white),
-                onSelected: (rate) => unawaited(player.setRate(rate)),
-                itemBuilder: (_) => [
-                  for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                    PopupMenuItem(value: rate, child: Text('${rate}x')),
-                ],
-              ),
-              IconButton(
-                icon: Icon(
-                  _fullscreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  color: Colors.white,
-                ),
-                onPressed: () => unawaited(_toggleFullscreen()),
-              ),
-            ],
+        final max = duration.inMilliseconds > 0
+            ? duration.inMilliseconds.toDouble()
+            : 1.0;
+        final position =
+            (_seekValue ??
+                    (snapshot.data ?? Duration.zero).inMilliseconds.toDouble())
+                .clamp(0.0, max);
+        final colors = Theme.of(context).colorScheme;
+        return SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            padding: EdgeInsets.zero,
+            activeTrackColor: colors.primary,
+            thumbColor: colors.primary,
+            inactiveTrackColor: Colors.white.withValues(alpha: .25),
+            secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+            overlayShape: SliderComponentShape.noOverlay,
+            trackShape: const RoundedRectSliderTrackShape(),
+          ),
+          child: ContainedSlider(
+            slider: Slider(
+              value: position,
+              max: max,
+              secondaryTrackValue: player.state.buffer.inMilliseconds
+                  .toDouble()
+                  .clamp(0.0, max),
+              semanticFormatterCallback: (value) =>
+                  formatClock(Duration(milliseconds: value.round())),
+              onChangeStart: duration <= Duration.zero
+                  ? null
+                  : (value) {
+                      _hideTimer?.cancel();
+                      setState(() {
+                        _dragging = true;
+                        _seekValue = value;
+                      });
+                    },
+              onChanged: duration <= Duration.zero
+                  ? null
+                  : (value) => setState(() => _seekValue = value),
+              onChangeEnd: (value) {
+                setState(() {
+                  _dragging = false;
+                  _seekValue = null;
+                });
+                if (duration > Duration.zero) {
+                  unawaited(player.seek(Duration(milliseconds: value.round())));
+                }
+                _scheduleHide();
+              },
+            ),
           ),
         );
       },
     );
   }
 
+  Widget _toolbar(Player player) {
+    return PlayerGlassPill(
+      radius: 18,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          StreamBuilder<bool>(
+            stream: player.stream.playing,
+            initialData: player.state.playing,
+            builder: (context, playing) => _iconButton(
+              playing.data == true
+                  ? Icons.pause_rounded
+                  : Icons.play_arrow_rounded,
+              playing.data == true ? '暂停' : '播放',
+              () {
+                unawaited(player.playOrPause());
+                _show();
+              },
+              iconSize: 30,
+            ),
+          ),
+          _iconButton(
+            Icons.replay_10_rounded,
+            '快退 10 秒',
+            () => _seekBy(const Duration(seconds: -10)),
+          ),
+          _iconButton(
+            Icons.forward_10_rounded,
+            '快进 10 秒',
+            () => _seekBy(const Duration(seconds: 10)),
+          ),
+          const SizedBox(width: 4),
+          StreamBuilder<Duration>(
+            stream: player.stream.position,
+            initialData: player.state.position,
+            builder: (context, snapshot) {
+              final position = _seekValue != null
+                  ? Duration(milliseconds: _seekValue!.round())
+                  : snapshot.data ?? Duration.zero;
+              return Text(
+                '${formatClock(position)} / '
+                '${formatClock(player.state.duration)}',
+                maxLines: 1,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: .86),
+                  fontSize: 13,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              );
+            },
+          ),
+          const Spacer(),
+          PopupMenuButton<double>(
+            tooltip: zh('倍速'),
+            initialValue: _rate,
+            onOpened: () => _hideTimer?.cancel(),
+            onCanceled: _scheduleHide,
+            onSelected: (rate) {
+              setState(() => _rate = rate);
+              unawaited(player.setRate(rate));
+              _show();
+            },
+            itemBuilder: (_) => [
+              for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+                PopupMenuItem(value: rate, child: Text('${rate}x')),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Text(
+                '${_rate}x',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          _iconButton(
+            _fullscreen
+                ? Icons.fullscreen_exit_rounded
+                : Icons.fullscreen_rounded,
+            _fullscreen ? '退出全屏' : '全屏',
+            () => unawaited(_toggleFullscreen()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _controlsOverlay(Player player) {
+    final shown = _visible || _pinned;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: IgnorePointer(
+        ignoring: !shown,
+        child: AnimatedOpacity(
+          opacity: shown ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Colors.transparent, Color(0xB3000000)],
+              ),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 24, 12, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 時間條獨立全闊一行，工具列第二行，
+                    // 同橫屏播放器排版一致，唔再擠同一行。
+                    SizedBox(height: 28, child: _progress(player)),
+                    _toolbar(player),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fullscreenBack() {
+    final shown = _visible || _pinned || _isEmbed;
+    return Positioned(
+      left: 4,
+      top: 0,
+      child: SafeArea(
+        bottom: false,
+        child: IgnorePointer(
+          ignoring: !shown,
+          child: AnimatedOpacity(
+            opacity: shown ? 1 : 0,
+            duration: const Duration(milliseconds: 180),
+            child: _iconButton(
+              Icons.arrow_back_rounded,
+              '返回',
+              () => unawaited(_toggleFullscreen()),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// FC2 官方 embed 冇 autoplay 參數／API，串流簽名唔抽；
+  /// 載入完注入 JS poll 官方播放掣並自動 click，減少一次
+  /// 點擊。官方控制列換唔走，播放／進度仍係官方 player。
+  Future<void> _autoplayEmbed(InAppWebViewController controller) async {
+    try {
+      await controller.evaluateJavascript(
+        source: '''
+(function () {
+  var tries = 0;
+  var timer = setInterval(function () {
+    tries++;
+    var button = document.querySelector(
+      '.fc2-video-icon_play, .fc2-video-button');
+    if (button) {
+      button.click();
+      clearInterval(timer);
+    } else if (tries > 40) {
+      clearInterval(timer);
+    }
+  }, 250);
+})();
+''',
+      );
+    } catch (_) {
+      // 注入失敗就維持官方播放掣俾用戶自己撳，唔死頁。
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final Widget body;
     if (_isEmbed) {
-      return Scaffold(
-        appBar: AppBar(title: Text(zh('预告片'))),
-        body: InAppWebView(
-          initialUrlRequest: URLRequest(
-            url: WebUri(widget.drama.trailerUrl),
+      body = Stack(
+        fit: StackFit.expand,
+        children: [
+          InAppWebView(
+            initialUrlRequest: URLRequest(url: WebUri(widget.drama.trailerUrl)),
+            initialSettings: InAppWebViewSettings(
+              javaScriptEnabled: true,
+              domStorageEnabled: true,
+              mediaPlaybackRequiresUserGesture: false,
+              allowsInlineMediaPlayback: true,
+            ),
+            onLoadStop: (controller, url) =>
+                unawaited(_autoplayEmbed(controller)),
           ),
-          initialSettings: InAppWebViewSettings(
-            javaScriptEnabled: true,
-            domStorageEnabled: true,
-            mediaPlaybackRequiresUserGesture: false,
-            allowsInlineMediaPlayback: true,
+          if (_fullscreen) _fullscreenBack(),
+          if (_fullscreen)
+            Positioned(
+              right: 4,
+              bottom: 0,
+              child: SafeArea(
+                top: false,
+                child: _iconButton(
+                  Icons.fullscreen_exit_rounded,
+                  '退出全屏',
+                  () => unawaited(_toggleFullscreen()),
+                ),
+              ),
+            ),
+        ],
+      );
+    } else if (_error.isNotEmpty) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            zh('预告片播放失败'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white),
           ),
         ),
       );
-    }
-    final player = _player!;
-    return Scaffold(
-      appBar: _fullscreen ? null : AppBar(title: Text(zh('预告片'))),
-      backgroundColor: Colors.black,
-      body: Center(
-        child: _error.isEmpty
-            ? Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  AspectRatio(
-                    aspectRatio: 16 / 9,
+    } else {
+      final player = _player!;
+      body = LayoutBuilder(
+        builder: (context, constraints) {
+          // 影片按可用空間 fit（16:9 contain），控制列
+          // overlay 蓋上面，橫屏唔再溢出跌出畫面。
+          final width = constraints.maxWidth;
+          final height = constraints.maxHeight;
+          final videoWidth = width < height * 16 / 9 ? width : height * 16 / 9;
+          final videoHeight = videoWidth * 9 / 16;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _singleTap,
+                child: Center(
+                  child: SizedBox(
+                    width: videoWidth,
+                    height: videoHeight,
                     child: Video(
                       controller: _controller!,
                       controls: NoVideoControls,
                     ),
                   ),
-                  _controls(player),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  zh('预告片播放失败'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white),
                 ),
               ),
+              if (_fullscreen) _fullscreenBack(),
+              _controlsOverlay(player),
+            ],
+          );
+        },
+      );
+    }
+    return PopScope(
+      // 全屏時返回先退全屏，唔直接離開頁面。
+      canPop: !_fullscreen,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _fullscreen) unawaited(_toggleFullscreen());
+      },
+      child: Scaffold(
+        appBar: _fullscreen
+            ? null
+            : AppBar(
+                backgroundColor: Colors.black,
+                foregroundColor: Colors.white,
+                title: Text(zh('预告片')),
+                actions: [
+                  if (_isEmbed)
+                    _iconButton(
+                      Icons.fullscreen_rounded,
+                      '全屏',
+                      () => unawaited(_toggleFullscreen()),
+                    ),
+                ],
+              ),
+        backgroundColor: Colors.black,
+        body: body,
       ),
     );
   }
@@ -2461,39 +2777,17 @@ class _ActressAvatarState extends State<_ActressAvatar> {
   @override
   Widget build(BuildContext context) {
     final avatar = _resolved.isNotEmpty ? _resolved : widget.avatar;
-    if (avatar.isEmpty) {
-      final colors = Theme.of(context).colorScheme;
-      final name = actressDisplayName(widget.name);
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              colors.primaryContainer.withValues(alpha: 0.55),
-              colors.primaryContainer.withValues(alpha: 0.3),
-            ],
-          ),
-          border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
-        ),
-        child: Center(
-          child: Text(
-            name.isEmpty ? '?' : String.fromCharCode(name.runes.first),
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              color: colors.onPrimaryContainer,
-            ),
-          ),
-        ),
-      );
-    }
+    // fix26：冇頭像／載入失敗一律首字佔位，唔出 movie 圖示
+    // 或者 refresh 掣扮 reload（詳情演員、追劇女優共用呢度）。
+    final initial = InitialAvatar(name: actressDisplayName(widget.name));
+    if (avatar.isEmpty) return initial;
     return ClipOval(
       child: DramaCover(
         drama: _actressDrama(widget.actressId, widget.name, avatar),
         radius: 999,
         details: false,
+        placeholder: initial,
+        retryable: false,
       ),
     );
   }
@@ -2674,9 +2968,8 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
                   zh('作品'),
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
               Expanded(
@@ -2898,44 +3191,32 @@ class JavbusFollowList extends StatelessWidget {
         if (follows.isEmpty) {
           return Center(child: Text(zh(all.isEmpty ? '尚未追踪女优' : '没有匹配的女优')));
         }
-        // 闊屏限寬置中，名跟頭像左對齊，唔好飛去右邊。
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: ListView.builder(
-              padding: EdgeInsets.fromLTRB(inset, 8, inset, 96),
+        // fix26：追劇日本AV女優頁改格仔排法，名喺頭像下面，
+        // 同女優 tab 一致；格仔由左排起，闊屏唔置中飛右。
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final form = AppScope.formFactorOf(context);
+            final width = constraints.maxWidth - inset * 2;
+            final target = form == FormFactor.television ? 128.0 : 96.0;
+            final columns = (width / target).floor().clamp(
+              form == FormFactor.phone ? 3 : 4,
+              form == FormFactor.phone ? 5 : 14,
+            );
+            final tile = (width - (columns - 1) * 12) / columns;
+            return GridView.builder(
+              padding: EdgeInsets.fromLTRB(inset, 12, inset, 96),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 16,
+                // 圓頭像（卡闊）＋名一行＋新作提示一行。
+                mainAxisExtent: tile + 64,
+              ),
               itemCount: follows.length,
               itemBuilder: (context, index) {
                 final follow = follows[index];
-                return ListTile(
-                  leading: SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: _ActressAvatar(
-                      store: store,
-                      actressId: follow.id,
-                      name: follow.name,
-                      avatar: follow.avatar,
-                    ),
-                  ),
-                  title: Text(
-                    zhContent(actressDisplayName(follow.name)),
-                    style: follow.hasNew
-                        ? const TextStyle(
-                            color: Colors.red,
-                            fontWeight: FontWeight.w700,
-                          )
-                        : null,
-                  ),
-                  subtitle: follow.hasNew
-                      ? Text(
-                          zh('有 ${follow.newSlugs.length} 部新作'),
-                          style: const TextStyle(color: Colors.red),
-                        )
-                      : null,
-                  trailing: follow.hasNew
-                      ? const Badge(label: Text('NEW'))
-                      : null,
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => openPage<void>(
                     context,
                     (_) => JavbusActressPage(
@@ -2946,10 +3227,56 @@ class JavbusFollowList extends StatelessWidget {
                       avatar: follow.avatar,
                     ),
                   ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Stack(
+                        children: [
+                          AspectRatio(
+                            aspectRatio: 1,
+                            child: _ActressAvatar(
+                              store: store,
+                              actressId: follow.id,
+                              name: follow.name,
+                              avatar: follow.avatar,
+                            ),
+                          ),
+                          if (follow.hasNew)
+                            const Positioned(
+                              right: 0,
+                              top: 0,
+                              child: Badge(label: Text('NEW')),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        zhContent(actressDisplayName(follow.name)),
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: follow.hasNew ? Colors.red : null,
+                        ),
+                      ),
+                      if (follow.hasNew)
+                        Text(
+                          zh('有 ${follow.newSlugs.length} 部新作'),
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.red,
+                            fontSize: 12,
+                          ),
+                        ),
+                    ],
+                  ),
                 );
               },
-            ),
-          ),
+            );
+          },
         );
       },
     );

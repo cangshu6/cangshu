@@ -13,7 +13,7 @@ import 'settings_rows.dart';
 
 const themeModes = {'light': '浅色', 'dark': '深色', 'system': '跟随系统'};
 
-const themeStyles = {'classic': '原版', 'neon': '新版（霓虹）'};
+const themeStyles = {'classic': '原版', 'neon': '霓虹'};
 
 const displayModes = {
   'auto': '自动识别设备',

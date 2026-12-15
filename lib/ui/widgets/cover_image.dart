@@ -90,6 +90,45 @@ class VipBadge extends StatelessWidget {
   );
 }
 
+/// 首字頭像佔位（fix26）：演員／女優冇頭像或者載入失敗時
+/// 顯示名第一個字，唔出 movie 圖示、唔出 refresh 掣扮 reload。
+/// 各頭像位置共用呢個 widget，樣式一致。
+class InitialAvatar extends StatelessWidget {
+  const InitialAvatar({super.key, required this.name, this.fontSize = 22});
+  final String name;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final trimmed = name.trim();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            colors.primaryContainer.withValues(alpha: 0.55),
+            colors.primaryContainer.withValues(alpha: 0.3),
+          ],
+        ),
+        border: Border.all(color: colors.primary.withValues(alpha: 0.35)),
+      ),
+      child: Center(
+        child: Text(
+          trimmed.isEmpty ? '?' : String.fromCharCode(trimmed.runes.first),
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w700,
+            color: colors.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class DramaCover extends StatelessWidget {
   const DramaCover({
     super.key,
@@ -99,6 +138,8 @@ class DramaCover extends StatelessWidget {
     this.rank,
     this.showScore = false,
     this.exploreBlur = false,
+    this.placeholder,
+    this.retryable = true,
   });
   final Drama drama;
   final double radius;
@@ -106,21 +147,31 @@ class DramaCover extends StatelessWidget {
   final bool exploreBlur;
   final bool showScore;
   final int? rank;
+
+  /// 自訂佔位（fix26）：頭像位置傳 InitialAvatar，冇圖／
+  /// 載入失敗都出首字，唔出預設 movie 圖示。
+  final Widget? placeholder;
+
+  /// false 時載入失敗直接出 placeholder，唔出 refresh 掣
+  /// （頭像位置用；自動重試亦一併停，見 CoverImage）。
+  final bool retryable;
   static const imagesDisabled = bool.fromEnvironment('DISABLE_REMOTE_IMAGES');
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final placeholder = ColoredBox(
-      color: colors.surfaceContainerHighest,
-      child: Center(
-        child: Icon(
-          Icons.movie_creation_outlined,
-          size: 36,
-          color: colors.onSurfaceVariant,
-        ),
-      ),
-    );
+    final placeholder =
+        this.placeholder ??
+        ColoredBox(
+          color: colors.surfaceContainerHighest,
+          child: Center(
+            child: Icon(
+              Icons.movie_creation_outlined,
+              size: 36,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        );
     Widget image = Stack(
       fit: StackFit.expand,
       children: [
@@ -131,6 +182,7 @@ class DramaCover extends StatelessWidget {
             drama: drama,
             repository: AppScope.of(context).repository,
             placeholder: placeholder,
+            retryable: retryable,
             // 潮流AV 等來源的縮圖是橫幅 DVD 封面（主體在右邊三分一），2:3 直身
             // 卡片置中裁切會切走主體；模組在 manifest 申報 coverAlign 後
             // 按申報方向裁切，顯示對應部分。其他來源的封面維持置中。

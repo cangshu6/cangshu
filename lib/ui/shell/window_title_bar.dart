@@ -92,9 +92,7 @@ class _WindowTitleBarState extends State<WindowTitleBar> with WindowListener {
     final next = switch (store.themeMode) {
       'light' => 'dark',
       'dark' => 'light',
-      _ => Theme.of(context).brightness == Brightness.dark
-          ? 'light'
-          : 'dark',
+      _ => Theme.of(context).brightness == Brightness.dark ? 'light' : 'dark',
     };
     unawaited(store.setThemeMode(next));
   }
@@ -107,93 +105,82 @@ class _WindowTitleBarState extends State<WindowTitleBar> with WindowListener {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final store = widget.store;
     return ColoredBox(
       color: theme.scaffoldBackgroundColor,
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: glassGradientOf(context),
-        border: Border(
-          bottom: BorderSide(color: glassBorderColor(context), width: 0.8),
-        ),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: SizedBox(
-          width: double.infinity,
-          height: 36,
-          child: Row(
-            children: [
-              const SizedBox(width: 12),
-              Container(
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      scheme.primary,
-                      scheme.primary.withValues(alpha: 0.78),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  size: 13,
-                  color: scheme.onPrimary,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                appName,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              Expanded(
-                child: GestureDetector(
-                  onDoubleTap: () => unawaited(_toggleMaximize()),
-                  child: const DragToMoveArea(child: SizedBox.expand()),
-                ),
-              ),
-              if (store != null)
-                _TitleBarButton(
-                  icon: switch (store.themeMode) {
-                    'light' => Icons.light_mode_outlined,
-                    'dark' => Icons.dark_mode_outlined,
-                    _ => theme.brightness == Brightness.dark
-                        ? Icons.dark_mode_outlined
-                        : Icons.light_mode_outlined,
-                  },
-                  tooltip: zh('主题'),
-                  onPressed: _toggleTheme,
-                ),
-              _TitleBarButton(
-                icon: Icons.remove,
-                tooltip: '最小化',
-                onPressed: () => unawaited(windowManager.minimize()),
-              ),
-              _TitleBarButton(
-                icon: _maximized
-                    ? Icons.filter_none_outlined
-                    : Icons.crop_square_outlined,
-                tooltip: _maximized ? zh('恢复') : '最大化',
-                onPressed: () => unawaited(_toggleMaximize()),
-              ),
-              _TitleBarButton(
-                icon: Icons.close,
-                tooltip: zh('关闭'),
-                danger: true,
-                onPressed: () => unawaited(windowManager.close()),
-              ),
-            ],
+          border: Border(
+            bottom: BorderSide(color: glassBorderColor(context), width: 0.8),
           ),
         ),
-      ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: SizedBox(
+            width: double.infinity,
+            height: 36,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(5),
+                  child: Image.asset(
+                    'assets/app_icon.png',
+                    width: 18,
+                    height: 18,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  appName,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Expanded(
+                  child: GestureDetector(
+                    onDoubleTap: () => unawaited(_toggleMaximize()),
+                    child: const DragToMoveArea(child: SizedBox.expand()),
+                  ),
+                ),
+                if (store != null)
+                  _TitleBarButton(
+                    icon: switch (store.themeMode) {
+                      'light' => Icons.light_mode_outlined,
+                      'dark' => Icons.dark_mode_outlined,
+                      _ =>
+                        theme.brightness == Brightness.dark
+                            ? Icons.dark_mode_outlined
+                            : Icons.light_mode_outlined,
+                    },
+                    tooltip: zh('主题'),
+                    onPressed: _toggleTheme,
+                  ),
+                _TitleBarButton(
+                  icon: Icons.remove,
+                  tooltip: '最小化',
+                  onPressed: () => unawaited(windowManager.minimize()),
+                ),
+                _TitleBarButton(
+                  icon: _maximized
+                      ? Icons.filter_none_outlined
+                      : Icons.crop_square_outlined,
+                  tooltip: _maximized ? zh('恢复') : '最大化',
+                  onPressed: () => unawaited(_toggleMaximize()),
+                ),
+                _TitleBarButton(
+                  icon: Icons.close,
+                  tooltip: zh('关闭'),
+                  danger: true,
+                  onPressed: () => unawaited(windowManager.close()),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -224,10 +211,9 @@ class _TitleBarButton extends StatelessWidget {
           padding: const WidgetStatePropertyAll(EdgeInsets.zero),
           shape: const WidgetStatePropertyAll(RoundedRectangleBorder()),
           foregroundColor: WidgetStateProperty.resolveWith(
-            (states) =>
-                danger && states.contains(WidgetState.hovered)
-                    ? Colors.white
-                    : scheme.onSurface,
+            (states) => danger && states.contains(WidgetState.hovered)
+                ? Colors.white
+                : scheme.onSurface,
           ),
           backgroundColor: WidgetStateProperty.resolveWith((states) {
             if (!states.contains(WidgetState.hovered)) {
