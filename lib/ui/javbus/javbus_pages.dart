@@ -786,7 +786,6 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
   // 死 chip；過期同未登入一樣收起，登入掣提示重新登入。
   bool? _loggedIn;
   var _loginExpired = false;
-  final _search = TextEditingController();
   final _gridKey = GlobalKey<_PagedGridState>();
 
   /// 直圖／橫圖設定鍵：跟模組目錄一樣按「站源|分類」記，
@@ -874,25 +873,6 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
     );
   }
 
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
-
-  void _submitSearch(String value) {
-    final text = value.trim();
-    if (text.isEmpty) return;
-    openPage<void>(
-      context,
-      (_) => JavbusSearchPage(
-        store: widget.store,
-        sourceId: widget.sourceId,
-        initialQuery: text,
-      ),
-    );
-  }
-
   Widget _chipRow(List<Widget> children) => Padding(
     padding: EdgeInsets.fromLTRB(_inset(context), 0, _inset(context), 8),
     child: SingleChildScrollView(
@@ -928,17 +908,8 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
     }
     final repository = AppScope.of(context).repository;
     final form = AppScope.formFactorOf(context);
-    final wide = form == FormFactor.pad || form == FormFactor.window;
-    // 頂部跟模組目錄同款：PageHeader 大標題＋圓形圖示掣＋內嵌
-    // 搜尋框「在 日本AV 中搜索」（寬屏喺標題列、手機全闊一行，
-    // 同模組 SourceBar 搜尋框同款 SearchField），下面
-    // CategoryTabs 分類 chips 橫碌，再下面 FilterBar 篩選面板。
-    final searchField = SearchField(
-      hint: '在 日本AV 中搜索',
-      controller: _search,
-      onSubmitted: _submitSearch,
-      letterKeyboard: widget.store.televisionKeyboard,
-    );
+    // fix25 第 12 樣：刪長條搜尋欄，淨留右上搜尋 icon
+    // 開搜尋頁；下面 CategoryTabs 分類 chips 橫碌。
     final blurOn = widget.store.blurAdultCoversFor(widget.sourceId);
     return AdultCoverBlurScope(
       enabled: blurOn,
@@ -1012,37 +983,19 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
                       onPressed: () =>
                           unawaited(_gridKey.currentState?.refresh()),
                     ),
-                  if (wide)
-                    SizedBox(
-                      width: MediaQuery.sizeOf(context).width >= 900
-                          ? 280
-                          : 216,
-                      child: searchField,
-                    )
-                  else
-                    BarButton(
-                      icon: Icons.search_rounded,
-                      tooltip: zh('在 日本AV 中搜索'),
-                      onPressed: () => openPage<void>(
-                        context,
-                        (_) => JavbusSearchPage(
-                          store: widget.store,
-                          sourceId: widget.sourceId,
-                        ),
+                  BarButton(
+                    icon: Icons.search_rounded,
+                    tooltip: zh('在 日本AV 中搜索'),
+                    onPressed: () => openPage<void>(
+                      context,
+                      (_) => JavbusSearchPage(
+                        store: widget.store,
+                        sourceId: widget.sourceId,
                       ),
                     ),
+                  ),
                 ],
               ),
-              if (!wide)
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    _inset(context),
-                    0,
-                    _inset(context),
-                    8,
-                  ),
-                  child: searchField,
-                ),
               Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: form == FormFactor.phone ? 0 : _inset(context),
