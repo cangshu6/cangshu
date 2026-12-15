@@ -513,7 +513,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   };
 
   List<AppTab> get _tabs => [
-    for (final tab in AppTab.values)
+    // fix25 第 15 樣：跟用戶拖拉排序嘅持久次序出。
+    for (final tab in [
+      for (final name in widget.store.tabOrder)
+        AppTab.values.firstWhere((tab) => tab.name == name),
+    ])
       if (tabInBar(
         available: _tabAvailable(tab),
         showInBar: switch (_stowable(tab)) {
@@ -523,6 +527,28 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ))
         tab,
   ];
+
+  /// 拖拉排序：可見 tab 新次序寫返全域 settings（同步），
+  /// 隱藏/收納 tab 保留原本相對位置，唔會唔見。
+  void _reorderTabs(int oldIndex, int newIndex) {
+    final visible = _tabs;
+    if (oldIndex < 0 ||
+        oldIndex >= visible.length ||
+        newIndex < 0 ||
+        newIndex >= visible.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final reordered = [...visible];
+    reordered.insert(newIndex, reordered.removeAt(oldIndex));
+    final visibleNames = visible.map((tab) => tab.name).toSet();
+    var next = 0;
+    final full = [
+      for (final name in widget.store.tabOrder)
+        visibleNames.contains(name) ? reordered[next++].name : name,
+    ];
+    unawaited(widget.store.setTabOrder(full).catchError((Object _) {}));
+  }
 
   void _select(AppTab tab) {
     if (!_tabs.contains(tab)) return;
@@ -756,6 +782,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                         neon: widget.store.themeStyle == 'neon',
                         selectedIndex: tabs.indexOf(_tab),
                         onSelected: (index) => _tap(tabs[index]),
+                        onReorder: _reorderTabs,
                         items: [
                           for (final tab in tabs)
                             FloatingTabItem(
@@ -869,6 +896,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
             expanded: expanded,
             badged: _badged,
             onSelect: _tap,
+            onReorder: _reorderTabs,
             onToggle: roomy
                 ? () => widget.store.setSideBarExpanded(!expanded)
                 : null,
@@ -948,6 +976,7 @@ class _SideBar extends StatefulWidget {
     required this.expanded,
     required this.badged,
     required this.onSelect,
+    this.onReorder,
     this.onToggle,
   });
   final List<AppTab> tabs;
@@ -955,6 +984,7 @@ class _SideBar extends StatefulWidget {
   final bool expanded;
   final Widget Function(AppTab tab, Widget icon) badged;
   final ValueChanged<AppTab> onSelect;
+  final void Function(int oldIndex, int newIndex)? onReorder;
   final VoidCallback? onToggle;
 
   @override
@@ -1024,15 +1054,62 @@ class _SideBarState extends State<_SideBar> {
                     ),
                   ),
                 ),
-                for (final tab in widget.tabs)
-                  _SideItem(
-                    tab: tab,
-                    selected: tab == widget.selected,
-                    expanded: expanded,
-                    metrics: metrics,
-                    badged: widget.badged,
-                    onTap: () => widget.onSelect(tab),
-                  ),
+                for (var i = 0; i < widget.tabs.length; i++)
+                  if (widget.onReorder == null)
+                    _SideItem(
+                      tab: widget.tabs[i],
+                      selected: widget.tabs[i] == widget.selected,
+                      expanded: expanded,
+                      metrics: metrics,
+                      badged: widget.badged,
+                      onTap: () => widget.onSelect(widget.tabs[i]),
+                    )
+                  else
+                    DragTarget<int>(
+                      onAcceptWithDetails: (details) {
+                        if (details.data != i) {
+                          widget.onReorder!(details.data, i);
+                        }
+                      },
+                      builder: (context, candidates, _) =>
+                          LongPressDraggable<int>(
+                            data: i,
+                            axis: Axis.vertical,
+                            feedback: Material(
+                              type: MaterialType.transparency,
+                              child: SizedBox(
+                                width: metrics.width - metrics.inset * 2,
+                                child: _SideItem(
+                                  tab: widget.tabs[i],
+                                  selected: widget.tabs[i] == widget.selected,
+                                  expanded: expanded,
+                                  metrics: metrics,
+                                  badged: widget.badged,
+                                  onTap: () {},
+                                ),
+                              ),
+                            ),
+                            childWhenDragging: Opacity(
+                              opacity: 0.35,
+                              child: _SideItem(
+                                tab: widget.tabs[i],
+                                selected: widget.tabs[i] == widget.selected,
+                                expanded: expanded,
+                                metrics: metrics,
+                                badged: widget.badged,
+                                onTap: () => widget.onSelect(widget.tabs[i]),
+                              ),
+                            ),
+                            child: _SideItem(
+                              tab: widget.tabs[i],
+                              selected: widget.tabs[i] == widget.selected,
+                              expanded: expanded,
+                              metrics: metrics,
+                              badged: widget.badged,
+                              onTap: () => widget.onSelect(widget.tabs[i]),
+                            ),
+                          ),
+                    ),
               ],
             ),
           ),

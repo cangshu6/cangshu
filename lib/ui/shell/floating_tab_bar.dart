@@ -14,12 +14,16 @@ class FloatingTabBar extends StatelessWidget {
     required this.items,
     required this.selectedIndex,
     required this.onSelected,
+    this.onReorder,
     this.neon = false,
   });
 
   final List<FloatingTabItem> items;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+
+  /// 長按拖拉排序（fix25）：oldIndex 拖去 newIndex。
+  final void Function(int oldIndex, int newIndex)? onReorder;
   final bool neon;
 
   static const double height = 58;
@@ -140,12 +144,57 @@ class FloatingTabBar extends StatelessWidget {
                             children: [
                               for (var i = 0; i < count; i++)
                                 Expanded(
-                                  child: _FloatingTab(
-                                    item: items[i],
-                                    selected: i == selectedIndex,
-                                    neon: neon,
-                                    onTap: () => onSelected(i),
-                                  ),
+                                  child: onReorder == null
+                                      ? _FloatingTab(
+                                          item: items[i],
+                                          selected: i == selectedIndex,
+                                          neon: neon,
+                                          onTap: () => onSelected(i),
+                                        )
+                                      : DragTarget<int>(
+                                          onAcceptWithDetails: (details) {
+                                            if (details.data != i) {
+                                              onReorder!(details.data, i);
+                                            }
+                                          },
+                                          builder: (context, candidates, _) =>
+                                              LongPressDraggable<int>(
+                                                data: i,
+                                                axis: Axis.horizontal,
+                                                feedback: Material(
+                                                  type: MaterialType
+                                                      .transparency,
+                                                  child: SizedBox(
+                                                    width: tabWidth,
+                                                    child: _FloatingTab(
+                                                      item: items[i],
+                                                      selected:
+                                                          i == selectedIndex,
+                                                      neon: neon,
+                                                      onTap: () {},
+                                                    ),
+                                                  ),
+                                                ),
+                                                childWhenDragging: Opacity(
+                                                  opacity: 0.35,
+                                                  child: _FloatingTab(
+                                                    item: items[i],
+                                                    selected:
+                                                        i == selectedIndex,
+                                                    neon: neon,
+                                                    onTap: () =>
+                                                        onSelected(i),
+                                                  ),
+                                                ),
+                                                child: _FloatingTab(
+                                                  item: items[i],
+                                                  selected:
+                                                      i == selectedIndex,
+                                                  neon: neon,
+                                                  onTap: () => onSelected(i),
+                                                ),
+                                              ),
+                                        ),
                                 ),
                             ],
                           ),

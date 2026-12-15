@@ -1319,6 +1319,32 @@ class LocalStore extends ChangeNotifier {
   bool get tabBarFollow => tabBarShown(StowableTab.follow);
   bool get tabBarJavbus => tabBarShown(StowableTab.javbus);
 
+  /// 底部 tab 次序（fix25 第 15 樣）：拖拉排序，存全域
+  /// settings 自動同步＋入備份。未知/重複名剔走，缺嘅
+  /// 按預設次序補返尾，唔會唔見 tab。
+  static const defaultTabOrder = [
+    'explore',
+    'maccms',
+    'live',
+    'follow',
+    'javbus',
+    'mine',
+  ];
+  List<String> get tabOrder {
+    final raw = _settings['tabOrder'];
+    final seen = <String>{};
+    return [
+      if (raw is List)
+        for (final name in raw)
+          if (name is String &&
+              defaultTabOrder.contains(name) &&
+              seen.add(name))
+            name,
+      for (final name in defaultTabOrder)
+        if (seen.add(name)) name,
+    ];
+  }
+
   /// 女優追蹤記錄：user settings list，自動同步（唔喺
   /// syncExcludedUserKeys）＋入備份 library 白名單。
   List<ActressFollow> get actressFollows => [
@@ -1891,6 +1917,8 @@ class LocalStore extends ChangeNotifier {
       _setting('showAdultContent', value);
   Future<void> setTabBarShown(StowableTab tab, bool value) =>
       _setting(stowSettingKey(tab), value);
+  Future<void> setTabOrder(List<String> order) =>
+      _setting('tabOrder', order);
   Future<void> setUseBundledFont(bool value) =>
       _setting('useBundledFont', value);
   Future<void> setComicReadMode(String value) =>
@@ -2363,6 +2391,7 @@ class LocalStore extends ChangeNotifier {
       'tabBarLive': tabBarLive,
       'tabBarFollow': tabBarFollow,
       'tabBarJavbus': tabBarJavbus,
+      'tabOrder': tabOrder,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
