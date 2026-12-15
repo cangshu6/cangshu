@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"sort"
 	"strings"
 	"sync"
@@ -117,8 +119,15 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 	if isJavBusSource(source) {
 		if parsed, err := url.Parse(address); err == nil {
 			host := strings.ToLower(parsed.Hostname())
-			if host == "javbus.com" || strings.HasSuffix(host, ".javbus.com") {
+			switch {
+			case host == "javbus.com" || strings.HasSuffix(host, ".javbus.com"):
 				return "https://www.javbus.com/"
+			case strings.HasSuffix(host, ".dmm.co.jp"):
+				return "https://www.dmm.co.jp/"
+			case strings.HasSuffix(host, "caribbeancom.com"):
+				return "https://www.caribbeancom.com/"
+			case strings.HasSuffix(host, "1pondo.tv"):
+				return "https://www.1pondo.tv/"
 			}
 		}
 		return "https://javdb.com/"
@@ -164,6 +173,143 @@ func javbusCoverFallback(address string) string {
 	return ""
 }
 
+// ---- fix11 官網封面（DMM pl.jpg，無水印） ----
+// cid 候選 template 同 JS 劇照嗰邊一致（javbus/main.js
+// DMM_CID_TEMPLATES）：番號 -> cid 構造，逐個下載 pl.jpg
+// 驗大小（pics.dmm 對不存在嘅圖回 200＋2732 bytes
+// placeholder，>10000 先算真封面）。prefix 命中 template
+// 記入記憶體，之後同前綴第一候選即中，列表唔使逐張查
+// 詳情頁。實測 2026-12-15 有碼頭版 40 部命中 35 部
+// （87.5%），連 SDHS-061/SSIS-497/ABW-001/MVG-184 共
+// 44 部命中 39 部；唔中跌返 JavDB 圖，唔出錯圖。
+var dmmCidTemplates = []struct {
+	prefix string
+	pad    int
+}{
+	{"", 5}, {"1", 5}, {"118", 3}, {"55", 5}, {"300", 5},
+	{"", 3}, {"1", 3}, {"118", 5}, {"107", 5}, {"433", 5},
+	{"13", 5}, {"84", 5},
+}
+
+var javbusCodePattern = regexp.MustCompile(`^([A-Za-z]+)-?(\d+)([A-Za-z]*)$`)
+
+var dmmPrefixTemplateMu sync.Mutex
+var dmmPrefixTemplate = map[string]int{}
+
+func dmmCoverCandidates(code string) []string {
+	match := javbusCodePattern.FindStringSubmatch(strings.TrimSpace(code))
+	if match == nil {
+		return nil
+	}
+	prefix := strings.ToLower(match[1])
+	num, err := strconv.Atoi(match[2])
+	if err != nil {
+		return nil
+	}
+	suffix := strings.ToLower(match[3])
+	order := make([]int, len(dmmCidTemplates))
+	for i := range order {
+		order[i] = i
+	}
+	dmmPrefixTemplateMu.Lock()
+	learned, ok := dmmPrefixTemplate[prefix]
+	dmmPrefixTemplateMu.Unlock()
+	if ok {
+		reordered := []int{learned}
+		for _, index := range order {
+			if index != learned {
+				reordered = append(reordered, index)
+			}
+		}
+		order = reordered
+	}
+	seen := map[string]bool{}
+	var candidates []string
+	for _, index := range order {
+		template := dmmCidTemplates[index]
+		digits := strconv.Itoa(num)
+		for len(digits) < template.pad {
+			digits = "0" + digits
+		}
+		cid := template.prefix + prefix + digits + suffix
+		if !seen[cid] {
+			seen[cid] = true
+			candidates = append(candidates, cid)
+		}
+	}
+	return candidates
+}
+
+func rememberDmmTemplate(code, cid string) {
+	match := javbusCodePattern.FindStringSubmatch(strings.TrimSpace(code))
+	if match == nil {
+		return
+	}
+	prefix := strings.ToLower(match[1])
+	num, _ := strconv.Atoi(match[2])
+	suffix := strings.ToLower(match[3])
+	for index, template := range dmmCidTemplates {
+		digits := strconv.Itoa(num)
+		for len(digits) < template.pad {
+			digits = "0" + digits
+		}
+		if template.prefix+prefix+digits+suffix == cid {
+			dmmPrefixTemplateMu.Lock()
+			dmmPrefixTemplate[prefix] = index
+			dmmPrefixTemplateMu.Unlock()
+			return
+		}
+	}
+}
+
+// downloadOfficialCover 只處理有碼封面：原封面 host 係
+// JavDB/JavBus 先換官網；劇照（id 帶 :still: 或 host 已係
+// 官網）同女優頭像唔換。無碼日期型番號同番號唔同製作商
+// 係唔同作品，列表冇製作商資料唔估，詳情封面由 JS 按
+// 製作商換官網（Caribbeancom/一本道）。
+func (cache *nativeCoverCache) downloadOfficialCover(ctx context.Context, drama LibraryDrama) ([]byte, error) {
+	if !isJavBusSource(canonicalProviderSource(drama.Source)) &&
+		!isJavBusSource(SourceFromDramaID(drama.ID)) {
+		return nil, errors.New("not javbus")
+	}
+	if strings.Contains(drama.ID, ":still:") {
+		return nil, errors.New("still")
+	}
+	parsed, err := url.Parse(drama.Cover)
+	if err != nil {
+		return nil, err
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "c0.jdbstatic.com" && host != "javbus.com" &&
+		!strings.HasSuffix(host, ".javbus.com") &&
+		!strings.HasSuffix(host, ".jdbstatic.com") {
+		return nil, errors.New("already official or unknown host")
+	}
+	code := strings.Split(drama.SourceID, "|")[0]
+	if javbusCodePattern.FindStringSubmatch(code) == nil {
+		code = drama.Remark
+	}
+	if javbusCodePattern.FindStringSubmatch(code) == nil {
+		code = drama.Badge
+	}
+	candidates := dmmCoverCandidates(code)
+	if len(candidates) == 0 {
+		return nil, errors.New("no code")
+	}
+	for _, cid := range candidates {
+		address := "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "pl.jpg"
+		data, downloadErr := cache.download(ctx, address, "https://www.dmm.co.jp/")
+		if downloadErr == nil && len(data) > 10000 {
+			rememberDmmTemplate(code, cid)
+			return data, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, errors.New("official cover not found")
+}
+
 func ValidNativeCoverURL(address *url.URL) bool {
 	return address != nil && (address.Scheme == "https" || address.Scheme == "http") && address.Hostname() != "" && address.User == nil
 }
@@ -184,9 +330,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
 	keyVersion := ""
 	if isJavBusSource(source) {
-		// v3：無碼封面改用 /imgs/cover 大圖（fix10），舊
-		// placeholder／錯圖快取唔好再用。
-		keyVersion = "\x00javbus-cover-v3"
+		// v4：有碼封面改官網 DMM pl.jpg 無水印（fix11），舊
+		// JavDB 水印封面快取唔好再用。
+		keyVersion = "\x00javbus-cover-v4"
 	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])
@@ -240,11 +386,18 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 	case cache.slots <- struct{}{}:
 		cancelQueue()
 		ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
-		// 封面直接下載原圖（日本AV 用 JavDB 圖，帶水印照用）：
-		// 用戶決定唔再查無水印圖——之前每張封面要先 fetch
-		// JavBus 詳情頁搵大圖先下載，列表封面逐張串行等，
-		// 詳情封面亦慢；無碼日期型番號 id 撞名仲有錯圖風險。
-		data, err = cache.download(ctx, drama.Cover, referer)
+		// fix11 官網封面：有碼按番號構造 DMM pl.jpg 直鏈直接
+		// 下載驗證（唔查詳情頁、唔 block 列表；封面本身係
+		// 背景 8 路平行載入，候選命中即用，placeholder 得
+		// 2732 bytes 驗大小剔走）。之前無水印查詢慢係逐張
+		// fetch JavBus 詳情頁；今次係構造直鏈＋prefix
+		// template 學習快取，多數第一候選即中。官網冇先
+		// 跌返 JavDB/JavBus 原封面。
+		if official, officialErr := cache.downloadOfficialCover(ctx, drama); officialErr == nil {
+			data, err = official, nil
+		} else {
+			data, err = cache.download(ctx, drama.Cover, referer)
+		}
 		if err != nil {
 			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
 			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {

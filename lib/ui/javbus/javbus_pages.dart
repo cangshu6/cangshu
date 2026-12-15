@@ -1391,6 +1391,18 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
   }
 }
 
+/// 預告片 Referer 按官網 host 揀（fix11 官網直鏈優先，
+/// JavDB 公開直鏈後備）。
+String _trailerReferer(String url) {
+  final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+  if (host.endsWith('.dmm.co.jp')) return 'https://www.dmm.co.jp/';
+  if (host.endsWith('caribbeancom.com')) {
+    return 'https://www.caribbeancom.com/';
+  }
+  if (host.endsWith('1pondo.tv')) return 'https://www.1pondo.tv/';
+  return 'https://javdb.com/';
+}
+
 /// 預告片播放頁：播站方公開預告片直鏈（mp4/m3u8），
 /// 唔入播放歷史、唔包正片。
 class _JavbusTrailerPage extends StatefulWidget {
@@ -1416,7 +1428,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
       _player.open(
         Media(
           widget.drama.trailerUrl,
-          httpHeaders: const {'Referer': 'https://javdb.com/'},
+          httpHeaders: {'Referer': _trailerReferer(widget.drama.trailerUrl)},
         ),
       ),
     );

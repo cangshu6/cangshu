@@ -38,7 +38,12 @@ func javBusModule() (*jsModule, error) {
 		API:         moduleAPIVersion,
 		// allowsHost 係 exact match：www.javbus.com 必須逐字申報，
 		// 淨係 javbus.com 會擋晒所有 fetch。
-		Hosts:             []string{"javbus.com", "www.javbus.com", "javdb.com", "javdb581.com", "javdb582.com", "c0.jdbstatic.com"},
+		Hosts: []string{"javbus.com", "www.javbus.com", "javdb.com", "javdb581.com", "javdb582.com", "c0.jdbstatic.com",
+			// fix11 官網直鏈：DMM 劇照/預告片探測、無碼製作商官網。
+			"pics.dmm.co.jp", "awsimgsrc.dmm.co.jp", "api.video.dmm.co.jp",
+			"cc3001.dmm.co.jp", "tencc3001.dmm.co.jp",
+			"www.caribbeancom.com", "smovie.caribbeancom.com",
+			"www.1pondo.tv", "smovie.1pondo.tv"},
 		Capabilities:      []string{"search", "metadata"},
 		Adult:             &adult,
 		AllowEmptyCatalog: true,

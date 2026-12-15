@@ -1029,6 +1029,9 @@ function detail(sourceId) {
     }
     throw new Error("找不到这部作品，请稍后再试");
   }
+  // fix11 官網優先：封面（無碼）/劇照/預告片行官網直鏈，
+  // 官網冇先跌返下面跨源後備。
+  applyOfficialMedia(sid, parsed);
   // 劇照跨源後備：用戶實測 10 套有 8 套冇劇照——主源詳情
   // 攞到但劇照空（版式變／該源冇劇照）時，試另一源同一部
   // 嘅劇照補返，唔好成版冇劇照。只補 images/trailer，
@@ -1765,5 +1768,289 @@ function b64urlDecode(value) {
     return decodeURIComponent(escape(bytes));
   } catch (error) {
     return bytes;
+  }
+}
+
+// ---------- 官網直鏈（fix11）：封面/劇照/預告片 ----------
+// JavDB 劇照 host 係 c0.jdbstatic.com（JavDB 自家 CDN，帶水印、
+// 連打觸發限流），唔係官網 CDN。fix11 改官網優先：
+// 有碼 DMM/FANZA：劇照 pics.dmm.co.jp/digital/video/<cid>/
+// <cid>jp-<n>.jpg（海外可載、無水印、唔經 JavDB）；cid 由番號
+// 構造候選逐個 HEAD 驗證——pics.dmm 對不存在嘅圖都回 200＋
+// 2732 bytes placeholder，必須驗 Content-Length >10000 先算真
+// 圖（實測 2026-12-15：START-690 cid=1start00690 劇照 20 張、
+// SDHS-061 cid=1sdhs00061 5 張、SSIS-497 10 張）。預告片經
+// DMM 官網公開 GraphQL（api.video.dmm.co.jp，網頁版用，唔係
+// App 簽名）以 cid 查 sampleMovie.mp4Url（tencc3001 簽名鏈）
+// 同 sampleImages 清單；但 DMM 預告片係日本地區限制，海外
+// 403——所以出掣前 range GET 探測，用戶網絡播到先出「預告片」
+// 掣，403 就唔出死掣並記低 10 分鐘唔重探（避免連續 403 觸發
+// 核心 limiter backoff）。GraphQL 查唔到（非 PPV 上架，如
+// Prestige/MGS 系）就構造 cc3001 litevideo 直鏈同樣探測。
+// 無碼日期型番號：同番號唔同製作商係唔同作品（實測
+// 121026_001 係一本道，Caribbeancom 同番號係另一部），必須
+// 按詳情製作商分流，唔知製作商唔估、跌返現有來源，錯圖寧願
+// placeholder。Caribbeancom：封面 moviepages/<date>-<seq>/
+// images/l_l.jpg、劇照 images/l/<nnn>.jpg、樣片
+// smovie.caribbeancom.com/sample/movies/<code>/1080p.mp4
+// （海外 range 206 實測）。一本道：封面 moviepages/<code>/
+// images/str.jpg、樣片 smovie.1pondo.tv/sample/movies/<code>/
+// 1080p.mp4（206 實測）；劇照構造未核實，唔估，跌返現有。
+// 官網全部失敗先保留 JavDB/JavBus 圖（後備，唔係主源）。
+var DMM_CID_TEMPLATES = [
+  ["", 5], ["1", 5], ["118", 3], ["55", 5], ["300", 5],
+  ["", 3], ["1", 3], ["118", 5], ["107", 5], ["433", 5],
+  ["13", 5], ["84", 5]
+];
+var dmmCidCache = {};       // 番號 -> cid（"" = 查過冇）
+var dmmPrefixTemplate = {}; // 前綴 -> 命中 template index
+var trailerGeoUntil = 0;    // DMM 預告片地區限制冷卻
+
+function probeOfficial(url, method, extraHeaders) {
+  try {
+    var headers = { "User-Agent": USER_AGENT };
+    if (extraHeaders) {
+      for (var key in extraHeaders) headers[key] = extraHeaders[key];
+    }
+    var res = host.fetch({
+      method: method || "HEAD",
+      url: url,
+      headers: headers,
+      timeoutMs: 6000,
+      limit: 8192,
+      anyStatus: true
+    });
+    var length = 0;
+    var responseHeaders = (res && res.headers) || {};
+    for (var name in responseHeaders) {
+      if (name.toLowerCase() === "content-length") {
+        var values = responseHeaders[name];
+        length = Number(Array.isArray(values) ? values[0] : values) || 0;
+      }
+      if (name.toLowerCase() === "content-range") {
+        var rangeValues = responseHeaders[name];
+        var range = str(Array.isArray(rangeValues) ? rangeValues[0] : rangeValues);
+        var total = /\/(\d+)\s*$/.exec(range);
+        if (total) length = Number(total[1]) || length;
+      }
+    }
+    return { status: Number(res && res.status) || 0, length: length, body: str(res && res.body) };
+  } catch (error) {
+    return { status: 0, length: 0, body: "" };
+  }
+}
+
+function dmmCidCandidates(code) {
+  var match = /^([A-Za-z]+)-?(\d+)([A-Za-z]*)$/.exec(str(code).trim());
+  if (!match) return null;
+  var prefix = match[1].toLowerCase();
+  var num = Number(match[2]);
+  var suffix = match[3].toLowerCase();
+  var order = DMM_CID_TEMPLATES.map(function (_, index) { return index; });
+  var learned = dmmPrefixTemplate[prefix];
+  if (learned !== undefined) {
+    order = [learned].concat(order.filter(function (i) { return i !== learned; }));
+  }
+  var seen = {};
+  var candidates = [];
+  order.forEach(function (index) {
+    var template = DMM_CID_TEMPLATES[index];
+    var digits = String(num);
+    while (digits.length < template[1]) digits = "0" + digits;
+    var cid = template[0] + prefix + digits + suffix;
+    if (!seen[cid]) {
+      seen[cid] = true;
+      candidates.push({ cid: cid, template: index, prefix: prefix });
+    }
+  });
+  return candidates;
+}
+
+function dmmStillUrl(cid, n) {
+  return "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "jp-" + n + ".jpg";
+}
+
+// 探測劇照張數：jp-<n> 連續編號，placeholder/404 即尾。
+// 指數＋二分，約 5 次 HEAD，唔逐張查拖慢詳情。
+function dmmStillCount(cid) {
+  var exists = function (n) {
+    var probe = probeOfficial(dmmStillUrl(cid, n));
+    return probe.status === 200 && probe.length > 10000;
+  };
+  if (!exists(1)) return 0;
+  var lo = 1;
+  var hi = 2;
+  while (hi <= 24 && exists(hi)) {
+    lo = hi;
+    hi *= 2;
+  }
+  if (hi > 24) hi = 25;
+  while (lo + 1 < hi) {
+    var mid = Math.floor((lo + hi) / 2);
+    if (exists(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function dmmGraphQLMedia(cid) {
+  try {
+    var query = '{ legacySearchPPV(limit: 5, queryWord: "' + cid +
+      '", sort: RELEASE_DATE) { result { contents { id ' +
+      'sampleMovie { mp4Url } sampleImages { largeUrl } } } } }';
+    var res = host.fetch({
+      method: "POST",
+      url: "https://api.video.dmm.co.jp/graphql",
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Content-Type": "application/json",
+        Origin: "https://video.dmm.co.jp",
+        Referer: "https://video.dmm.co.jp/"
+      },
+      body: JSON.stringify({ query: query }),
+      timeoutMs: 8000,
+      limit: 256 * 1024,
+      anyStatus: true
+    });
+    if (Number(res && res.status) !== 200) return null;
+    var data = JSON.parse(str(res.body));
+    var contents = data && data.data && data.data.legacySearchPPV &&
+      data.data.legacySearchPPV.result &&
+      data.data.legacySearchPPV.result.contents;
+    if (!Array.isArray(contents)) return null;
+    for (var i = 0; i < contents.length; i++) {
+      if (contents[i] && contents[i].id === cid) return contents[i];
+    }
+    return null;
+  } catch (error) {
+    return null;
+  }
+}
+
+// 預告片探測：range GET 頭 1KB，200/206 先出掣。403 多數係
+// DMM 地區限制，記低冷卻唔好每部詳情都重探撞 limiter。
+function probeTrailer(url) {
+  if (!url) return "";
+  if (Date.now() < trailerGeoUntil &&
+      /dmm\.co\.jp/.test(url)) return "";
+  var probe = probeOfficial(url, "GET", { Range: "bytes=0-1023" });
+  if (probe.status === 200 || probe.status === 206) return url;
+  if (probe.status === 403 && /dmm\.co\.jp/.test(url)) {
+    trailerGeoUntil = Date.now() + 10 * 60 * 1000;
+  }
+  return "";
+}
+
+function officialCensoredMedia(code) {
+  var candidates = dmmCidCandidates(code);
+  if (!candidates) return null;
+  var cacheKey = str(code).toUpperCase();
+  var cid = dmmCidCache[cacheKey];
+  if (cid === undefined) {
+    cid = "";
+    for (var i = 0; i < candidates.length; i++) {
+      var probe = probeOfficial(dmmStillUrl(candidates[i].cid, 1));
+      if (probe.status === 200 && probe.length > 10000) {
+        cid = candidates[i].cid;
+        dmmPrefixTemplate[candidates[i].prefix] = candidates[i].template;
+        break;
+      }
+    }
+    dmmCidCache[cacheKey] = cid;
+  }
+  if (!cid) return null;
+  var images = [];
+  var trailer = "";
+  var media = dmmGraphQLMedia(cid);
+  if (media) {
+    var sampleImages = Array.isArray(media.sampleImages) ? media.sampleImages : [];
+    sampleImages.forEach(function (row) {
+      var url = row && str(row.largeUrl);
+      // GraphQL 回 awsimgsrc.dmm.co.jp/pics_dig/...，同
+      // pics.dmm.co.jp 同一張圖；統一用 pics 直鏈。
+      var match = /\/digital\/video\/([^/]+)\/([^/]+jp-\d+\.jpg)/.exec(url);
+      if (match && match[1] === cid) {
+        images.push("https://pics.dmm.co.jp/digital/video/" + cid + "/" + match[2]);
+      }
+    });
+    if (media.sampleMovie && media.sampleMovie.mp4Url) {
+      trailer = probeTrailer(str(media.sampleMovie.mp4Url));
+    }
+  }
+  if (images.length === 0) {
+    var count = dmmStillCount(cid);
+    for (var n = 1; n <= count; n++) images.push(dmmStillUrl(cid, n));
+  }
+  if (!trailer && !media) {
+    var lite = "https://cc3001.dmm.co.jp/litevideo/freepv/" +
+      cid.charAt(0) + "/" + cid.slice(0, 3) + "/" + cid + "/" +
+      cid + "_mhb_w.mp4";
+    trailer = probeTrailer(lite);
+  }
+  if (images.length === 0 && !trailer) return null;
+  return { images: images, trailer: trailer, cover: "" };
+}
+
+function officialUncensoredMedia(code, studio) {
+  var match = /^(\d{6})_(\d{3})$/.exec(str(code).trim());
+  if (!match) return null;
+  var name = str(studio);
+  if (/カリビアンコム|加勒比|Caribbean/i.test(name)) {
+    var cc = match[1] + "-" + match[2];
+    var base = "https://www.caribbeancom.com/moviepages/" + cc;
+    var coverProbe = probeOfficial(base + "/images/l_l.jpg");
+    var images = [];
+    for (var n = 1; n <= 12; n++) {
+      var digits = String(n);
+      while (digits.length < 3) digits = "0" + digits;
+      var still = base + "/images/l/" + digits + ".jpg";
+      var probe = probeOfficial(still);
+      if (probe.status === 200 && probe.length > 10000) images.push(still);
+      else break;
+    }
+    var trailer = probeTrailer(
+      "https://smovie.caribbeancom.com/sample/movies/" + cc + "/1080p.mp4");
+    if (coverProbe.status !== 200 && images.length === 0 && !trailer) return null;
+    return {
+      cover: coverProbe.status === 200 && coverProbe.length > 10000
+        ? base + "/images/l_l.jpg" : "",
+      images: images,
+      trailer: trailer
+    };
+  }
+  if (/一本道|1pondo/i.test(name)) {
+    var pondo = match[1] + "_" + match[2];
+    var cover = "https://www.1pondo.tv/moviepages/" + pondo + "/images/str.jpg";
+    var pondoProbe = probeOfficial(cover);
+    var pondoTrailer = probeTrailer(
+      "https://smovie.1pondo.tv/sample/movies/" + pondo + "/1080p.mp4");
+    if (pondoProbe.status !== 200 && !pondoTrailer) return null;
+    return {
+      // 一本道劇照構造未核實，唔估；images 空交返現有後備。
+      cover: pondoProbe.status === 200 ? cover : "",
+      images: [],
+      trailer: pondoTrailer
+    };
+  }
+  return null;
+}
+
+function applyOfficialMedia(sid, parsed) {
+  try {
+    var code = parsed.fields && parsed.fields.code
+      ? parsed.fields.code.value : sid;
+    var studio = parsed.fields && parsed.fields.studio
+      ? parsed.fields.studio.value : "";
+    var official = /^\d{6}_\d{3}$/.test(str(code).trim())
+      ? officialUncensoredMedia(code, studio)
+      : officialCensoredMedia(code);
+    if (!official) return;
+    if (official.cover) parsed.cover = official.cover;
+    if (official.images && official.images.length > 0) {
+      parsed.images = official.images;
+    }
+    if (official.trailer) parsed.trailer = official.trailer;
+  } catch (error) {
+    // 官網探測失敗靜默跌返現有來源，唔阻詳情。
   }
 }
