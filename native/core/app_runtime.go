@@ -286,7 +286,28 @@ func NativeNormalize(drama Drama) LibraryDrama {
 			episodes = count
 		}
 	}
-	source, sourceID, _ := SplitProviderDramaID(drama.ID)
+	source, sourceID, splitOK := SplitProviderDramaID(drama.ID)
+	if !splitOK {
+		// 未註冊（冷啟動快取還原等）時 SplitProviderDramaID
+		// 回空，唔好因此整唔見 sourceId：ID 前綴同申報
+		// source 對得上就照拆。
+		if prefix, rest, found := strings.Cut(strings.TrimSpace(drama.ID), ":"); found &&
+			strings.TrimSpace(rest) != "" &&
+			strings.EqualFold(strings.TrimSpace(prefix), strings.TrimSpace(drama.Source)) {
+			source, sourceID = strings.TrimSpace(drama.Source), strings.TrimSpace(rest)
+		}
+	}
+	// 模組回傳嘅 sourceId 可能帶詳情直達資訊（日本AV 列表項
+	// 「番號|v:<JavDB video id>」）：drama.ID 只有番號，淨係
+	// 由 ID 拆 sourceID 會將直達資訊整唔見，詳情被逼靠搜尋
+	// 反查番號，搜尋撞登入牆／後備站未有新番號就「找不到这
+	// 部作品」（START-690、MVG-184 實證）。sourceId 等於 ID
+	// 後段、或係後段加「|」擴充時，保留模組回傳嗰個；唔符合
+	// 呢個形態嘅照用 ID 後段，唔改變其他模組既有行為。
+	if declared := strings.TrimSpace(drama.SourceID); declared != "" &&
+		(declared == sourceID || strings.HasPrefix(declared, sourceID+"|")) {
+		sourceID = declared
+	}
 	return LibraryDrama{MetadataSchema: 1, ID: drama.ID, Source: source, SourceID: sourceID, Title: drama.DisplayTitle(),
 		Description: FirstNonEmpty(drama.Desc, drama.Intro), Cover: cover, Episodes: episodes,
 		Category: nativeDramaCategory(drama), VIP: drama.VIP,

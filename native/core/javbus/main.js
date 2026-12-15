@@ -263,20 +263,34 @@ function requireContent(html, marker) {
 // 係 /pics/cover/<id>_b.jpg（800×536 橫圖），列表直圖經
 // coverAlign right 裁右側主體。實測 2026-12-14：有碼列表縮圖係
 // /pics/thumb/<id>.jpg，無碼列表係 /imgs/thumbs/<id>.jpg、無碼
-// 詳情 bigImage 係 /imgs/cover/<id>_b.jpg——/imgs/ 路徑喺
-// www.javbus.com 直接請求回 404，真檔喺 /pics/ 之下（thumb 同
-// cover _b 帶 Referer https://www.javbus.com/ 都回 200，唔帶
-// 或帶其他站 Referer 回 403；封面 Referer 由核心按 host 帶，
-// 見 app_covers.go nativeCoverReferer）。所以三種形態一律正規化
-// 做絕對 /pics/cover/<id>_b.jpg；唔符合嘅 URL 原樣保留。
+// 詳情 bigImage 係 /imgs/cover/<id>_b.jpg。兩個命名空間都
+// 要帶 Referer https://www.javbus.com/ 先 200，唔帶回 403
+// （封面 Referer 由核心按 host 帶，見 app_covers.go
+// nativeCoverReferer）。正規化保留各自命名空間：有碼
+// /pics/thumb -> /pics/cover/<id>_b.jpg，無碼 /imgs/thumbs
+// -> /imgs/cover/<id>_b.jpg；唔符合嘅 URL 原樣保留。
 function largeCover(url) {
   var value = str(url).trim();
   // 無碼 /imgs/thumbs|cover/<id> 嘅 id 空間同有碼 /pics/ 唔同：
   // 實測 2026-12-14 無碼 121026_001 縮圖 id 22xy，正規化做
   // /pics/cover/22xy_b.jpg 出嘅係另一部有碼作品（VNDS-974），
-  // 而 /imgs/ 本身喺 www.javbus.com 回 404。寧願無封面
-  // （placeholder）都唔好出錯圖，所以 /imgs/ 封面一律回空。
-  if (/\/imgs\/(?:thumbs|cover|sample|bigsample)\//i.test(value)) {
+  // 所以絕對唔可以跨命名空間。但 /imgs/ 本身唔係死路：
+  // 2026-12-15 實測帶 Referer https://www.javbus.com/（封面
+  // 載入按 host 帶，見 app_covers.go）/imgs/thumbs/22xy.jpg
+  // 回 200（180x240）、/imgs/cover/22xy_b.jpg 回 200
+  // （960x540），而且同詳情頁 bigImage 逐部對得上（抽樣
+  // 121026_001 等 8 部日期型番號，列表縮圖 id 同詳情
+  // bigImage id 全部一致）。之前判 404 係冇帶 Referer
+  // （實際回 403）。所以無碼縮圖正規化做同命名空間大圖，
+  // 唔再回空 placeholder。
+  var uncThumb = /\/imgs\/thumbs\/([^/?#]+)\.jpg(?=$|[?#])/i.exec(value);
+  if (uncThumb) {
+    return BASE + "/imgs/cover/" + uncThumb[1] + "_b.jpg";
+  }
+  if (/\/imgs\/cover\/[^/?#]+_b\.jpg(?=$|[?#])/i.test(value)) {
+    return absUrl(value);
+  }
+  if (/\/imgs\/(?:sample|bigsample)\//i.test(value)) {
     return "";
   }
   var match = /\/pics\/thumb\/([^/?#]+)\.jpg(?=$|[?#])/i.exec(value);
@@ -489,21 +503,24 @@ function parseDetail(html, slug) {
     void castEnd;
   }
 
-  // 劇照：/pics/sample/<id>_<n>.jpg（有碼公開）；無碼
-  // /imgs/sample 404，largeCover 同理回空，唔出錯圖。
+  // 劇照：有碼 /pics/sample/<id>_<n>.jpg；無碼 id 空間唔同，
+  // 係 /imgs/sample/<id>_<n>.jpg（120x80）同大圖
+  // /imgs/bigsample/<id>_b_<n>.jpg（1200x800，實測
+  // 2026-12-15 帶 Referer 200；/pics/sample 同 id 回 404，
+  // 之前統一正規化去 /pics/ 令無碼劇照全滅）。兩個命名
+  // 空間分開正規化，唔好跨。
   var images = [];
   var imgSeen = {};
-  // 寬容認法：href 大圖 /pics/sample、img 縮圖、bigsample、
-  // 絕對 URL、懶載入屬性入面嘅同一 URL 字串都認，統一
-  // 正規化做 /pics/sample/<id>_<n>.jpg。
   var sampleRe =
-    /\/(?:pics|imgs)\/(?:sample|bigsample)\/([A-Za-z0-9_-]+)_(\d+)\.(?:jpg|jpeg|png|webp)/g;
+    /\/(pics|imgs)\/(sample|bigsample)\/([A-Za-z0-9_-]+?)(?:_b)?_(\d+)\.(?:jpg|jpeg|png|webp)/g;
   var sample;
   while ((sample = sampleRe.exec(html)) !== null) {
-    var sampleUrl = BASE + "/pics/sample/" + sample[1] + "_" + sample[2] + ".jpg";
+    var sampleUrl = sample[1] === "imgs"
+      ? BASE + "/imgs/bigsample/" + sample[3] + "_b_" + sample[4] + ".jpg"
+      : BASE + "/pics/sample/" + sample[3] + "_" + sample[4] + ".jpg";
     if (imgSeen[sampleUrl]) continue;
     imgSeen[sampleUrl] = true;
-    images.push({ n: Number(sample[2]), url: sampleUrl });
+    images.push({ n: Number(sample[4]), url: sampleUrl });
   }
   images.sort(function (a, b) { return a.n - b.n; });
   return {
@@ -837,50 +854,81 @@ function detail(sourceId) {
   };
   var parsed = null;
   var parsedFromDB = false;
-  try {
-    var videoId = /^[A-Za-z0-9]+$/.test(knownVideoId) ? knownVideoId : null;
-    if (!videoId) {
-      // 搜尋反查：f=all 同 f=code 逐個試（邊個先撞登入牆/
-      // 冇結果就試下一個），結果用 parseDBList 統一解析，
-      // 按 remark 正規化番號配對，攞 sourceId 嘅 |v: id。
-      var searchFilters = ["all", "code"];
-      for (var sf = 0; sf < searchFilters.length && !videoId; sf++) {
-        try {
-          var searchHtml = fetchDB(
-            "/search?q=" +
-              encodeURIComponent(sid) +
-              "&f=" +
-              searchFilters[sf]
-          );
-          if (searchHtml === null) continue;
-          var hits = parseDBList(searchHtml);
-          for (var hi = 0; hi < hits.length; hi++) {
-            if (normCode(hits[hi].remark) !== normCode(sid)) continue;
-            var vid = str(hits[hi].sourceId).split("|v:")[1];
-            if (vid && /^[A-Za-z0-9]+$/.test(vid)) {
-              videoId = vid;
-              break;
-            }
-          }
-        } catch (searchError) {
-          // 呢個 filter 撞牆/限流，試下一個。
-        }
-      }
-    }
-    if (videoId) {
+  var resolvedVideoId = "";
+  // JavDB 失敗原因（loginwall/ratelimit/network）：最後兩邊都
+  // 攞唔到時分明報「站方限制請稍後」定「真係找不到」，唔好
+  // 將登入牆誤報做作品不存在（用戶以為部片冇咗）。
+  var dbFailure = "";
+  var noteDbFailure = function (error) {
+    if (error && error.loginwall) dbFailure = "loginwall";
+    else if (/限流/.test(str(error && error.message))) dbFailure = "ratelimit";
+    else if (!dbFailure) dbFailure = "network";
+  };
+  var tryDbDetail = function (videoId) {
+    if (!videoId) return false;
+    try {
       var dbDetailHtml = fetchDB("/v/" + videoId);
-      if (dbDetailHtml !== null) {
-        var candidate = parseDBDetail(dbDetailHtml);
-        // 欄位解析唔到番號都照收（標題/封面喺度就係詳情），
-        // 唔好跌去 JavBus 404 先報找不到。
-        if (candidate.fields.code || candidate.title || candidate.cover) {
-          parsed = candidate;
-          parsedFromDB = true;
+      if (dbDetailHtml === null) return false;
+      var candidate = parseDBDetail(dbDetailHtml);
+      // 欄位解析唔到番號都照收（標題/封面喺度就係詳情），
+      // 唔好跌去 JavBus 404 先報找不到。
+      if (candidate.fields.code || candidate.title || candidate.cover) {
+        parsed = candidate;
+        parsedFromDB = true;
+        resolvedVideoId = videoId;
+        rememberCodeVid(sid, videoId);
+        return true;
+      }
+    } catch (error) {
+      noteDbFailure(error);
+    }
+    return false;
+  };
+  var searchVideoId = function () {
+    // 搜尋反查只行 f=all 一次：f=code 實測回登入頁/無可解析
+    // 結果，行多一次只會加深登入牆。第一次搜尋成功但冇精確
+    // 配對（番號形態差異）先試去 dash 形態。
+    var queries = [sid];
+    var noDash = sid.replace(/[-_]/g, "");
+    if (noDash !== sid) queries.push(noDash);
+    for (var qi = 0; qi < queries.length; qi++) {
+      // 精確番號未必排搜尋第一頁（同前綴作品多時俾其他
+      // 番號擠走，MVG-184 實測第一頁冇精確配對）：有下一
+      // 頁就多睇一頁，上限兩頁唔好連打觸發登入牆。
+      for (var page = 1; page <= 2; page++) {
+        var searchHtml;
+        try {
+          searchHtml = fetchDB(
+            "/search?q=" + encodeURIComponent(queries[qi]) + "&f=all" +
+              (page > 1 ? "&page=" + page : "")
+          );
+        } catch (searchError) {
+          noteDbFailure(searchError);
+          return null;
         }
+        if (searchHtml === null) break;
+        var hits = parseDBList(searchHtml);
+        for (var hi = 0; hi < hits.length; hi++) {
+          if (normCode(hits[hi].remark) !== normCode(sid)) continue;
+          var vid = str(hits[hi].sourceId).split("|v:")[1];
+          if (vid && /^[A-Za-z0-9_-]+$/.test(vid)) return vid;
+        }
+        if (!dbHasNext(searchHtml, page)) break;
       }
     }
-  } catch (error) {
-    parsed = null;
+    return null;
+  };
+  // 直達優先序：列表帶入 vid > 記憶快取 vid > 搜尋反查。
+  // 已知 vid 失效（詳情攞唔到）再反查一次攞新 id，唔好
+  // 一失敗就跌去 JavBus（新番號嗰邊未必有）。
+  var directVideoId = /^[A-Za-z0-9_-]+$/.test(knownVideoId)
+    ? knownVideoId
+    : codeVidCache[normCode(sid)] || null;
+  if (!tryDbDetail(directVideoId)) {
+    var searchedVideoId = searchVideoId();
+    if (searchedVideoId && searchedVideoId !== directVideoId) {
+      tryDbDetail(searchedVideoId);
+    }
   }
   if (!parsed) {
     // JavBus 後備：番號原樣/大寫/小寫逐個試，仲唔得就搜尋番號
@@ -971,6 +1019,14 @@ function detail(sourceId) {
     }
   }
   if (!parsed) {
+    if (dbFailure === "loginwall" || dbFailure === "ratelimit") {
+      throw new Error(
+        "JavDB 暂时限制读取这部作品（网站登录限制或请求太频繁），请稍后再试"
+      );
+    }
+    if (dbFailure === "network") {
+      throw new Error("JavDB 网络请求失败，暂时无法读取这部作品，请稍后再试");
+    }
     throw new Error("找不到这部作品，请稍后再试");
   }
   // 劇照跨源後備：用戶實測 10 套有 8 套冇劇照——主源詳情
@@ -1063,7 +1119,9 @@ function detail(sourceId) {
     drama: {
       id: host.dramaId(sid),
       source: host.source,
-      sourceId: sid,
+      // sourceId 帶返 JavDB video id 持久化（歷史/追劇再入
+      // 詳情直達，唔使搜尋反查）；drama id 仍以番號計。
+      sourceId: resolvedVideoId ? sid + "|v:" + resolvedVideoId : sid,
       title: parsed.title || code || sid,
       name: parsed.title || code || sid,
       cover: parsed.cover,
@@ -1113,9 +1171,9 @@ function extraMetadata(drama, id) {
     }
     var d = detail(sid).drama;
     return {
-      id: host.dramaId(sid),
+      id: d.id,
       source: host.source,
-      sourceId: sid,
+      sourceId: d.sourceId || sid,
       title: d.title,
       name: d.title,
       cover: d.cover,
@@ -1185,6 +1243,12 @@ function fetchDBOnce(base, path) {
     }
     if (status === 404) return { kind: "missing" };
     if (status === 429 || status === 503) return { kind: "ratelimit" };
+    // 403 係站方封鎖（實測搜尋連打後三域名一律 403 空 body），
+    // 同登入牆一樣處理：唔退避重打、入冷卻、錯誤訊息講明
+    // 站方限制，唔好當網絡錯誤重打九次再誤報找不到。
+    if (status === 403 || (error && error.blocked)) {
+      return { kind: "loginwall" };
+    }
     return { kind: "network", message: str((error && error.message) || error) };
   }
   if (res && Number(res.status) === 404) return { kind: "missing" };
@@ -1258,11 +1322,17 @@ function fetchDB(path, tryOnce) {
       // 網絡錯誤先試鏡像；限流唔好即刻打鏡像，退避先。
       if (result.kind === "ratelimit") break;
     }
+    // 登入牆係 IP/頻率限制，退避重打同一路徑（舊版三輪×
+    // 三域名共 9 個請求）只會加深限制、拖慢詳情；一輪三
+    // 域名都牆就即刻交俾呼叫方行後備。
+    if (lastError && lastError.kind === "loginwall") break;
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
   if (lastError && lastError.kind === "loginwall") {
-    dbWallUntil[wallKey] = Date.now() + 45 * 1000;
+    // 冷卻 20 秒：太長會令用戶撳多下都即刻失敗（舊版 45
+    // 秒，期間詳情反查直接死）；太短又會連打加深限制。
+    dbWallUntil[wallKey] = Date.now() + 20 * 1000;
     var wall = new Error("JavDB loginwall");
     wall.loginwall = true;
     throw wall;
@@ -1275,9 +1345,29 @@ function fetchDB(path, tryOnce) {
   );
 }
 
+// 番號 -> JavDB video id 記憶快取：列表/搜尋見過嘅作品記住
+// 對應 id，之後由任何入口（歷史、追劇、⇄、女優作品）入詳情
+// 都可以直接攞 /v/<id>，唔使靠搜尋反查——搜尋係 JavDB 最易
+// 撞登入牆嘅路徑（實測連打一兩次就牆），新番號 JavBus 又未
+// 有，反查失敗就成部「找不到」（START-690、MVG-184）。
+var codeVidCache = {};
+
+function rememberCodeVid(code, vid) {
+  var key = str(code).toUpperCase().replace(/[-_\s.]/g, "");
+  if (key && /^[A-Za-z0-9_-]+$/.test(str(vid))) {
+    codeVidCache[key] = str(vid);
+    var keys = Object.keys(codeVidCache);
+    if (keys.length > 2000) {
+      for (var i = 0; i < keys.length - 2000; i++) {
+        delete codeVidCache[keys[i]];
+      }
+    }
+  }
+}
+
 function parseDBList(html) {
   var items = [];
-  var re = /<a\b([^>]*href="\/v\/([A-Za-z0-9]+)"[^>]*)>([\s\S]*?)<\/a>/g;
+  var re = /<a\b([^>]*href="\/v\/([A-Za-z0-9_-]+)"[^>]*)>([\s\S]*?)<\/a>/g;
   var match;
   var seen = {};
   while ((match = re.exec(html)) !== null) {
@@ -1290,6 +1380,7 @@ function parseDBList(html) {
     var img = /<img\b[^>]*src="([^"]+)"/i.exec(body);
     var date = /class="meta">\s*([0-9-]+)/.exec(body);
     if (!code) continue;
+    rememberCodeVid(code, match[2]);
     items.push({
       id: host.dramaId(code),
       source: host.source,
@@ -1412,9 +1503,10 @@ function dbCatalogPath(page, category) {
   // parseDBList）。實測 2026-12-15 匿名（主域名＋鏡像、
   // 帶 cookie／XHR header 都一樣）回登入 JS
   // （openAuthModal signin，86 bytes），所以 tryOnce 試一次，
-  // 撞登入牆 catalogPage 跌返 JavBus 後備（日期型番號封面
-  // id 撞名寧願 placeholder）；用戶網絡／站方日後公開即
-  // 自動用正確封面，唔使再改。|date 帶 vst=1 盡量真排序，
+  // 撞登入牆 catalogPage 跌返 JavBus 後備（無碼封面用
+  // /imgs/cover 大圖，帶 Referer 載入，見 largeCover）；
+  // 用戶網絡／站方日後公開即自動用 JavDB 封面，唔使再改。
+  // |date 帶 vst=1 盡量真排序，
   // UI 本地日期排序再保證。
   if (cat === "uncensored") {
     var uncParams = ["c10=1"];

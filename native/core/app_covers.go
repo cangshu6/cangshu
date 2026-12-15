@@ -126,8 +126,14 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 	return downloader.providerBaseURL(source) + "/"
 }
 
-// javbusCoverFallback：JavBus 大圖 /pics/cover/<id>_b.jpg 下載
-// 失敗時嘅後備縮圖 URL（同一張圖細版）；唔符合形態回空。
+// javbusCoverFallback：JavBus 大圖下載失敗時嘅後備縮圖 URL
+// （同一張圖細版）；唔符合形態回空。有碼係
+// /pics/cover/<id>_b.jpg -> /pics/thumb/<id>.jpg；無碼 id
+// 空間唔同，係 /imgs/cover/<id>_b.jpg ->
+// /imgs/thumbs/<id>.jpg（實測 2026-12-15 帶 Referer
+// https://www.javbus.com/ 兩者都 200，960x540／180x240，
+// 同詳情 bigImage 對得上），唔可以跨去 /pics/（嗰邊係另一
+// 部作品）。
 func javbusCoverFallback(address string) string {
 	parsed, err := url.Parse(address)
 	if err != nil {
@@ -137,18 +143,25 @@ func javbusCoverFallback(address string) string {
 	if host != "javbus.com" && !strings.HasSuffix(host, ".javbus.com") {
 		return ""
 	}
-	const prefix = "/pics/cover/"
-	if !strings.HasPrefix(parsed.Path, prefix) ||
-		!strings.HasSuffix(parsed.Path, "_b.jpg") {
+	if !strings.HasSuffix(parsed.Path, "_b.jpg") {
 		return ""
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(parsed.Path, prefix), "_b.jpg")
-	if id == "" || strings.Contains(id, "/") {
-		return ""
+	for _, pair := range [][2]string{
+		{"/pics/cover/", "/pics/thumb/"},
+		{"/imgs/cover/", "/imgs/thumbs/"},
+	} {
+		if !strings.HasPrefix(parsed.Path, pair[0]) {
+			continue
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(parsed.Path, pair[0]), "_b.jpg")
+		if id == "" || strings.Contains(id, "/") {
+			return ""
+		}
+		parsed.Path = pair[1] + id + ".jpg"
+		parsed.RawQuery = ""
+		return parsed.String()
 	}
-	parsed.Path = "/pics/thumb/" + id + ".jpg"
-	parsed.RawQuery = ""
-	return parsed.String()
+	return ""
 }
 
 func ValidNativeCoverURL(address *url.URL) bool {
@@ -171,7 +184,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
 	keyVersion := ""
 	if isJavBusSource(source) {
-		keyVersion = "\x00javbus-cover-v2"
+		// v3：無碼封面改用 /imgs/cover 大圖（fix10），舊
+		// placeholder／錯圖快取唔好再用。
+		keyVersion = "\x00javbus-cover-v3"
 	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])

@@ -260,6 +260,13 @@ func MergeNativeDrama(previous, fresh LibraryDrama) LibraryDrama {
 	if fresh.SourceID == "" {
 		fresh.SourceID = previous.SourceID
 	}
+	// 詳情直達擴充唔好俾後來嘅淨番號蓋走：previous 係
+	// 「番號|v:<id>」、fresh 淨係「番號」時保留 previous，
+	// 否則目錄快取合併一次就整唔見直達資訊（見
+	// NativeNormalize 同一問題）。
+	if strings.HasPrefix(previous.SourceID, fresh.SourceID+"|") {
+		fresh.SourceID = previous.SourceID
+	}
 	if fresh.Title == "" || fresh.Title == "短剧" {
 		fresh.Title = previous.Title
 	}

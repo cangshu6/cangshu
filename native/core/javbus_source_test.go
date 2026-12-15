@@ -405,12 +405,14 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	provider := module.provider(host)
 
 	// 無碼封面 /imgs/ id 空間同有碼 /pics/ 撞名（22xy 嘅
-	// /pics/cover 係另一部作品），一律回空唔出錯圖。
+	// /pics/cover 係另一部作品），唔可以跨命名空間；fix10
+	// 實測帶 Referer /imgs/cover/22xy_b.jpg 200 且同詳情
+	// bigImage 對得上，用同命名空間大圖，唔再回空。
 	items, _, err := provider.CatalogPage(context.Background(), 1, "uncensored")
 	if err != nil || len(items) != 1 {
 		t.Fatalf("uncensored items=%+v err=%v urls=%v", items, err, host.urls)
 	}
-	if got := items[0].Cover.(string); got != "" {
+	if got := items[0].Cover.(string); got != "https://www.javbus.com/imgs/cover/22xy_b.jpg" {
 		t.Fatalf("uncensored cover = %q", got)
 	}
 
@@ -461,9 +463,10 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 		t.Fatalf("rank url = %v", host.urls)
 	}
 
-	// 女優作品點入：sourceId 帶 video id 直接攞詳情，唔靠搜尋。
+	// 女優作品點入：sourceId 帶 video id 直接攞詳情，唔靠搜尋；
+	// 回傳 sourceId 帶返 vid（fix10 持久化）。
 	detail, _, err := provider.Detail(context.Background(), "DV-1494|v:ZN3EA")
-	if err != nil || detail.SourceID != "DV-1494" {
+	if err != nil || detail.SourceID != "DV-1494|v:ZN3EA" {
 		t.Fatalf("detail = %+v err=%v urls=%v", detail, err, host.urls)
 	}
 	// 劇照跟網頁 tile-item 齊全（_l_0 都係真劇照，唔假設
@@ -584,10 +587,11 @@ func TestJavBusFix7(t *testing.T) {
 		t.Fatalf("mirror not tried: %v", host.urls)
 	}
 
-	// |v: 直達詳情唔搜尋（TKSK-005）。
+	// |v: 直達詳情唔搜尋（TKSK-005）；fix10 起詳情回傳
+	// sourceId 帶返 vid 持久化，再入詳情照樣直達。
 	host.urls = nil
 	detail, _, err := provider.Detail(context.Background(), "TKSK-005|v:XemM9e")
-	if err != nil || detail.SourceID != "TKSK-005" {
+	if err != nil || detail.SourceID != "TKSK-005|v:XemM9e" {
 		t.Fatalf("detail = %+v err=%v urls=%v", detail, err, host.urls)
 	}
 	for _, u := range host.urls {
