@@ -176,7 +176,7 @@ func TestDmmCoverCandidatesAndReferer(t *testing.T) {
 			found = true
 		}
 	}
-	if !found || len(candidates) == 0 || candidates[0] != "start00690" {
+	if !found || len(candidates) == 0 || candidates[0] != "1start00690" {
 		t.Fatalf("START-690 candidates = %v", candidates)
 	}
 	if got := dmmCoverCandidates("121026_001"); got != nil {

@@ -79,6 +79,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		probes: map[string]chan struct{}{},
 	}
 	cache.loadCoverHostRoutes()
+	cache.loadDmmTemplates()
 	files, _ := os.ReadDir(cache.directory)
 	for _, file := range files {
 		if strings.HasPrefix(file.Name(), ".decode-") && !file.IsDir() {
@@ -182,13 +183,27 @@ func javbusCoverFallback(address string) string {
 // 詳情頁。實測 2026-12-15 有碼頭版 40 部命中 35 部
 // （87.5%），連 SDHS-061/SSIS-497/ABW-001/MVG-184 共
 // 44 部命中 39 部；唔中跌返 JavDB 圖，唔出錯圖。
+// fix12 排序按命中率：1 前綴（START/SDHS 等）同無前綴
+// （SSIS 等）最常見，118 三位係部分舊番；其餘罕見
+// template 排後。探測係串行 HEAD，排前啲少打幾次。
 var dmmCidTemplates = []struct {
 	prefix string
 	pad    int
 }{
-	{"", 5}, {"1", 5}, {"118", 3}, {"55", 5}, {"300", 5},
-	{"", 3}, {"1", 3}, {"118", 5}, {"107", 5}, {"433", 5},
-	{"13", 5}, {"84", 5},
+	{"1", 5}, {"", 5}, {"118", 3}, {"55", 5}, {"300", 5},
+	{"13", 5}, {"84", 5}, {"107", 5}, {"433", 5},
+	{"", 3}, {"1", 3}, {"118", 5},
+}
+
+// 已知片商 prefix 嘅 cid template（index 入
+// dmmCidTemplates）：S1 系無前綴、Prestige 系 118
+// 五位（ABW-001 cid=118abw00001 實測）。估錯唔出錯圖——直 GET 唔中會跌返探測其餘
+// 候選；估啱就一 request 攞到封面，唔使 HEAD 探測
+// 爆打 DMM（爆打觸發封鎖係列表成版 placeholder
+// 嘅機制，2026-12-15 實測）。
+var dmmStaticPrefixTemplate = map[string]int{
+	"ssis": 1, "sone": 1, "ofje": 1, "ssni": 1,
+	"abw": 11, "abf": 11, "abs": 11, "abp": 11, "mvg": 1,
 }
 
 var javbusCodePattern = regexp.MustCompile(`^([A-Za-z]+)-?(\d+)([A-Za-z]*)$`)
@@ -214,6 +229,9 @@ func dmmCoverCandidates(code string) []string {
 	dmmPrefixTemplateMu.Lock()
 	learned, ok := dmmPrefixTemplate[prefix]
 	dmmPrefixTemplateMu.Unlock()
+	if !ok {
+		learned, ok = dmmStaticPrefixTemplate[prefix]
+	}
 	if ok {
 		reordered := []int{learned}
 		for _, index := range order {
@@ -262,18 +280,277 @@ func rememberDmmTemplate(code, cid string) {
 	}
 }
 
-// downloadOfficialCover 只處理有碼封面：原封面 host 係
-// JavDB/JavBus 先換官網；劇照（id 帶 :still: 或 host 已係
-// 官網）同女優頭像唔換。無碼日期型番號同番號唔同製作商
-// 係唔同作品，列表冇製作商資料唔估，詳情封面由 JS 按
-// 製作商換官網（Caribbeancom/一本道）。
+// ---- fix12 官網探測節流 ----
+// fix11 真機實證：逐個候選全圖下載（placeholder 都跟
+// redirect 下載）＋未知 host 路由重試（10s×3＋指紋），
+// DMM 慢／唔通嗰陣一張封面燒晒 25 秒預算，連後備
+// JavDB 圖都未開始就 placeholder，列表成版冇封面；
+// 劇照 JS 串行 HEAD 6 秒×10 同樣燒爆。fix12 改：
+// 候選只做 HEAD（唔跟 redirect，302 即 placeholder
+// 唔中），單次 2 秒、總預算 3.5 秒；第一個探測就
+// 網絡失敗即判定 DMM 唔通，記低 5 分鐘全 app 跳過
+// 官網、直接跌返 JavDB/JavBus 圖，唔逐張封面重試
+// 燒時間。命中先下載真圖（單次嘗試，唔行路由重試）。
+// 全域同時最多 6 個 DMM 探測，避免列表爆打觸發限流。
+var dmmProbeSlots = make(chan struct{}, 6)
+
+var dmmDownMu sync.Mutex
+var dmmDownUntil time.Time
+
+func dmmOfficialDown() bool {
+	dmmDownMu.Lock()
+	defer dmmDownMu.Unlock()
+	return time.Now().Before(dmmDownUntil)
+}
+
+func markDmmDown() { markDmmDownFor(5 * time.Minute) }
+
+func markDmmDownFor(duration time.Duration) {
+	dmmDownMu.Lock()
+	if until := time.Now().Add(duration); until.After(dmmDownUntil) {
+		dmmDownUntil = until
+	}
+	dmmDownMu.Unlock()
+}
+
+func markDmmUp() {
+	dmmDownMu.Lock()
+	dmmDownUntil = time.Time{}
+	dmmDownMu.Unlock()
+}
+
+// headOfficialImage HEAD 一張官網圖：回 (命中, 有回應)。
+// 有回應=false 即網絡失敗／逾時，呼叫方應即刻放棄
+// 其餘候選。302（now_printing placeholder）唔跟、
+// 當唔中但 host 通。
+func (cache *nativeCoverCache) headOfficialImage(ctx context.Context, address string) (bool, bool) {
+	select {
+	case dmmProbeSlots <- struct{}{}:
+		defer func() { <-dmmProbeSlots }()
+	case <-ctx.Done():
+		return false, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(
+		context.WithValue(probeCtx, nativeCoverNetworkKey{}, true),
+		http.MethodHead, address, nil)
+	if err != nil {
+		return false, false
+	}
+	request.Header.Set("User-Agent", UserAgent)
+	request.Header.Set("Referer", "https://www.dmm.co.jp/")
+	client := *cache.downloader.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false, false
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode == http.StatusForbidden ||
+		response.StatusCode == http.StatusTooManyRequests {
+		// DMM 限流／封鎖：即刻長冷卻，唔好繼續打。
+		markDmmDownFor(15 * time.Minute)
+		return false, false
+	}
+	if response.StatusCode == http.StatusOK && response.ContentLength > 10000 {
+		return true, true
+	}
+	return false, true
+}
+
+// probeDmmCid 每批 3 個候選平行 HEAD（learned
+// template 喺第一批），總預算 5 秒。串行逐個探喺慢
+// 網絡（單 request 2 秒）下預算內只試到 1-2 個候選，
+// 命中率跌；全候選一齊爆打又驚觸發限流，分批係
+// 中間路。回 cid（""=冇命中）。
+func (cache *nativeCoverCache) probeDmmCid(ctx context.Context, code, suffix string, candidates []string) string {
+	if dmmOfficialDown() {
+		return ""
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	type probeResult struct {
+		cid       string
+		hit       bool
+		responded bool
+	}
+	for start := 0; start < len(candidates); start += 3 {
+		if budgetCtx.Err() != nil {
+			return ""
+		}
+		end := min(start+3, len(candidates))
+		results := make(chan probeResult, end-start)
+		for _, cid := range candidates[start:end] {
+			go func(cid string) {
+				address := "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + suffix
+				hit, responded := cache.headOfficialImage(budgetCtx, address)
+				results <- probeResult{cid: cid, hit: hit, responded: responded}
+			}(cid)
+		}
+		anyResponded := false
+		for range end - start {
+			result := <-results
+			if result.hit {
+				markDmmUp()
+				rememberDmmTemplate(code, result.cid)
+				cache.saveDmmTemplates()
+				return result.cid
+			}
+			if result.responded {
+				anyResponded = true
+			}
+		}
+		if !anyResponded {
+			// 成批網絡失敗／逾時：DMM 唔通，記低冷卻，
+			// 之後封面直接行後備圖，唔逐張燒時間。
+			if ctx.Err() == nil {
+				markDmmDown()
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// downloadOfficialImage 直 GET 一張官網圖（唔跟
+// redirect：真圖 200、placeholder 302 去
+// now_printing）。回 (data, 有回應)：有回應但唔中
+// （302/404/細圖）呼叫方可以試其餘候選；網絡失敗／
+// 403／429 即冷卻跌返後備。單次 8 秒，唔行
+// downloadRoutes 嗰套重試（列表封面等唔起）。
+func (cache *nativeCoverCache) downloadOfficialImage(ctx context.Context, address string) ([]byte, bool) {
+	select {
+	case dmmProbeSlots <- struct{}{}:
+		defer func() { <-dmmProbeSlots }()
+	case <-ctx.Done():
+		return nil, false
+	}
+	downloadCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(
+		context.WithValue(downloadCtx, nativeCoverNetworkKey{}, true),
+		http.MethodGet, address, nil)
+	if err != nil {
+		return nil, false
+	}
+	request.Header.Set("User-Agent", UserAgent)
+	request.Header.Set("Referer", "https://www.dmm.co.jp/")
+	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
+	client := *cache.downloader.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		if ctx.Err() == nil {
+			markDmmDown()
+		}
+		return nil, false
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusForbidden ||
+		response.StatusCode == http.StatusTooManyRequests {
+		markDmmDownFor(15 * time.Minute)
+		return nil, false
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, true
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, nativeCoverMaxBytes+1))
+	if err != nil || len(data) > nativeCoverMaxBytes {
+		return nil, true
+	}
+	data = nativeDecodeCover(data)
+	if len(data) <= 10000 || !nativeIsCoverImage(data) {
+		return nil, true
+	}
+	markDmmUp()
+	return data, true
+}
+
+// prefix template 學習持久化：重開 app 後同前綴第一
+// 候選即中，列表唔使每張重新探測。存 template 值
+// （prefix+pad）唔存 index，排序改動唔會錯位。
+type dmmTemplateFile struct {
+	Templates map[string]string `json:"templates"`
+}
+
+func (cache *nativeCoverCache) dmmTemplatesPath() string {
+	if cache.directory == "" {
+		return ""
+	}
+	return filepath.Join(cache.directory, "dmm-templates.json")
+}
+
+func (cache *nativeCoverCache) loadDmmTemplates() {
+	path := cache.dmmTemplatesPath()
+	if path == "" {
+		return
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var file dmmTemplateFile
+	if json.Unmarshal(body, &file) != nil {
+		return
+	}
+	dmmPrefixTemplateMu.Lock()
+	defer dmmPrefixTemplateMu.Unlock()
+	for prefix, value := range file.Templates {
+		if len(prefix) > 16 || len(dmmPrefixTemplate) >= 1024 {
+			continue
+		}
+		for index, template := range dmmCidTemplates {
+			if template.prefix+":"+strconv.Itoa(template.pad) == value {
+				dmmPrefixTemplate[prefix] = index
+				break
+			}
+		}
+	}
+}
+
+func (cache *nativeCoverCache) saveDmmTemplates() {
+	path := cache.dmmTemplatesPath()
+	if path == "" {
+		return
+	}
+	dmmPrefixTemplateMu.Lock()
+	file := dmmTemplateFile{Templates: map[string]string{}}
+	for prefix, index := range dmmPrefixTemplate {
+		if index >= 0 && index < len(dmmCidTemplates) {
+			template := dmmCidTemplates[index]
+			file.Templates[prefix] = template.prefix + ":" + strconv.Itoa(template.pad)
+		}
+	}
+	dmmPrefixTemplateMu.Unlock()
+	body, err := json.Marshal(file)
+	if err != nil {
+		return
+	}
+	_ = writeNativeCacheFile(path, body)
+}
+
+var javbusStillPattern = regexp.MustCompile(`:still:(\d+)$`)
+
+// downloadOfficialCover 有碼封面同劇照官網優先：原圖
+// host 係 JavDB/JavBus 先換 DMM。劇照（id 帶
+// :still:<index>）按 index 換 jp-<index+1>——JS 詳情
+// 探測失敗跌返 JavDB 水印劇照嗰陣，封面層再俾一次
+// 機會（HEAD 預算短、host 唔通即跳過）。無碼日期型
+// 番號同番號唔同製作商係唔同作品，唔估；女優頭像
+// sourceId 唔係番號格式，自然跳過。
 func (cache *nativeCoverCache) downloadOfficialCover(ctx context.Context, drama LibraryDrama) ([]byte, error) {
 	if !isJavBusSource(canonicalProviderSource(drama.Source)) &&
 		!isJavBusSource(SourceFromDramaID(drama.ID)) {
 		return nil, errors.New("not javbus")
-	}
-	if strings.Contains(drama.ID, ":still:") {
-		return nil, errors.New("still")
 	}
 	parsed, err := url.Parse(drama.Cover)
 	if err != nil {
@@ -292,22 +569,43 @@ func (cache *nativeCoverCache) downloadOfficialCover(ctx context.Context, drama 
 	if javbusCodePattern.FindStringSubmatch(code) == nil {
 		code = drama.Badge
 	}
+	suffix := "pl.jpg"
+	if still := javbusStillPattern.FindStringSubmatch(drama.ID); still != nil {
+		index, err := strconv.Atoi(still[1])
+		if err != nil || index < 0 || index >= 40 {
+			return nil, errors.New("still index")
+		}
+		suffix = "jp-" + strconv.Itoa(index+1) + ".jpg"
+	}
+	if dmmOfficialDown() {
+		return nil, errors.New("official host cooling down")
+	}
 	candidates := dmmCoverCandidates(code)
 	if len(candidates) == 0 {
 		return nil, errors.New("no code")
 	}
-	for _, cid := range candidates {
-		address := "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "pl.jpg"
-		data, downloadErr := cache.download(ctx, address, "https://www.dmm.co.jp/")
-		if downloadErr == nil && len(data) > 10000 {
-			rememberDmmTemplate(code, cid)
-			return data, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	// 第一候選（learned／靜態片商 template／最常見
+	// 1 前綴）直接 GET：命中就一 request 完成，列表
+	// 唔使逐張 HEAD 探測爆打 DMM。
+	first := candidates[0]
+	address := "https://pics.dmm.co.jp/digital/video/" + first + "/" + first + suffix
+	if data, responded := cache.downloadOfficialImage(ctx, address); data != nil {
+		rememberDmmTemplate(code, first)
+		cache.saveDmmTemplates()
+		return data, nil
+	} else if !responded {
+		return nil, errors.New("official host unreachable")
 	}
-	return nil, errors.New("official cover not found")
+	cid := cache.probeDmmCid(ctx, code, suffix, candidates[1:])
+	if cid == "" {
+		return nil, errors.New("official image not found")
+	}
+	address = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + suffix
+	data, _ := cache.downloadOfficialImage(ctx, address)
+	if data == nil {
+		return nil, errors.New("official image download failed")
+	}
+	return data, nil
 }
 
 func ValidNativeCoverURL(address *url.URL) bool {
@@ -330,9 +628,10 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
 	keyVersion := ""
 	if isJavBusSource(source) {
-		// v4：有碼封面改官網 DMM pl.jpg 無水印（fix11），舊
-		// JavDB 水印封面快取唔好再用。
-		keyVersion = "\x00javbus-cover-v4"
+		// v5：fix12 官網探測改短預算 HEAD＋劇照第二重改寫；
+		// fix11 期間跌返後備嘅水印封面／劇照快取（30 日
+		// TTL）作廢，升級後重新行官網優先。
+		keyVersion = "\x00javbus-cover-v5"
 	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])

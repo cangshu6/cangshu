@@ -1797,14 +1797,24 @@ function b64urlDecode(value) {
 // images/str.jpg、樣片 smovie.1pondo.tv/sample/movies/<code>/
 // 1080p.mp4（206 實測）；劇照構造未核實，唔估，跌返現有。
 // 官網全部失敗先保留 JavDB/JavBus 圖（後備，唔係主源）。
+// fix12 排序按命中率（同 Go 封面層一致）：1 前綴同
+// 無前綴最常見，118 三位係部分舊番。
 var DMM_CID_TEMPLATES = [
-  ["", 5], ["1", 5], ["118", 3], ["55", 5], ["300", 5],
-  ["", 3], ["1", 3], ["118", 5], ["107", 5], ["433", 5],
-  ["13", 5], ["84", 5]
+  ["1", 5], ["", 5], ["118", 3], ["55", 5], ["300", 5],
+  ["13", 5], ["84", 5], ["107", 5], ["433", 5],
+  ["", 3], ["1", 3], ["118", 5]
 ];
+// 已知片商 prefix template（同 Go 封面層一致）：
+// S1 系無前綴、Prestige 系 118 五位，少探測幾次。
+var DMM_STATIC_PREFIX = {
+  ssis: 1, sone: 1, ofje: 1, ssni: 1,
+  abw: 11, abf: 11, abs: 11, abp: 11, mvg: 1
+};
 var dmmCidCache = {};       // 番號 -> cid（"" = 查過冇）
 var dmmPrefixTemplate = {}; // 前綴 -> 命中 template index
 var trailerGeoUntil = 0;    // DMM 預告片地區限制冷卻
+var dmmDownUntil = 0;       // fix12：DMM 網絡唔通冷卻，期間唔探測直接後備
+var dmmCidNegativeAt = {};  // 番號 -> 查唔到嘅時間（負快取 10 分鐘過期）
 
 function probeOfficial(url, method, extraHeaders) {
   try {
@@ -1816,7 +1826,7 @@ function probeOfficial(url, method, extraHeaders) {
       method: method || "HEAD",
       url: url,
       headers: headers,
-      timeoutMs: 6000,
+      timeoutMs: 2500,
       limit: 8192,
       anyStatus: true
     });
@@ -1848,6 +1858,7 @@ function dmmCidCandidates(code) {
   var suffix = match[3].toLowerCase();
   var order = DMM_CID_TEMPLATES.map(function (_, index) { return index; });
   var learned = dmmPrefixTemplate[prefix];
+  if (learned === undefined) learned = DMM_STATIC_PREFIX[prefix];
   if (learned !== undefined) {
     order = [learned].concat(order.filter(function (i) { return i !== learned; }));
   }
@@ -1875,6 +1886,7 @@ function dmmStillUrl(cid, n) {
 function dmmStillCount(cid) {
   var exists = function (n) {
     var probe = probeOfficial(dmmStillUrl(cid, n));
+    if (probe.status === 0) dmmDownUntil = Date.now() + 5 * 60 * 1000;
     return probe.status === 200 && probe.length > 10000;
   };
   if (!exists(1)) return 0;
@@ -1908,7 +1920,7 @@ function dmmGraphQLMedia(cid) {
         Referer: "https://video.dmm.co.jp/"
       },
       body: JSON.stringify({ query: query }),
-      timeoutMs: 8000,
+      timeoutMs: 4000,
       limit: 256 * 1024,
       anyStatus: true
     });
@@ -1942,10 +1954,18 @@ function probeTrailer(url) {
 }
 
 function officialCensoredMedia(code) {
+  // fix12：DMM 唔通冷卻期間唔探測，詳情即刻跌返後備
+  // 圖，唔好逐部燒 10 個 6 秒探測（fix11 真機水印＋
+  // 慢嘅主因之一）。封面層仲有第二重改寫機會。
+  if (Date.now() < dmmDownUntil) return null;
   var candidates = dmmCidCandidates(code);
   if (!candidates) return null;
   var cacheKey = str(code).toUpperCase();
   var cid = dmmCidCache[cacheKey];
+  if (cid === "" &&
+      Date.now() - (dmmCidNegativeAt[cacheKey] || 0) > 10 * 60 * 1000) {
+    cid = undefined; // 負快取過期，俾多次機會
+  }
   if (cid === undefined) {
     cid = "";
     for (var i = 0; i < candidates.length; i++) {
@@ -1955,8 +1975,18 @@ function officialCensoredMedia(code) {
         dmmPrefixTemplate[candidates[i].prefix] = candidates[i].template;
         break;
       }
+      if (probe.status === 0 || probe.status === 403 ||
+          probe.status === 429) {
+        // 網絡失敗／逾時／限流：其餘候選唔使試，記低
+        // 冷卻，亦唔好將呢部記死做冇官網。封面層劇照
+        // 改寫係第二重機會。
+        dmmDownUntil = Date.now() +
+          (probe.status === 0 ? 5 : 15) * 60 * 1000;
+        return null;
+      }
     }
     dmmCidCache[cacheKey] = cid;
+    if (!cid) dmmCidNegativeAt[cacheKey] = Date.now();
   }
   if (!cid) return null;
   var images = [];
@@ -2006,7 +2036,7 @@ function officialUncensoredMedia(code, studio) {
       var still = base + "/images/l/" + digits + ".jpg";
       var probe = probeOfficial(still);
       if (probe.status === 200 && probe.length > 10000) images.push(still);
-      else break;
+      else break; // 404/placeholder 即尾；網絡失敗亦唔逐張燒
     }
     var trailer = probeTrailer(
       "https://smovie.caribbeancom.com/sample/movies/" + cc + "/1080p.mp4");
