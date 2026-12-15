@@ -32,7 +32,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		t.Fatalf("descriptor = %+v", descriptor)
 	}
 	hosts := strings.Join(descriptor.Hosts, ",")
-	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,www.avbase.net,avbase.net,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,image.mgstage.com,media.javtrailers.com,sample.mgstage.com,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com,sync.happyav.eu.org" {
+	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,www.avbase.net,avbase.net,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,image.mgstage.com,media.javtrailers.com,sample.mgstage.com,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com,fc2db.net,img.fc2db.net,sample.heyzo.com,my.cdn.tokyo-hot.com,sample.heydouga.com,adult.contents.fc2.com,sync.happyav.eu.org" {
 		t.Fatalf("hosts = %q", hosts)
 	}
 	// source list：tabOnly json 標記 + origin builtin + search/metadata。
@@ -85,6 +85,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 	want := []Category{
 		{ID: "censored", Name: "有碼"},
 		{ID: "uncensored", Name: "無碼"},
+		{ID: "fc2", Name: "FC2"},
 		{ID: "actresses", Name: "女優"},
 		{ID: "actresses-uncensored", Name: "無碼女優"},
 		{ID: "rank:daily", Name: "排行榜"},

@@ -250,6 +250,10 @@ void main() {
       expect(parseJavbusRef('studio||制作商')!.category, isNull);
       expect(parseJavbusRef('高清'), isNull);
       expect(
+        parseJavbusRef('fc2db-tag|tag1|タグ')!.category,
+        'fc2db-tag:tag1',
+      );
+      expect(
         parseJavbusRef('uncensored-genre|x|类别')!.category,
         'uncensored-genre:x',
       );
@@ -467,14 +471,13 @@ void main() {
     expect(javbusRankOptions.length, 4);
     expect(javbusRankOptionsFor(loggedIn: false).length, 4);
     final loggedRanks = javbusRankOptionsFor(loggedIn: true);
-    expect(loggedRanks.length, 12);
+    expect(loggedRanks.length, 9);
     expect(
       loggedRanks.map((row) => row.$1),
       containsAll([
         'rank:playback',
         'rank:top',
         'rank:uncensored-daily',
-        'rank:fc2-monthly',
       ]),
     );
     // 年份／時長登入後先出篩選組；FC2 分類同篩選組合。
@@ -487,13 +490,13 @@ void main() {
     ];
     expect(loggedNames, containsAll(['年份', '時長']));
     expect(loggedNames[1], '年份');
-    expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2');
+    expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2db');
     expect(
       javbusCatalogCategory(
         JavbusListKind.fc2,
-        picks: const {'year': '2024', 'duration': '90-120', 'sort': 'date'},
+        picks: const {'sort': 'hot'},
       ),
-      'fc2|year=2024+dur=90-120+date',
+      'fc2db:hot',
     );
     expect(
       javbusCatalogCategory(

@@ -127,7 +127,7 @@ class DramaCover extends StatelessWidget {
         placeholder,
         if (!imagesDisabled && drama.id.isNotEmpty)
           CoverImage(
-            key: ValueKey('${drama.id}\u0000${drama.cover}'),
+            key: ValueKey(drama.id), // fix25：cover 換 URL 唔重建，舊圖留住等新圖載完先換，唔閃。
             drama: drama,
             repository: AppScope.of(context).repository,
             placeholder: placeholder,
@@ -306,6 +306,7 @@ class _CoverImageState extends State<CoverImage> {
   bool _retryOnFailure = false;
   bool _retryQueued = false;
   String? _failedPath;
+  String? _lastPath; // fix25：上一張已載入圖，換圖期間繼續顯示。
 
   @override
   void initState() {
@@ -348,7 +349,7 @@ class _CoverImageState extends State<CoverImage> {
   void _load() {
     _request?.cancel();
     _request = null;
-    _known = widget.repository.knownCover(widget.drama);
+    _known = widget.repository.knownCover(widget.drama) ?? _lastPath;
     _file = CoverLoader.cached(widget.repository, widget.drama);
     if (_file != null) return;
     final request = _request = CoverLoader.request(
@@ -443,10 +444,14 @@ class _CoverImageState extends State<CoverImage> {
     future: _file,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
-        final known = _known;
+        final known = _known ?? _lastPath;
         return known == null ? widget.placeholder : _image(known);
       }
-      if (snapshot.hasError || !snapshot.hasData) return _failure(null);
+      if (snapshot.hasError || !snapshot.hasData) {
+        final last = _lastPath;
+        return last == null ? _failure(null) : _image(last);
+      }
+      _lastPath = snapshot.data;
       return _image(snapshot.data!);
     },
   );
@@ -461,7 +466,8 @@ class _CoverImageState extends State<CoverImage> {
         MediaQuery.devicePixelRatioOf(context),
       ),
       excludeFromSemantics: true,
-      frameBuilder: fadeInFrameBuilder,
+      gaplessPlayback: true,
+      frameBuilder: _lastPath == null ? fadeInFrameBuilder : null,
       errorBuilder: (_, _, _) => _failure(path),
     ),
   );

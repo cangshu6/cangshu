@@ -37,7 +37,7 @@ import 'zh_script.dart';
 /// 增量快照，唔等齊晒先出；集數唔喺搜尋嗰陣補，只喺用戶開 ⇄
 /// 下拉嗰陣先經 [SameTitleFinder.fillCounts] 懶補，補到邊顯示邊。
 
-const sameTitleCacheTtl = Duration(minutes: 30);
+const sameTitleCacheTtl = Duration(days: 7); // fix25：用戶定 7 日
 
 /// 單一模組搜尋逾時：個別模組慢／出錯唔阻住其他模組同詳情頁本身。
 const _perSourceTimeout = Duration(seconds: 8);
@@ -240,6 +240,56 @@ class SameTitleSnapshot {
   }
 
   Duration get age => DateTime.now().difference(fetchedAt);
+
+  Map<String, Object?> toCacheJson() => {
+    'at': fetchedAt.millisecondsSinceEpoch,
+    'sourceIds': sourceIds,
+    'pendingSourceIds': pendingSourceIds,
+    'matches': [
+      for (final match in matches)
+        {
+          'source': match.source.id,
+          'drama': match.drama.toJson(),
+          'confidence': match.confidence,
+          if (match.episodeCount != null)
+            'episodeCount': match.episodeCount,
+        },
+    ],
+  };
+
+  static SameTitleSnapshot? fromCacheJson(Object? raw) {
+    if (raw is! Map) return null;
+    final at = raw['at'];
+    if (at is! num) return null;
+    final matches = <SameTitleMatch>[];
+    final rows = raw['matches'];
+    if (rows is List) {
+      for (final row in rows) {
+        if (row is! Map) continue;
+        final dramaRaw = row['drama'];
+        if (dramaRaw is! Map) continue;
+        matches.add(
+          SameTitleMatch(
+            source: SourceSite.byId('${row['source'] ?? ''}'),
+            drama: Drama.fromJson(Map<String, dynamic>.from(dramaRaw)),
+            confidence: (row['confidence'] as num?)?.toDouble() ?? 1,
+            episodeCount: (row['episodeCount'] as num?)?.toInt(),
+          ),
+        );
+      }
+    }
+    List<String> ids(Object? value) => [
+      if (value is List)
+        for (final id in value) '$id',
+    ];
+    return SameTitleSnapshot(
+      matches: matches,
+      fetchedAt: DateTime.fromMillisecondsSinceEpoch(at.toInt()),
+      fromCache: true,
+      sourceIds: ids(raw['sourceIds']),
+      pendingSourceIds: ids(raw['pendingSourceIds']),
+    );
+  }
 }
 
 /// 「X 分鐘前更新」之類嘅新鮮度文字（簡體原文，呼叫方用 zh() 跟繁簡）。
@@ -264,7 +314,18 @@ typedef SameTitleDetail = Future<DramaDetail> Function(Drama drama);
 class SameTitleFinder {
   static final _cache = <String, SameTitleSnapshot>{};
 
+  /// 持久化回調（fix25）：完整結果寫入本機 7 日快取，
+  /// 由 UI 層注入 LocalStore，finder 本身唔依賴 store。
+  static void Function(String key, SameTitleSnapshot snapshot)? onPersist;
+
   static void clearCache() => _cache.clear();
+
+  /// 開機／入頁時將本機快取灌入記憶體，命中即顯示唔重搜。
+  static void hydrate(String key, Object? raw) {
+    if (_cache.containsKey(key)) return;
+    final snapshot = SameTitleSnapshot.fromCacheJson(raw);
+    if (snapshot != null && !snapshot.isStale) _cache[key] = snapshot;
+  }
 
   /// 全域快取 key：只用正規化劇名。唔混入來源清單，等唔同模組
   /// 入去命中同一個快取、見到同一批結果。注意 key 唔可以直接由
@@ -372,6 +433,7 @@ class SameTitleFinder {
       },
     );
     _cache[key] = searched;
+    if (searched.complete) onPersist?.call(key, searched);
     return _visible(searched, excludeSourceId, sources);
   }
 

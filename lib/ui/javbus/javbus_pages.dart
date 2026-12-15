@@ -3,10 +3,12 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../cast_avatar.dart';
+import '../../cover_loader.dart';
 import '../../javbus.dart';
 import '../../library_login.dart';
 import '../../local_store.dart';
@@ -834,10 +836,6 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
       _loggedIn = loggedIn;
       _loginExpired = expired;
       if (!loggedIn) {
-        if (_kind == JavbusListKind.fc2) {
-          _kind = JavbusListKind.censored;
-          _picks = {};
-        }
         if (javbusLoginRankOptions.any((row) => row.$1 == _rank)) {
           _rank = javbusRankOptions.first.$1;
         }
@@ -1064,8 +1062,8 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
                   for (final (kind, label) in [
                     (JavbusListKind.censored, '有码'),
                     (JavbusListKind.uncensored, '无码'),
-                    // FC2 要登入：登入後先出 chip。
-                    if (_isLoggedIn) (JavbusListKind.fc2, 'FC2'),
+                    // fix25：FC2 行 fc2db，唔使登入 JavDB。
+                    (JavbusListKind.fc2, 'FC2'),
                   ])
                     _chip(
                       key: ValueKey('javbus-kind-${kind.name}'),
@@ -1098,6 +1096,7 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
                   for (final (kind, label) in [
                     (JavbusListKind.censored, '有码'),
                     (JavbusListKind.uncensored, '无码'),
+                    (JavbusListKind.fc2, 'FC2'),
                   ])
                     _chip(
                       key: ValueKey('javbus-actress-kind-${kind.name}'),
@@ -1282,6 +1281,44 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
   String? _mediaCover;
   List<String>? _mediaImages;
   String? _mediaTrailer;
+  final _stillPreloads = <CoverRequest>[];
+  String _preloadedFor = '';
+
+  @override
+  void dispose() {
+    for (final request in _stillPreloads) {
+      request.cancel();
+    }
+    super.dispose();
+  }
+
+  /// 劇照預下載（fix25）：入詳情頁背景逐張入快取，碌過去
+  /// 即有圖。經 CoverLoader 限並行，唔爆打圖床；合成
+  /// Drama id 同顯示嗰陣一致，先命中同一快取。
+  void _preloadStills(Drama drama) {
+    final key = '${drama.id}|${drama.images.join(',')}';
+    if (key == _preloadedFor || drama.images.isEmpty) return;
+    _preloadedFor = key;
+    for (final request in _stillPreloads) {
+      request.cancel();
+    }
+    _stillPreloads.clear();
+    final repository = AppScope.of(context).repository;
+    for (var i = 0; i < drama.images.length; i++) {
+      _stillPreloads.add(
+        CoverLoader.request(
+          repository,
+          Drama(
+            id: '${drama.id}:still:$i',
+            source: drama.source,
+            sourceId: drama.sourceId,
+            title: drama.title,
+            cover: drama.images[i],
+          ),
+        ),
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -1340,7 +1377,11 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
   Future<void> _backfillMedia(Drama drama) async {
     final dramaId = drama.id;
     final code = drama.remark.isNotEmpty ? drama.remark : drama.badge;
-    if (!RegExp(r'^[A-Za-z]{2,}-\d{2,}[A-Za-z]*$').hasMatch(code)) {
+    if (drama.sourceId.startsWith('fc2db:')) return;
+    if (!RegExp(
+      r'^([A-Za-z]{2,}-\d{2,}[A-Za-z]*|HEYZO-\d+|[A-Za-z]{1,2}\d{3,4}|\d{4}-(PPV)?\d+)$',
+      caseSensitive: false,
+    ).hasMatch(code)) {
       return;
     }
     if (drama.diagnostic.contains('media=avbase') &&
@@ -1390,10 +1431,47 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
       diagnostic: baseDrama.diagnostic,
     );
     final code = drama.remark.isNotEmpty ? drama.remark : widget.drama.remark;
+    if (detail != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _preloadStills(drama);
+      });
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(zhContent(code.isEmpty ? drama.title : code)),
         actions: [
+          // fix25：日本AV 詳情收藏作品，同女優追蹤一樣
+          // 入 favorites/tracking 同步。
+          ListenableBuilder(
+            listenable: widget.store,
+            builder: (context, _) {
+              final saved = widget.store.isFavorite(drama.id);
+              return IconButton(
+                icon: Icon(
+                  saved
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                ),
+                tooltip: zh(saved ? '已收藏' : '收藏'),
+                onPressed: () => unawaited(
+                  widget.store.toggleFavorite(
+                    Drama(
+                      id: drama.id,
+                      source: drama.source,
+                      sourceId: drama.sourceId,
+                      title: drama.title,
+                      description: drama.description,
+                      cover: drama.cover,
+                      onlineDate: drama.onlineDate,
+                      tags: drama.tags,
+                      badge: drama.badge,
+                      remark: drama.remark,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
           if (code.isNotEmpty)
             Builder(
               builder: (buttonContext) => IconButton(
@@ -1714,8 +1792,9 @@ String _trailerReferer(String url) {
   return 'https://javdb.com/';
 }
 
-/// 預告片播放頁：播站方公開預告片直鏈（mp4/m3u8），
-/// 唔入播放歷史、唔包正片。
+/// 預告片播放頁（fix25）：完整控制（進度條／快退快進／
+/// 速度／全屏），同模組播放器一樣有得拖。FC2 官方 embed
+/// 行 WebView 官方播放器。唔入播放歷史、唔包正片。
 class _JavbusTrailerPage extends StatefulWidget {
   const _JavbusTrailerPage({required this.drama});
   final Drama drama;
@@ -1725,18 +1804,26 @@ class _JavbusTrailerPage extends StatefulWidget {
 }
 
 class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
-  late final Player _player = Player();
-  late final VideoController _controller = VideoController(_player);
+  Player? _player;
+  VideoController? _controller;
   String _error = '';
+  var _fullscreen = false;
+
+  bool get _isEmbed =>
+      widget.drama.trailerUrl.contains('adult.contents.fc2.com/embed/');
 
   @override
   void initState() {
     super.initState();
-    _player.stream.error.listen((error) {
+    if (_isEmbed) return;
+    final player = Player();
+    _player = player;
+    _controller = VideoController(player);
+    player.stream.error.listen((error) {
       if (mounted && error.isNotEmpty) setState(() => _error = error);
     });
     unawaited(
-      _player.open(
+      player.open(
         Media(
           widget.drama.trailerUrl,
           httpHeaders: {'Referer': _trailerReferer(widget.drama.trailerUrl)},
@@ -1747,23 +1834,161 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
 
   @override
   void dispose() {
-    unawaited(_player.dispose());
+    if (_fullscreen) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(DeviceOrientation.values),
+      );
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
+    final player = _player;
+    if (player != null) unawaited(player.dispose());
     super.dispose();
+  }
+
+  Future<void> _toggleFullscreen() async {
+    _fullscreen = !_fullscreen;
+    if (_fullscreen) {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+    if (mounted) setState(() {});
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return d.inHours > 0 ? '${d.inHours}:$m:$sec' : '$m:$sec';
+  }
+
+  Widget _controls(Player player) {
+    return StreamBuilder<Duration>(
+      stream: player.stream.position,
+      initialData: player.state.position,
+      builder: (context, snapshot) {
+        final position = snapshot.data ?? Duration.zero;
+        final duration = player.state.duration;
+        final maxMs = duration.inMilliseconds.toDouble();
+        return Container(
+          color: Colors.black54,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            children: [
+              StreamBuilder<bool>(
+                stream: player.stream.playing,
+                initialData: player.state.playing,
+                builder: (context, playing) => IconButton(
+                  icon: Icon(
+                    playing.data == true
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    color: Colors.white,
+                  ),
+                  onPressed: () => unawaited(player.playOrPause()),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.replay_10_rounded, color: Colors.white),
+                onPressed: () => unawaited(
+                  player.seek(position - const Duration(seconds: 10)),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.forward_10_rounded, color: Colors.white),
+                onPressed: () => unawaited(
+                  player.seek(position + const Duration(seconds: 10)),
+                ),
+              ),
+              Text(
+                '${_fmt(position)} / ${_fmt(duration)}',
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+              Expanded(
+                child: Slider(
+                  value: maxMs <= 0
+                      ? 0
+                      : position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble(),
+                  max: maxMs <= 0 ? 1 : maxMs,
+                  onChanged: maxMs <= 0
+                      ? null
+                      : (value) => unawaited(
+                          player.seek(Duration(milliseconds: value.toInt())),
+                        ),
+                ),
+              ),
+              PopupMenuButton<double>(
+                icon: const Icon(Icons.speed_rounded, color: Colors.white),
+                onSelected: (rate) => unawaited(player.setRate(rate)),
+                itemBuilder: (_) => [
+                  for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+                    PopupMenuItem(value: rate, child: Text('${rate}x')),
+                ],
+              ),
+              IconButton(
+                icon: Icon(
+                  _fullscreen
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  color: Colors.white,
+                ),
+                onPressed: () => unawaited(_toggleFullscreen()),
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_isEmbed) {
+      return Scaffold(
+        appBar: AppBar(title: Text(zh('预告片'))),
+        body: InAppWebView(
+          initialUrlRequest: URLRequest(
+            url: WebUri(widget.drama.trailerUrl),
+          ),
+          initialSettings: InAppWebViewSettings(
+            javaScriptEnabled: true,
+            domStorageEnabled: true,
+            mediaPlaybackRequiresUserGesture: false,
+            allowsInlineMediaPlayback: true,
+          ),
+        ),
+      );
+    }
+    final player = _player!;
     return Scaffold(
-      appBar: AppBar(title: Text(zh('预告片'))),
+      appBar: _fullscreen ? null : AppBar(title: Text(zh('预告片'))),
+      backgroundColor: Colors.black,
       body: Center(
         child: _error.isEmpty
-            ? AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Video(controller: _controller),
+            ? Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: Video(
+                      controller: _controller!,
+                      controls: NoVideoControls,
+                    ),
+                  ),
+                  _controls(player),
+                ],
               )
             : Padding(
                 padding: const EdgeInsets.all(24),
-                child: Text(zh('预告片播放失败'), textAlign: TextAlign.center),
+                child: Text(
+                  zh('预告片播放失败'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white),
+                ),
               ),
       ),
     );
@@ -2006,12 +2231,36 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
     final sources = _sources;
     final cacheKey = _cacheKey(sources);
     if (!force) {
-      final cached = _cache[cacheKey];
+      var cached = _cache[cacheKey];
+      if (cached == null) {
+        // fix25：本機 7 日持久快取，開返即顯示唔再搜 109 源。
+        final raw = widget.store.searchCache['codeVersions:$cacheKey'];
+        if (raw is Map) {
+          final at = raw['at'];
+          final rows = raw['rows'];
+          if (at is num &&
+              DateTime.now().millisecondsSinceEpoch - at <
+                  7 * 24 * 3600 * 1000 &&
+              rows is List) {
+            cached = <({SourceSite site, Drama drama})>[
+              for (final row in rows)
+                if (row is Map && row['drama'] is Map)
+                  (
+                    site: SourceSite.byId('${row['site'] ?? ''}'),
+                    drama: Drama.fromJson(
+                      Map<String, dynamic>.from(row['drama'] as Map),
+                    ),
+                  ),
+            ].where((row) => row.site.available).toList();
+            _cache[cacheKey] = cached;
+          }
+        }
+      }
       if (cached != null) {
         setState(() {
           _results
             ..clear()
-            ..addAll(cached);
+            ..addAll(cached!);
           _searching = false;
           _doneSources = sources.length;
           _totalSources = sources.length;
@@ -2065,6 +2314,15 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
       // 部分源失敗但有結果照快取，唔齊就撳刷新重搜。
       _cache.remove(cacheKey);
       _cache[cacheKey] = List.of(_results);
+      unawaited(
+        widget.store.saveSearchCacheEntry('codeVersions:$cacheKey', {
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'rows': [
+            for (final row in _results)
+              {'site': row.site.id, 'drama': row.drama.toJson()},
+          ],
+        }),
+      );
       while (_cache.length > 20) {
         _cache.remove(_cache.keys.first);
       }
@@ -2448,7 +2706,9 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                     displayMode: widget.store.catalogDisplayMode,
                     load: (page, force, lane) => repository.catalog(
                       widget.sourceId,
-                      category: 'star:${widget.actressId}',
+                      category: widget.actressId.startsWith('fc2db-')
+                          ? 'fc2db-actress:${widget.actressId.substring(6)}'
+                          : 'star:${widget.actressId}',
                       page: page,
                       force: force,
                       lane: lane,
@@ -2589,13 +2849,26 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
                             store: widget.store,
                             actresses: false,
                             emptyText: '未找到番号',
-                            load: (page, force, lane) => repository.catalog(
-                              widget.sourceId,
-                              query: _submitted,
-                              page: page,
-                              force: force,
-                              lane: lane,
-                            ),
+                            load: (page, force, lane) =>
+                                // fix25：FC2 番號搜尋行 fc2db。
+                                RegExp(
+                                  r'^(FC2-PPV-)?\d{6,7}$',
+                                  caseSensitive: false,
+                                ).hasMatch(_submitted)
+                                ? repository.catalog(
+                                    widget.sourceId,
+                                    category: 'fc2db-search:$_submitted',
+                                    page: page,
+                                    force: force,
+                                    lane: lane,
+                                  )
+                                : repository.catalog(
+                                    widget.sourceId,
+                                    query: _submitted,
+                                    page: page,
+                                    force: force,
+                                    lane: lane,
+                                  ),
                           ),
                   ),
                 ],

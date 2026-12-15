@@ -2195,6 +2195,23 @@ class _DetailPageState extends State<DetailPage> {
     }
     final sources = _sameTitleSources;
     if (sources.isEmpty) return;
+    // fix25：持久快取灌入＋寫回（7 日，唔入同步）。
+    SameTitleFinder.onPersist = (cacheKey, snapshot) {
+      unawaited(
+        widget.store.saveSearchCacheEntry(
+          'sameTitle:$cacheKey',
+          snapshot.toCacheJson(),
+        ),
+      );
+    };
+    if (!force) {
+      SameTitleFinder.hydrate(
+        SameTitleFinder.cacheKey(title),
+        widget.store.searchCache[
+          'sameTitle:${SameTitleFinder.cacheKey(title)}'
+        ],
+      );
+    }
     final repository = AppScope.of(context).repository;
     final generation = ++_sameTitleGeneration;
     if (mounted) {

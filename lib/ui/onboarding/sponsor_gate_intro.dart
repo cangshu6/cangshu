@@ -24,7 +24,7 @@ Future<bool> showSponsorGateIntroIfNeeded(
       title: Text(zh('此模組需贊助後使用')),
       content: Text(
         zh(
-          '試用期已結束，目前只能使用 12 個免費模組。贊助後可永久解鎖全部模組，透過 Telegram bot 辦理。',
+          '目前可免費使用 12 個免費模組，其餘模組需贊助後使用。贊助一次，永久解鎖全部模組，透過 Telegram bot 辦理。',
         ),
       ),
       actions: [

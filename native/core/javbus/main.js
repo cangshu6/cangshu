@@ -563,8 +563,8 @@ function categories() {
     { id: "censored", name: "有碼" },
     { id: "uncensored", name: "無碼" }
   ];
-  // FC2 列表要登入：未登入唔出分類，唔好俾用戶撳入死路。
-  if (dbLoggedIn()) rows.push({ id: "fc2", name: "FC2" });
+  // fix25：FC2 改用 fc2db 資料，唔經 JavDB、唔使登入。
+  rows.push({ id: "fc2", name: "FC2" });
   rows.push(
     { id: "actresses", name: "女優" },
     { id: "actresses-uncensored", name: "無碼女優" },
@@ -590,6 +590,13 @@ function validCategory(category) {
   if (new RegExp("^(censored|uncensored|fc2)(\\|" + flag +
         "(\\+" + flag + ")*)?$").test(cat) ||
       /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.test(cat)) {
+    return true;
+  }
+  if (cat === "fc2db" || cat === "fc2db:hot" ||
+      cat === "fc2db-actresses" ||
+      /^fc2db-actress:\d+$/.test(cat) ||
+      /^fc2db-tag:.+$/.test(cat) ||
+      /^fc2db-search:.+$/.test(cat)) {
     return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
@@ -622,6 +629,13 @@ function catalogPath(page, category) {
       path: page > 1 ? "/uncensored/actresses/" + page : "/uncensored/actresses",
       actresses: true
     };
+  }
+  if (cat === "fc2db" || cat === "fc2db:hot" ||
+      cat === "fc2db-actresses" ||
+      /^fc2db-actress:\d+$/.test(cat) ||
+      /^fc2db-tag:.+$/.test(cat) ||
+      /^fc2db-search:.+$/.test(cat)) {
+    return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
     var name = cat.slice("searchstar:".length).trim();
@@ -671,6 +685,10 @@ function resolveAvActressStarId(encoded) {
 
 function catalogPageDirect(page, category) {
   var current = page > 0 ? Math.floor(page) : 1;
+  var catText = str(category).trim();
+  if (catText === "fc2" || catText.indexOf("fc2db") === 0) {
+    return fc2dbCatalog(current, catText);
+  }
   var avStar = /^star:av-([A-Za-z0-9_-]+)$/.exec(str(category).trim());
   if (avStar) {
     var resolvedStar = resolveAvActressStarId(avStar[1]);
@@ -776,6 +794,12 @@ function detailDirect(sourceId) {
   var sid = str(sourceId).trim();
   if (!sid) {
     throw new Error("JavBus 条目 ID 为空");
+  }
+  if (sid.indexOf("fc2db:") === 0) {
+    return fc2dbDetail(sid.slice("fc2db:".length));
+  }
+  if (sid.indexOf("actress:fc2db-") === 0) {
+    return fc2dbActressDetail(sid.slice("actress:fc2db-".length));
   }
   if (sid.indexOf("actress:db-") === 0) {
     var dbActorId = sid.slice("actress:db-".length);
@@ -1483,8 +1507,7 @@ function dbLoginError() {
 // 邊啲 category 冇 JavBus 後備、撞牆要報登入問題。
 function dbLoginRequiredCategory(category) {
   var cat = str(category);
-  return /^fc2(\||$)/.test(cat) ||
-    /^rank:(playback|top|uncensored-|fc2-)/.test(cat) ||
+  return /^rank:(playback|top|uncensored-)/.test(cat) ||
     /(^|\|)(year=\d{4}|dur=)/.test(cat) ||
     /\+(year=\d{4}|dur=)/.test(cat);
 }
@@ -2492,6 +2515,13 @@ function dbCatalogPath(page, category) {
       path: (cat === "series-index" ? "/series" : "/makers") + q,
       index: cat === "series-index" ? "series" : "studio"
     };
+  }
+  if (cat === "fc2db" || cat === "fc2db:hot" ||
+      cat === "fc2db-actresses" ||
+      /^fc2db-actress:\d+$/.test(cat) ||
+      /^fc2db-tag:.+$/.test(cat) ||
+      /^fc2db-search:.+$/.test(cat)) {
+    return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
     var name = cat.slice("searchstar:".length).trim();
@@ -3565,6 +3595,14 @@ var avMediaLastAt = 0;
 
 function avCleanCode(workId) {
   var raw = str(workId).trim().toUpperCase();
+  // fix25：Heyzo／Tokyo-Hot／Heydouga 番號唔可以俾通用
+  // 清洗改爛（KB1466->KB-1466、4030-PPV2399 頻道號碼
+  // 唔見），呢三類原樣放行，預告路自己映射。
+  if (/^HEYZO-\d+$/.test(raw) ||
+      /^(?:HEYDOUGA-?)?\d{4}-(?:PPV)?\d+$/.test(raw) ||
+      /^[A-Z]{1,2}\d{3,4}$/.test(raw)) {
+    return raw;
+  }
   var match = /([A-Z]{2,})-?(\d{2,})([A-Z]*)$/.exec(raw);
   if (!match) return raw;
   return match[1] + "-" + match[2] + match[3];
@@ -3758,11 +3796,312 @@ function avIsFilteredWork(work) {
   if (/-VR$|VR-\d|PART\d|分割/.test(workId)) return true;
   return false;
 }
+
+// fix25 官網樣片：Heyzo／Tokyo-Hot／Heydouga（2026-12-16
+// 真請求實測每條路多部 206 video/mp4；403 多數係
+// Cloudflare 間歇封鎖，重試一次；404 先係真冇 sample）。
+function studioTrailerUrl(code) {
+  var raw = str(code).trim();
+  var heyzo = /^HEYZO-(\d+)$/i.exec(raw);
+  if (heyzo) {
+    return "https://sample.heyzo.com/contents/3000/" +
+      heyzo[1] + "/sample.mp4";
+  }
+  var heydouga = /^(?:heydouga-?)?(\d{4})-(?:ppv)?(\d+)$/i.exec(raw);
+  if (heydouga) {
+    return "https://sample.heydouga.com/contents/" +
+      heydouga[1] + "/" + heydouga[2] + "/sample.mp4";
+  }
+  if (/^[a-z]{1,2}\d{3,4}$/i.test(raw) && !/-/.test(raw)) {
+    return "https://my.cdn.tokyo-hot.com/media/samples/" +
+      raw.toLowerCase() + ".mp4";
+  }
+  return "";
+}
+function studioTrailer(code) {
+  var url = studioTrailerUrl(code);
+  if (!url) return "";
+  if (probeTrailer(url)) return url;
+  // CF 間歇 403 重試一次，唔好漏出掣。
+  return probeTrailer(url) ? url : "";
+}
+
+// ---------- FC2（fc2db.net，fix25） ----------
+// 用戶決定 FC2 完全唔經 JavDB：列表／搜尋／詳情／女優
+// 行 fc2db（WordPress，40 張/頁），樣片行 FC2 官方
+// embed。App 直連有防刮等待頁嗰陣經中間層代查
+// （catalogPage/detail 先行自家 API，呢度係直連同
+// 中間層共用嘅解析路）。標題/tag 日文照出。
+var FC2DB_BASE = "https://fc2db.net";
+var fc2dbCooldownUntil = 0;
+function fc2dbFetch(path) {
+  var cacheKey = "fc2db:" + path;
+  var cached = pageCache[cacheKey];
+  var now = Date.now();
+  if (cached && now - cached.at < CACHE_FRESH_MS) {
+    return cached.body;
+  }
+  if (now < fc2dbCooldownUntil) {
+    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    throw new Error("FC2 资料暂时无法取得，请稍后再试");
+  }
+  var res = host.fetch({
+    url: FC2DB_BASE + path,
+    headers: {
+      "User-Agent": USER_AGENT,
+      "Accept-Language": "ja,en;q=0.8",
+      Referer: FC2DB_BASE + "/"
+    },
+    timeoutMs: 15000,
+    limit: 8 * 1024 * 1024,
+    anyStatus: true
+  });
+  var status = Number(res && res.status) || 0;
+  var body = str(res && res.body);
+  if (status === 404) return null;
+  if (status !== 200 || body.indexOf("少々お待ちください") >= 0 ||
+      body.indexOf("fc2db") < 0) {
+    fc2dbCooldownUntil = Date.now() + 60 * 1000;
+    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    throw new Error("FC2 资料暂时无法取得，请稍后再试");
+  }
+  pageCache[cacheKey] = { at: Date.now(), body: body };
+  return body;
+}
+function fc2dbParseWorks(html) {
+  var items = [];
+  var seen = {};
+  var re = /<a\b[^>]*href="https:\/\/fc2db\.net\/work\/(\d+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+  var match;
+  while ((match = re.exec(html)) !== null) {
+    var id = match[1];
+    var body = match[2];
+    if (seen[id] || body.indexOf("wp-post-image") < 0) continue;
+    seen[id] = true;
+    var img = /<img\b[^>]*class="[^"]*wp-post-image[^"]*"[^>]*>/i.exec(body) ||
+      /<img\b[^>]*>/i.exec(body);
+    var cover = img ? attrOf(img[0], "src") : "";
+    var titleMatch = /line-clamp-2">([^<]+)</.exec(body);
+    var dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(body);
+    var code = "FC2-PPV-" + id;
+    items.push({
+      id: host.dramaId("fc2db:" + id),
+      source: host.source,
+      sourceId: "fc2db:" + id,
+      title: titleMatch ? textOf(titleMatch[1]) : code,
+      name: titleMatch ? textOf(titleMatch[1]) : code,
+      cover: cover,
+      onlineDate: dateMatch ? dateMatch[1] : "",
+      tags: [],
+      remark: code,
+      badge: code,
+      description: "",
+      desc: "",
+      intro: "",
+      folder: false
+    });
+  }
+  return items;
+}
+function fc2dbParseActresses(html) {
+  var items = [];
+  var seen = {};
+  var re = /<a\b[^>]*href="https:\/\/fc2db\.net\/actress\/(\d+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+  var match;
+  while ((match = re.exec(html)) !== null) {
+    var id = match[1];
+    var body = match[2];
+    if (seen[id] || body.indexOf("rounded-full") < 0) continue;
+    seen[id] = true;
+    var img = /<img\b[^>]*>/i.exec(body);
+    var avatar = img ? attrOf(img[0], "src") : "";
+    if (avatar.indexOf("no_image") >= 0) avatar = "";
+    var nameMatch = /font-bold[^>]*>([^<]+)</.exec(body);
+    var sourceId = "actress:fc2db-" + id;
+    items.push({
+      id: host.dramaId(sourceId),
+      source: host.source,
+      sourceId: sourceId,
+      title: nameMatch ? textOf(nameMatch[1]) : id,
+      name: nameMatch ? textOf(nameMatch[1]) : id,
+      cover: avatar,
+      onlineDate: "",
+      remark: "",
+      description: "",
+      desc: "",
+      intro: "",
+      folder: false
+    });
+  }
+  return items;
+}
+function fc2dbCatalog(page, category) {
+  var cat = str(category).trim();
+  var path = "";
+  var actresses = false;
+  if (cat === "fc2" || cat === "fc2db") {
+    path = page > 1 ? "/works/page/" + page + "/" : "/works/";
+  } else if (cat === "fc2db:hot") {
+    if (page > 1) return { items: [], hasMore: false };
+    path = "/";
+  } else if (cat === "fc2db-actresses") {
+    path = page > 1 ? "/actress/?actress_page=" + page : "/actress/";
+    actresses = true;
+  } else if (/^fc2db-actress:\d+$/.test(cat)) {
+    var aid = cat.slice("fc2db-actress:".length);
+    path = "/actress/" + aid + "/" + (page > 1 ? "?wpage=" + page : "");
+  } else if (cat.indexOf("fc2db-tag:") === 0) {
+    var tag = cat.slice("fc2db-tag:".length);
+    path = "/work-tags/" + tag + "/" +
+      (page > 1 ? "page/" + page + "/" : "");
+  } else if (cat.indexOf("fc2db-search:") === 0) {
+    var query = cat.slice("fc2db-search:".length)
+      .replace(/^FC2-PPV-/i, "").trim();
+    if (!query) return { items: [], hasMore: false };
+    path = (page > 1 ? "/page/" + page + "/" : "/") +
+      "?s=" + encodeURIComponent(query);
+  } else {
+    throw new Error("FC2 未知分类：" + cat);
+  }
+  var html = fc2dbFetch(path);
+  if (html === null) return { items: [], hasMore: false };
+  // 搜尋 0 件頁跟住「おすすめ作品」推薦 card，唔好當結果。
+  if (cat.indexOf("fc2db-search:") === 0 &&
+      /作品\s*0\s*件|見つかりませんでした/.test(html)) {
+    return { items: [], hasMore: false };
+  }
+  var items = actresses
+    ? fc2dbParseActresses(html) : fc2dbParseWorks(html);
+  if (cat === "fc2db:hot") items = items.slice(0, 10);
+  return {
+    items: items,
+    hasMore: cat !== "fc2db:hot" && items.length >= 20
+  };
+}
+function fc2dbDetail(id) {
+  var wid = str(id).trim();
+  if (!/^\d+$/.test(wid)) throw new Error("FC2 条目 ID 无效");
+  var html = fc2dbFetch("/work/" + wid + "/");
+  if (html === null) throw new Error("FC2 找不到这部作品");
+  var code = "FC2-PPV-" + wid;
+  var titleMatch = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html);
+  var title = titleMatch ? textOf(titleMatch[1]) : code;
+  title = title.replace(/^\[FC2-PPV-\d+\]\s*/, "") || code;
+  var og = /<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i
+    .exec(html);
+  var cover = og ? decodeEntities(og[1]) : "";
+  if (!cover) {
+    var img = /<img\b[^>]*class="[^"]*wp-post-image[^"]*"[^>]*>/i
+      .exec(html);
+    cover = img ? attrOf(img[0], "src") : "";
+  }
+  var cast = [];
+  var castSeen = {};
+  var castRe = /<a\b[^>]*href="https:\/\/fc2db\.net\/actress\/(\d+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+  var castMatch;
+  while ((castMatch = castRe.exec(html)) !== null) {
+    var cname = textOf(castMatch[2]);
+    if (!cname || castSeen[castMatch[1]]) continue;
+    castSeen[castMatch[1]] = true;
+    cast.push({
+      name: cname,
+      avatar: "",
+      actor: "fc2db-" + castMatch[1]
+    });
+  }
+  var tags = [];
+  var tagRe = /<a\b[^>]*href="https:\/\/fc2db\.net\/work-tags\/([^"/]+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+  var tagMatch;
+  while ((tagMatch = tagRe.exec(html)) !== null) {
+    var tname = textOf(tagMatch[2]);
+    if (!tname) continue;
+    tags.push("fc2db-tag|" + tagMatch[1] + "|" + tname);
+  }
+  var fields = [];
+  var dlRe = /<dt[^>]*>([\s\S]*?)<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/g;
+  var dlMatch;
+  while ((dlMatch = dlRe.exec(html)) !== null) {
+    var label = textOf(dlMatch[1]);
+    var value = textOf(dlMatch[2]);
+    if (label && value) fields.push(label + ": " + value);
+  }
+  var dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(fields.join(" "));
+  var bio = fields.join("\n");
+  return {
+    drama: {
+      id: host.dramaId("fc2db:" + wid),
+      source: host.source,
+      sourceId: "fc2db:" + wid,
+      title: title,
+      name: title,
+      cover: cover,
+      onlineDate: dateMatch ? dateMatch[1] : "",
+      tags: tags,
+      remark: code,
+      badge: code,
+      description: bio,
+      desc: bio,
+      intro: bio,
+      cast: cast,
+      images: [],
+      // FC2 官方 embed 樣片：fc2db 無條件嵌入，HTML 分唔到
+      // 有冇樣片；掣撳入 WebView 官方播放器，有冇由 FC2
+      // player 自己顯示（同 fc2db 本身做法一致）。
+      trailerUrl: "https://adult.contents.fc2.com/embed/" + wid,
+      diagnostic: "media=fc2db;trailer=fc2embed",
+      totalEpisode: 0
+    },
+    cast: cast,
+    chapters: []
+  };
+}
+function fc2dbActressDetail(id) {
+  var aid = str(id).trim();
+  if (!/^\d+$/.test(aid)) throw new Error("FC2 女优 ID 无效");
+  var html = fc2dbFetch("/actress/" + aid + "/");
+  if (html === null) throw new Error("FC2 找不到这位女优");
+  var nameMatch = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html);
+  var name = nameMatch ? textOf(nameMatch[1]) : aid;
+  var img = /<img\b[^>]*class="[^"]*w-24[^"]*rounded-full[^"]*"[^>]*>/i
+    .exec(html);
+  var avatar = img ? attrOf(img[0], "src") : "";
+  if (avatar.indexOf("no_image") >= 0) avatar = "";
+  var aliasMatch = /別名義：([^<]+)</.exec(html);
+  var totalMatch = /作品一覧（\s*([0-9,]+)\s*件）/.exec(html);
+  var lines = [];
+  if (aliasMatch) lines.push("别名: " + textOf(aliasMatch[1]));
+  if (totalMatch) lines.push("作品: " + totalMatch[1] + " 部");
+  var bio = lines.join("\n");
+  var sid = "actress:fc2db-" + aid;
+  return {
+    drama: {
+      id: host.dramaId(sid),
+      source: host.source,
+      sourceId: sid,
+      title: name,
+      name: name,
+      cover: avatar,
+      onlineDate: "",
+      tags: [],
+      remark: "actress",
+      description: bio,
+      desc: bio,
+      intro: bio,
+      cast: [],
+      totalEpisode: 0
+    },
+    cast: [],
+    chapters: []
+  };
+}
+
 // 預告片：JavTrailers 鏡像先（cid 砌鏈 range 探測），
 // MGS 後備（經 sync /avbase/trailer 日本機查鏈，App
 // 直連 sample.mgstage.com 播），官網 sample 最後。
 // 探測播到先出掣，唔靠 JavDB 登入預告。
 function trailerRoutes(code, products) {
+  var studio = studioTrailer(code);
+  if (studio) return { url: studio, kind: "official" };
   var rows = Array.isArray(products) ? products : [];
   var cids = [];
   rows.forEach(function (product) {
@@ -3846,6 +4185,13 @@ function applyOfficialMedia(sid, parsed) {
     // 詳情先出 JavDB 資料：封面劇照只用 avmedia 快取，
     // 未快取由前端背景 account("avmedia") 後補，唔排隊
     // 阻塞頁面（實測 avbase 查圖 0.24-0.6 秒）。
+    var studioUrl = studioTrailer(code);
+    if (studioUrl) {
+      parsed.trailer = studioUrl;
+      parsed.trailerSource = "official";
+      parsed.mediaSource = "official";
+      return;
+    }
     var media = avbaseMedia(code, true);
     var products = media ? media.products : [];
     if (media && media.cover) parsed.cover = media.cover;
@@ -4041,6 +4387,29 @@ function detail(sourceId) {
   try {
     var dramaCode = drama.remark || drama.badge ||
       str(drama.sourceId).split("|")[0];
+    if (sidText.indexOf("fc2db:") === 0) {
+      // FC2 詳情唔行 avbase 後補，封面/tag/樣片 embed
+      // 全部 fc2db/FC2 官方，唔俾下面邏輯清走 trailer。
+      drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
+      return {
+        drama: drama,
+        cast: Array.isArray(apiDetail.cast) && apiDetail.cast.length > 0
+          ? apiDetail.cast : (drama.cast || []),
+        chapters: []
+      };
+    }
+    var studioApiUrl = studioTrailer(dramaCode);
+    if (studioApiUrl) {
+      drama.trailerUrl = studioApiUrl;
+      drama.diagnostic = diagWith(drama.diagnostic, "trailer", "official");
+      drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
+      return {
+        drama: drama,
+        cast: Array.isArray(apiDetail.cast) && apiDetail.cast.length > 0
+          ? apiDetail.cast : (drama.cast || []),
+        chapters: []
+      };
+    }
     if (/^\d{6}[_-]\d{2,3}$/.test(str(dramaCode).trim())) {
       // 無碼：官網樣片（official）保留並本機探測；
       // JavDB 登入預告（page）清走唔出死掣。

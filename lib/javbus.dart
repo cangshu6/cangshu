@@ -29,9 +29,6 @@ const javbusLoginRankOptions = <(String, String)>[
   ('rank:uncensored-daily', '无码日榜'),
   ('rank:uncensored-weekly', '无码周榜'),
   ('rank:uncensored-monthly', '无码月榜'),
-  ('rank:fc2-daily', 'FC2日榜'),
-  ('rank:fc2-weekly', 'FC2周榜'),
-  ('rank:fc2-monthly', 'FC2月榜'),
 ];
 
 /// 排行榜 chip 清單：登入後公開＋登入項齊出，未登入只有公開。
@@ -42,8 +39,11 @@ List<(String, String)> javbusRankOptionsFor({required bool loggedIn}) =>
 
 /// 女優分類 category：有碼 JavDB /actors/censored 公開；無碼
 /// JavDB 演員詳情要登入，行 JavBus /uncensored/actresses。
-String javbusActressesCategory(JavbusListKind kind) =>
-    kind == JavbusListKind.censored ? 'actresses' : 'actresses-uncensored';
+String javbusActressesCategory(JavbusListKind kind) => switch (kind) {
+  JavbusListKind.censored => 'actresses',
+  JavbusListKind.uncensored => 'actresses-uncensored',
+  JavbusListKind.fc2 => 'fc2db-actresses',
+};
 
 /// 篩選組（跟模組 FilterBar 同款）：只留 JavBus 公開類別頁分組
 /// （主題／角色／服裝／體型／行為／玩法／類別／其他，有碼無碼
@@ -91,8 +91,14 @@ List<CatalogFilterGroup> javbusFilterGroups(
       ? _javbusLoginFilterGroups()
       : const <CatalogFilterGroup>[];
   if (kind == JavbusListKind.fc2) {
-    // FC2 冇 JavBus 類別組可用：排序＋（登入後）年份／時長。
-    return [_javbusSortGroup, ...loginGroups];
+    // fix25：FC2 行 fc2db，唔經 JavDB：最新（入庫序）／
+    // 熱門（首頁人気作品）兩款，冇年份／時長篩選。
+    return const [
+      CatalogFilterGroup('sort', '排序', [
+        CatalogFilterOption('', '最新'),
+        CatalogFilterOption('hot', '热门'),
+      ]),
+    ];
   }
   final groups = kind == JavbusListKind.censored
       ? const [
@@ -1095,9 +1101,12 @@ String javbusCatalogCategory(
           (picks['sort'] == 'date' ? '|date' : '');
     }
   }
+  if (kind == JavbusListKind.fc2) {
+    return picks['sort'] == 'hot' ? 'fc2db:hot' : 'fc2db';
+  }
   return switch (kind) {
         JavbusListKind.uncensored => 'uncensored',
-        JavbusListKind.fc2 => 'fc2',
+        JavbusListKind.fc2 => 'fc2db',
         JavbusListKind.censored => 'censored',
       } +
       suffix;
@@ -1348,6 +1357,7 @@ JavbusRef? parseJavbusRef(String tag) {
     'uncensored-label',
     'uncensored-series',
     'uncensored-director',
+    'fc2db-tag',
   };
   if (!kinds.contains(kind)) return null;
   final name = parts.sublist(2).join('|').trim();

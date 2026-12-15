@@ -33,6 +33,7 @@ const _userSettingsFile = 'userSettings.json';
 const _syncMetaFile = 'syncMeta.json';
 const _syncStateFile = 'syncState.json';
 const _moduleOriginsFile = 'moduleOrigins.json';
+const _searchCacheFile = 'searchCache.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
 const _themeStyles = {'classic', 'neon'};
@@ -149,6 +150,7 @@ class LocalStore extends ChangeNotifier {
   Map<String, List<Drama>> _librarySite = {};
   Map<String, Object?> _settings = {};
   Map<String, Object?> _userSettings = {};
+  Map<String, Object?> _searchCache = {};
   Future<void> _writes = Future<void>.value();
   bool _disposed = false;
   bool _erased = false;
@@ -586,6 +588,7 @@ class LocalStore extends ChangeNotifier {
     _librarySynced = data.librarySynced;
     _librarySite = data.librarySite;
     _userSettings = data.userSettings;
+    _searchCache = await _readMap(_searchCacheFile);
     await _loadSyncFiles();
   }
 
@@ -715,6 +718,27 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
+  /// ⇄ 跨模組搜尋持久快取（fix25，7 日）：獨立檔存本機，
+  /// 唔入同步。key 由呼叫方定（番號／劇名），value 係
+  /// 可 JSON 化嘅 Map，入面要有 at 毫秒時間戳俾過期判斷。
+  Map<String, Object?> get searchCache => Map.unmodifiable(_searchCache);
+
+  Future<void> saveSearchCacheEntry(String key, Map<String, Object?> value) {
+    return _queue(() async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      _searchCache[key] = value;
+      // 剪走過期（>7 日）同超量條目，唔好無限脹。
+      _searchCache.removeWhere((_, entry) {
+        final at = entry is Map ? entry['at'] : null;
+        return at is! num || now - at > 7 * 24 * 3600 * 1000;
+      });
+      while (_searchCache.length > 200) {
+        _searchCache.remove(_searchCache.keys.first);
+      }
+      await _write(_searchCacheFile, _searchCache);
+    });
+  }
+
   String? get configurationError => _configurationError;
 
   /// 本地記錄鎖定狀態：只喺配置損壞待恢復時成立（單用戶後
@@ -736,7 +760,11 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool allowsSource(String source) =>
-      !locked && SourceSite.isAvailable(source) && sourceEnabled(source);
+      !locked &&
+      // fix25：日本AV 內建源唔入 SourceSite 清單，收藏作品
+      // 要認佢，唔係 toggleFavorite 靜默 no-op。
+      (source == 'javbus' || SourceSite.isAvailable(source)) &&
+      sourceEnabled(source);
   List<SourceSite> get sources {
     final pinned = pinnedSources;
     final latency = sortSourcesByLatency ? sourceLatency : const {};

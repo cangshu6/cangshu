@@ -85,6 +85,16 @@ func (host *javbusFix15Host) Fetch(_ context.Context, request HTTPRequest) (HTTP
 				`<a class="tile-item" href="https://c0.jdbstatic.com/samples/vi/vid16_l_1.jpg">` +
 				`<img src="https://c0.jdbstatic.com/samples/vi/vid16_s_1.jpg"></a>` +
 				`</body></html>`)}, nil
+	case strings.Contains(url, "fc2db.net/works"):
+		// fix25：FC2 行 fc2db。
+		if host.rateLimit {
+			return HTTPResponse{Status: 200, Body: []byte(
+				`<html><body>fc2db 少々お待ちください</body></html>`)}, nil
+		}
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<html>fc2db<a href="https://fc2db.net/work/1234567/">` +
+				`<img class="wp-post-image" src="https://img.fc2db.net/1.jpg">` +
+				`<div class="line-clamp-2">作品</div></a></html>`)}, nil
 	case strings.Contains(url, "/fc2"):
 		if host.rateLimit {
 			// 真機限流頁：200 回「正在處理的請求較多」訊息，
@@ -284,7 +294,7 @@ func TestJavBusFix15RateLimitNoStormAndCacheFallback(t *testing.T) {
 	// 重打風暴；錯誤講明限流，唔誤報冇內容。
 	host.requests = nil
 	if _, _, err := provider.CatalogPage(ctx, 2, "fc2"); err == nil ||
-		!strings.Contains(err.Error(), "请求较多") {
+		!strings.Contains(err.Error(), "暂时无法取得") {
 		t.Fatalf("rate limit err=%v", err)
 	}
 	dbRequests := 0
@@ -299,7 +309,7 @@ func TestJavBusFix15RateLimitNoStormAndCacheFallback(t *testing.T) {
 	// 冷卻期內再撳：零新請求，直接限流錯誤俾用戶稍後重試。
 	host.requests = nil
 	if _, _, err := provider.CatalogPage(ctx, 2, "fc2"); err == nil ||
-		!strings.Contains(err.Error(), "请求较多") {
+		!strings.Contains(err.Error(), "暂时无法取得") {
 		t.Fatalf("cooldown err=%v", err)
 	}
 	if len(host.requests) != 0 {

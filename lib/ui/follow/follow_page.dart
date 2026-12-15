@@ -65,6 +65,7 @@ class _FollowPageState extends State<FollowPage> {
   var _source = '';
   var _filter = '';
   var _section = 0;
+  var _javSubTab = 0; // 日本AV 子 tab：0 番號 1 女優
   Set<String>? _selection;
   var _syncing = false;
   var _librarySource = '';
@@ -252,6 +253,10 @@ class _FollowPageState extends State<FollowPage> {
   });
 
   void _open(Drama drama) {
+    if (drama.source == javbusSourceId) {
+      openJavbusDrama(context, widget.store, drama);
+      return;
+    }
     if (openDramaSearchIfMarked(context, widget.store, drama) != null) return;
     if (widget.store.following(drama.id)?.hasUpdates ?? false) {
       saveSetting(context, () => widget.store.markUpdatesRead(drama.id));
@@ -588,7 +593,7 @@ class _FollowPageState extends State<FollowPage> {
       final inLibrary = _tab == _FollowTab.library;
       final sources = _tab == _FollowTab.tags
           ? _tagSources(tags)
-          : inLibrary
+          : inLibrary || _tab == _FollowTab.actresses
           ? const <SourceSite>[]
           : followedSources(follows);
       final source = sources.any((site) => site.id == _source) ? _source : '';
@@ -599,9 +604,18 @@ class _FollowPageState extends State<FollowPage> {
               for (final drama in widget.store.librarySiteItems(_librarySource))
                 if (matchesFollowTitle(drama, _query.text)) drama,
             ]
+          : _tab == _FollowTab.actresses
+          ? [
+              // 日本AV＞番號：收藏作品（javbus 源）。
+              for (final drama in follows)
+                if (drama.source == javbusSourceId &&
+                    matchesFollowTitle(drama, _query.text))
+                  drama,
+            ]
           : [
               for (final drama in follows)
-                if ((source.isEmpty || drama.source == source) &&
+                if (drama.source != javbusSourceId &&
+                    (source.isEmpty || drama.source == source) &&
                     matchesFollowTitle(drama, _query.text) &&
                     _matches(drama))
                   drama,
@@ -642,7 +656,7 @@ class _FollowPageState extends State<FollowPage> {
   Widget _search({FocusNode? focusNode}) => SearchField(
     hint: switch (_tab) {
       _FollowTab.tags => '搜索收藏标签',
-      _FollowTab.actresses => '搜索女优',
+      _FollowTab.actresses => _javSubTab == 1 ? '搜索女优' : '搜索番号',
       _ => '搜索追剧',
     },
     controller: _query,
@@ -814,10 +828,17 @@ class _FollowPageState extends State<FollowPage> {
                 radius: 999,
                 child: GlassChip(
                   key: const ValueKey('follow-tab-actresses'),
-                  label: zh('女优'),
-                  badge: widget.store.actressFollows.isEmpty
-                      ? null
-                      : '${widget.store.actressFollows.length}',
+                  label: zh('日本AV'),
+                  badge:
+                      (widget.store.actressFollows.length +
+                                  widget.store.favorites
+                                      .where(
+                                        (d) => d.source == javbusSourceId,
+                                      )
+                                      .length) ==
+                              0
+                          ? null
+                          : '${widget.store.actressFollows.length + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
                   selected: _tab == _FollowTab.actresses,
                   onTap: () => _switchTab(_FollowTab.actresses),
                 ),
@@ -849,6 +870,25 @@ class _FollowPageState extends State<FollowPage> {
     ),
   );
 
+  Widget _javSubTabSwitch({required double inset}) => Padding(
+    padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
+    child: Row(
+      spacing: 8,
+      children: [
+        for (final (index, label) in [(0, '番号'), (1, '女优')])
+          FocusRing(
+            radius: 999,
+            child: GlassChip(
+              key: ValueKey('follow-jav-subtab-$index'),
+              label: zh(label),
+              selected: _javSubTab == index,
+              onTap: () => setState(() => _javSubTab = index),
+            ),
+          ),
+      ],
+    ),
+  );
+
   int get _shownActressCount => widget.store.actressFollows
       .where((follow) => actressFollowMatches(follow.name, _query.text))
       .length;
@@ -858,7 +898,8 @@ class _FollowPageState extends State<FollowPage> {
   String _headerTitle(_View view, {bool wide = false}) => switch (_tab) {
     _FollowTab.dramas =>
       wide ? '我的追剧 · ${view.shown.length}' : '追剧 · ${view.shown.length}',
-    _FollowTab.actresses => '女优 · $_shownActressCount',
+    _FollowTab.actresses =>
+      '日本AV · ${_javSubTab == 1 ? _shownActressCount : view.shown.length}',
     _FollowTab.tags => '收藏标签 · ${view.shownTags.length}',
     _FollowTab.library => _libraryTitle(view),
   };
@@ -1011,13 +1052,14 @@ class _FollowPageState extends State<FollowPage> {
                       ],
                     ),
             ),
-            _tabSwitch(view, inset: 16),
-            if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 16),
             if (!_inLiveKind)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: _search(),
               ),
+            _tabSwitch(view, inset: 16),
+            if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 16),
+            if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 16),
             if (_tab == _FollowTab.dramas)
               _filterChips(inset: 16, scroll: true),
             ?_sources(view, inset: 16, scroll: true),
@@ -1105,6 +1147,7 @@ class _FollowPageState extends State<FollowPage> {
             ),
           ),
           _tabSwitch(view, inset: 24),
+          if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 24),
           if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 24),
           if (_tab == _FollowTab.dramas) _filterChips(inset: 24),
           ?_sources(view, inset: 24),
@@ -1137,6 +1180,8 @@ class _FollowPageState extends State<FollowPage> {
           top: 14,
           header: [
             _tabSwitch(view, inset: televisionInset),
+            if (_tab == _FollowTab.actresses)
+              _javSubTabSwitch(inset: televisionInset),
             if (_tab == _FollowTab.library)
               _libraryKindSwitch(inset: televisionInset),
             if (view.follows.isNotEmpty ||
@@ -1316,7 +1361,7 @@ class _FollowPageState extends State<FollowPage> {
     double top = 0,
     required List<Widget> header,
   }) {
-    if (_tab == _FollowTab.actresses) {
+    if (_tab == _FollowTab.actresses && _javSubTab == 1) {
       // 女優格同其他格同一套 header（大標題＋chips＋搜尋框），
       // 下面先係頭像列表；搜尋關鍵字過濾列表。
       return Column(

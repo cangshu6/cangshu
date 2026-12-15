@@ -116,14 +116,14 @@ void main() {
   });
 
   group('SameTitleSnapshot', () {
-    test('isStale follows the 30 minute TTL', () {
+    test('isStale follows the 7 day TTL', () {
       final fresh = SameTitleSnapshot(
         matches: const [],
-        fetchedAt: DateTime.now().subtract(const Duration(minutes: 29)),
+        fetchedAt: DateTime.now().subtract(const Duration(days: 6)),
       );
       final stale = SameTitleSnapshot(
         matches: const [],
-        fetchedAt: DateTime.now().subtract(const Duration(minutes: 31)),
+        fetchedAt: DateTime.now().subtract(const Duration(days: 8)),
       );
       expect(fresh.isStale, isFalse);
       expect(stale.isStale, isTrue);
@@ -606,7 +606,7 @@ void main() {
       );
     });
 
-    test('partial snapshots use the short TTL, complete ones use 30 minutes',
+    test('partial snapshots use the short TTL, complete ones use 7 days',
         () {
       final partial = SameTitleSnapshot(
         matches: const [],
@@ -625,7 +625,7 @@ void main() {
 
       final old = SameTitleSnapshot(
         matches: const [],
-        fetchedAt: DateTime.now().subtract(const Duration(minutes: 31)),
+        fetchedAt: DateTime.now().subtract(const Duration(days: 8)),
       );
       expect(old.isStale, isTrue);
     });
@@ -759,6 +759,42 @@ void main() {
         88,
       );
       expect(second.complete, isTrue);
+    });
+
+    test('fix25 persistent cache json roundtrip and 7 day ttl', () {
+      expect(sameTitleCacheTtl, const Duration(days: 7));
+      final snapshot = SameTitleSnapshot(
+        matches: [
+          SameTitleMatch(
+            source: sourceA,
+            drama: const Drama(
+              id: 'mod-a:1',
+              source: 'mod-a',
+              title: '总裁的替身娇妻',
+            ),
+            confidence: 1,
+            episodeCount: 88,
+          ),
+        ],
+        fetchedAt: DateTime.now().subtract(const Duration(days: 6)),
+        fromCache: false,
+        sourceIds: const ['mod-a'],
+      );
+      final restored = SameTitleSnapshot.fromCacheJson(
+        snapshot.toCacheJson(),
+      )!;
+      expect(restored.isStale, isFalse);
+      expect(restored.matches.single.drama.id, 'mod-a:1');
+      expect(restored.matches.single.episodeCount, 88);
+      final expired = SameTitleSnapshot.fromCacheJson({
+        ...snapshot.toCacheJson(),
+        'at': DateTime.now()
+            .subtract(const Duration(days: 8))
+            .millisecondsSinceEpoch,
+      })!;
+      expect(expired.isStale, isTrue);
+      expect(SameTitleSnapshot.fromCacheJson({'at': 'x'}), isNull);
+      expect(SameTitleSnapshot.fromCacheJson(null), isNull);
     });
   });
 }

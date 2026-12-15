@@ -34,6 +34,12 @@ func (host *javbusFix14Host) Fetch(_ context.Context, request HTTPRequest) (HTTP
 	loginPage := `<html><head><title>登入 | JavDB 成人影片數據庫</title></head>` +
 		`<body><a href="/login">登入</a></body></html>`
 	switch {
+	case strings.Contains(url, "fc2db.net/works"):
+		// fix25：FC2 行 fc2db，唔經 JavDB、唔使登入。
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<html>fc2db<a href="https://fc2db.net/work/1234567/">` +
+				`<img class="wp-post-image" src="https://img.fc2db.net/1.jpg">` +
+				`<div class="line-clamp-2">作品</div></a></html>`)}, nil
 	case url == "https://javdb.com/":
 		if host.loggedOut || !authed {
 			return HTTPResponse{Status: 200, Body: []byte(
@@ -122,20 +128,28 @@ func TestJavBusFix14LoginFlowAndContent(t *testing.T) {
 	account, _ := providerAs[AccountProvider](provider)
 	ctx := context.Background()
 
-	// 未登入：FC2 撞登入牆出明確登入錯誤，唔誤報冇內容；
-	// categories 唔出 FC2。
-	if _, _, err := provider.CatalogPage(ctx, 1, "fc2"); err == nil ||
+	// fix25：未登入 FC2 行 fc2db 照出，categories 出 FC2；
+	// JavDB 登入專屬榜先撞登入牆出明確登入錯誤。
+	if items, _, err := provider.CatalogPage(ctx, 1, "fc2"); err != nil ||
+		len(items) != 1 {
+		t.Fatalf("anonymous fc2 items=%v err=%v", items, err)
+	}
+	if _, _, err := provider.CatalogPage(ctx, 1, "rank:top"); err == nil ||
 		!strings.Contains(err.Error(), "需要登录") {
-		t.Fatalf("anonymous fc2 err = %v", err)
+		t.Fatalf("anonymous rank:top err = %v", err)
 	}
 	categories, err := provider.Categories(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hasFc2 := false
 	for _, category := range categories {
 		if category.ID == "fc2" {
-			t.Fatal("anonymous categories must not list fc2")
+			hasFc2 = true
 		}
+	}
+	if !hasFc2 {
+		t.Fatal("anonymous categories must list fc2 (fc2db)")
 	}
 	status, err := account.Account(ctx, "", nil)
 	if err != nil || status.(map[string]any)["loggedIn"] != false {
@@ -168,7 +182,7 @@ func TestJavBusFix14LoginFlowAndContent(t *testing.T) {
 	host.requests = nil
 	for _, category := range []string{
 		"fc2", "rank:playback", "rank:top",
-		"rank:uncensored-weekly", "rank:fc2-daily",
+		"rank:uncensored-weekly",
 		"uncensored", "actresses-uncensored",
 	} {
 		items, _, err := provider.CatalogPage(ctx, 1, category)
@@ -177,6 +191,9 @@ func TestJavBusFix14LoginFlowAndContent(t *testing.T) {
 		}
 	}
 	for _, request := range host.requests {
+		if strings.Contains(request.URL, "fc2db.net") {
+			continue // fix25 FC2 唔經 JavDB
+		}
 		if !strings.HasPrefix(request.URL, "https://javdb.com/") {
 			t.Fatalf("logged-in request must try main domain first: %s", request.URL)
 		}
@@ -236,9 +253,9 @@ func TestJavBusFix14LoginFlowAndContent(t *testing.T) {
 	if err != nil || status.(map[string]any)["loggedIn"] != false {
 		t.Fatalf("logged-out status = %v, %v", status, err)
 	}
-	if _, _, err := provider2.CatalogPage(ctx, 1, "fc2"); err == nil ||
+	if _, _, err := provider2.CatalogPage(ctx, 1, "rank:top"); err == nil ||
 		!strings.Contains(err.Error(), "需要登录") {
-		t.Fatalf("logged-out fc2 err = %v", err)
+		t.Fatalf("logged-out rank:top err = %v", err)
 	}
 }
 
@@ -257,9 +274,9 @@ func TestJavBusFix14ExpiredDetection(t *testing.T) {
 	// 站方 session 已失效：登入專屬頁跳登入頁、首頁導航
 	// 顯示未登入。探測後標過期，錯誤講明重新登入。
 	host.loggedOut = true
-	if _, _, err := provider.CatalogPage(ctx, 1, "fc2"); err == nil ||
+	if _, _, err := provider.CatalogPage(ctx, 1, "rank:top"); err == nil ||
 		!strings.Contains(err.Error(), "登录已过期") {
-		t.Fatalf("expired fc2 err = %v", err)
+		t.Fatalf("expired rank:top err = %v", err)
 	}
 	status, err := account.Account(ctx, "", nil)
 	row := status.(map[string]any)
