@@ -1117,6 +1117,17 @@ function detail(sourceId) {
       if (!parsed.trailer && altTrailer) parsed.trailer = altTrailer;
     } catch (altOuter) {}
   }
+  // fix15 劇照最後守衛（官網／JavBus 後備層都適用）：去重、
+  // 剔走同詳情封面逐字相同嗰張，唔好第一張劇照重複封面。
+  // 冇預告片作品嘅第一張真劇照唔受影響（只剔封面本身）。
+  if (parsed.images && parsed.images.length > 0) {
+    var seenImage = {};
+    parsed.images = parsed.images.filter(function (url) {
+      if (!url || url === parsed.cover || seenImage[url]) return false;
+      seenImage[url] = true;
+      return true;
+    });
+  }
   var fields = parsed.fields;
   var code = fields.code ? fields.code.value : "";
 
@@ -1288,13 +1299,23 @@ var dbAuthLoaded = false;
 var dbAuthProbeAt = 0;
 
 function dbLoadAuth() {
-  if (dbAuthLoaded) return dbAuth;
-  dbAuthLoaded = true;
+  // fix15 根因：Go core 嘅 JS provider 有最多 4 個 VM instance
+  // 輪住用，每個 instance 嘅全域變數互相獨立。fix14 將登入
+  // 狀態 cache 喺 instance 記憶體（dbAuthLoaded），setCookies
+  // 只更新到其中一個 instance；其餘 instance 登入前已經
+  // load 過匿名狀態，之後永遠唔再讀 state，詳情請求唔帶
+  // cookie、頁面快取又係匿名版，登入後詳情冇 previewVideo
+  // endpoint，預告片掣就唔出（邊個 instance 派到邊次 call
+  // 係隨機，所以症狀係「登入咗都冇」）。修法：每次都重讀
+  // 本機 state（細檔案，成本低），偵測到登入／登出／過期
+  // 轉換就清走本 instance 嘅頁面快取；session cookie 輪換
+  // （savedAt 不變、只 cookie 變）靜默更新唔清快取。
+  var next = null;
   try {
     var raw = host.loadState ? host.loadState("auth") : "";
     var data = raw ? JSON.parse(raw) : null;
     if (data && str(data.cookie).trim()) {
-      dbAuth = {
+      next = {
         cookie: str(data.cookie).trim(),
         ua: str(data.ua).trim(),
         savedAt: Number(data.savedAt) || 0,
@@ -1302,7 +1323,16 @@ function dbLoadAuth() {
       };
     }
   } catch (error) {
-    dbAuth = null;
+    next = null;
+  }
+  var transition = (!!next !== !!dbAuth) ||
+    (next && dbAuth &&
+      (next.savedAt !== dbAuth.savedAt || next.expired !== dbAuth.expired));
+  dbAuth = next;
+  dbAuthLoaded = true;
+  if (transition) {
+    dbAuthProbeAt = 0;
+    dbClearCaches();
   }
   return dbAuth;
 }
@@ -1372,11 +1402,30 @@ function dbMergeCookies(base, extra) {
 // 主域回 Set-Cookie（session 輪換）時更新保存嘅 cookie，
 // 唔好用舊 session 用到過期先知。只認 javdb.com 回嘅，
 // 鏡像域名嘅 session 唔同源、唔覆蓋主域登入狀態。
-function dbAbsorbCookies(base, cookieHeader) {
+function dbAbsorbCookies(base, cookieHeader, requestAuthed) {
+  // fix15：只有帶登入 cookie 嘅請求回嘅 Set-Cookie 先係
+  // session 輪換；匿名請求回嘅新 session 唔可以覆蓋保存
+  // 嘅登入 cookie，否則登入狀態俾匿名 session 洗走。
+  if (!requestAuthed) return;
   var auth = dbLoadAuth();
   if (!auth || !auth.cookie || auth.expired) return;
   if (base !== "https://javdb.com" || !cookieHeader) return;
-  var merged = dbMergeCookies(auth.cookie, cookieHeader);
+  // 只吸收保存 cookie 入面未有嘅新 cookie，唔覆蓋已有
+  // session 值：站方回嘅 Set-Cookie 可能係降級／匿名
+  // session，覆蓋咗登入 cookie 之後預告片 endpoint 就
+  // 401/403（fix15 fixture 實證）。舊 session cookie 本身
+  // 通常仍然有效，唔跟輪換唔會即刻失效。
+  var existing = {};
+  auth.cookie.split(";").forEach(function (pair) {
+    var at = pair.indexOf("=");
+    if (at > 0) existing[pair.slice(0, at).trim()] = true;
+  });
+  var fresh = str(cookieHeader).split(";").filter(function (pair) {
+    var at = pair.indexOf("=");
+    return at > 0 && !existing[pair.slice(0, at).trim()];
+  }).join("; ");
+  if (!fresh) return;
+  var merged = dbMergeCookies(auth.cookie, fresh);
   if (merged !== auth.cookie) {
     auth.cookie = merged;
     dbSaveAuth();
@@ -1496,6 +1545,14 @@ function fetchDBOnce(base, path) {
     return { kind: "ratelimit" };
   }
   var body = str(res && res.body);
+  // fix15 限流頁識別：JavDB 限流唔一定回 429/503，真機
+  // 見到「正在處理的請求較多」載入失敗——200 回限流訊息
+  // 頁嗰陣舊版當正常頁解析，列表空再跌後備／搜尋反查，
+  // 請求越打越多越限流。認到訊息即當 ratelimit 處理。
+  if (/正在處理的請求較多|正在处理的请求较多|請求較多|请求较多|too many requests|rate limit/i
+      .test(body)) {
+    return { kind: "ratelimit" };
+  }
   if (body.indexOf("openAuthModal") >= 0 || /<title>\s*登入/.test(body)) {
     return { kind: "loginwall" };
   }
@@ -1514,11 +1571,12 @@ function fetchDBOnce(base, path) {
       }).filter(Boolean).join("; ");
     }
   }
-  dbAbsorbCookies(base, cookie);
+  dbAbsorbCookies(base, cookie, !!(auth && auth.cookie && !auth.expired));
   return {
     kind: "ok",
     base: base,
     cookie: cookie,
+    authed: !!(auth && auth.cookie && !auth.expired),
     body: body
       .replace(/<a\b[^>]*href="magnet:[^"]*"[^>]*>[\s\S]*?<\/a>/gi, "")
       .replace(/magnet:\?[^\s"'<>]+/gi, "")
@@ -1528,15 +1586,22 @@ function fetchDBOnce(base, path) {
 var dbBaseCursor = 0;
 var dbTagsCache = {};
 var dbWallUntil = {};
-var dbLastSession = { base: "https://javdb.com", cookie: "" };
+var dbRateLimitUntil = 0; // 全域限流冷卻（fix15，唔跟登入清快取）
+var dbLastSession = { base: "https://javdb.com", cookie: "", authed: false };
 
 function fetchDB(path, tryOnce) {
+  // 先同步登入狀態：其他 instance 剛登入／登出時，轉換偵測
+  // 會清走匿名頁面快取，唔好喺清之前就回舊快取（fix15）。
+  dbLoadAuth();
   var key = "db:" + path;
   var cached = pageCache[key];
   var now = Date.now();
   if (cached && now - cached.at < CACHE_FRESH_MS) {
     if (cached.base) {
-      dbLastSession = { base: cached.base, cookie: cached.cookie || "" };
+      dbLastSession = {
+        base: cached.base, cookie: cached.cookie || "",
+        authed: !!cached.authed
+      };
     }
     return cached.body;
   }
@@ -1545,13 +1610,26 @@ function fetchDB(path, tryOnce) {
   // 之後連詳情都 503／登入牆，劇照就消失）。冷卻期直接
   // throw，呼叫方跌返 JavBus 後備。
   var wallKey = path.split("?")[0];
+  // fix15 全域限流冷卻：撞過限流之後 45 秒內唔再打 JavDB
+  // （鏡像疑同一限流池，輪換域名唔係真分散，連打只會
+  // 延長限流）；有 stale 快取照出舊內容，冇先出限流錯誤
+  // 俾用戶重試，唔好成版請求風暴。
+  if (now < dbRateLimitUntil) {
+    if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+    var limited = new Error(
+      "JavDB 正在处理的请求较多（站方限流），请稍后再试");
+    limited.ratelimit = true;
+    throw limited;
+  }
   if (dbWallUntil[wallKey] && now < dbWallUntil[wallKey]) {
     if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
     var cooled = new Error("JavDB loginwall");
     cooled.loginwall = true;
     throw cooled;
   }
-  var delays = [800, 2500];
+  // 網絡錯誤只退避重試一輪（1.5 秒＋jitter）；限流／登入牆
+  // 一輪三域名試完即停，唔再三輪九打（fix15 請求風暴根因）。
+  var delays = [1500 + Math.floor(Math.random() * 700)];
   var lastError = null;
   // tryOnce：登入牆機會高嘅路徑（無碼 tag 頁）只試一輪兩域名，
   // 撞牆即跌返後備，唔好退避重試拖慢成個列表。
@@ -1565,10 +1643,14 @@ function fetchDB(path, tryOnce) {
       var b = (startBase + bi) % DB_BASES.length;
       var result = fetchDBOnce(DB_BASES[b], path);
       if (result.kind === "ok") {
-        dbLastSession = { base: result.base, cookie: result.cookie || "" };
+        dbLastSession = {
+          base: result.base, cookie: result.cookie || "",
+          authed: !!result.authed
+        };
         pageCache[key] = {
           at: Date.now(), body: result.body,
-          base: result.base, cookie: result.cookie || ""
+          base: result.base, cookie: result.cookie || "",
+          authed: !!result.authed
         };
         var keys = Object.keys(pageCache);
         if (keys.length > 160) {
@@ -1595,19 +1677,21 @@ function fetchDB(path, tryOnce) {
         continue;
       }
       lastError = result;
-      // 網絡錯誤先試鏡像；限流唔好即刻打鏡像，退避先。
-      if (result.kind === "ratelimit") break;
+      // 網絡／限流都試埋鏡像域名（一輪最多三個請求），
+      // 之後唔再退避重打同一路徑。
     }
     // 登入牆係 IP/頻率限制，退避重打同一路徑（舊版三輪×
     // 三域名共 9 個請求）只會加深限制、拖慢詳情；一輪三
     // 域名都牆就即刻交俾呼叫方行後備。
-    if (lastError && lastError.kind === "loginwall") break;
+    if (lastError && (lastError.kind === "loginwall" ||
+        lastError.kind === "ratelimit")) break;
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
   if (lastError && lastError.kind === "loginwall") {
     // 保存咗登入都撞牆：探測係咪真過期（限流唔標過期）。
-    if (dbLoggedIn()) dbProbeExpired();
+    // 限流冷卻期間唔探測過期，唔好再加請求。
+    if (dbLoggedIn() && Date.now() >= dbRateLimitUntil) dbProbeExpired();
     // 冷卻 20 秒：太長會令用戶撳多下都即刻失敗（舊版 45
     // 秒，期間詳情反查直接死）；太短又會連打加深限制。
     dbWallUntil[wallKey] = Date.now() + 20 * 1000;
@@ -1616,7 +1700,12 @@ function fetchDB(path, tryOnce) {
     throw wall;
   }
   if (lastError && lastError.kind === "ratelimit") {
-    throw new Error("JavDB 站方限流（HTTP 503），请求太频繁，请稍后再试");
+    dbRateLimitUntil = Date.now() + 45 * 1000;
+    dbWallUntil[wallKey] = dbRateLimitUntil;
+    var rateError = new Error(
+      "JavDB 正在处理的请求较多（站方限流），请稍后再试");
+    rateError.ratelimit = true;
+    throw rateError;
   }
   throw new Error(
     "JavDB 网络请求失败：" + (lastError ? lastError.message || "" : "")
@@ -1725,7 +1814,12 @@ function dbHasNext(html, page) {
   var re = new RegExp(
     'href="[^"]*(?:[?&]|&amp;)page=' + (page + 1) + '(?:&amp;|&|")'
   );
-  return re.test(html);
+  if (re.test(html)) return true;
+  // fix15：排行榜分頁可能只出 rel="next" 連結（href 參數
+  // 次序／形態唔同），認埋佢，唔好 hasMore 誤判 false
+  // 令排行榜碌唔到下一頁。
+  return /<a\b[^>]*rel="next"[^>]*href="[^"]+"/i.test(html) ||
+    /<a\b[^>]*href="[^"]+"[^>]*rel="next"/i.test(html);
 }
 
 // category -> JavDB path；null = JavDB 唔支援（無碼/類別要登入），
@@ -1859,27 +1953,31 @@ function dbCatalogPath(page, category) {
   // FC2榜 /rankings/movies?t=uncensored|fc2（路徑實測自
   // 首頁導航 2026-12-15，匿名全部跳登入頁，UI 未登入
   // 唔出 chip）。TOP250 可能有分頁，唔標 single。
-  var rank = /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.exec(cat);
+  var rank = /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.test(cat)
+    ? /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.exec(cat)
+    : null;
   if (rank) {
+    // fix15：排行榜唔會轉頁根因——除 TOP250 外全部標 single
+    // （hasMore 永遠 false），TOP250 又冇帶 page 參數（第 2
+    // 頁攞返第 1 頁，去重 0 新增卡死）。全部排行榜改真分頁：
+    // page>1 帶 &page=N／?page=N，hasMore 由頁面分頁連結
+    // （dbHasNext）決定；站方真係單頁冇分頁連結就自然停，
+    // 唔出死碌。重複頁由 Dart 去重 streak 兜底停載。
     var rankId = rank[1];
-    if (rankId === "playback" || rankId === "top") {
-      return {
-        path: rankId === "playback" ? "/rankings/playback" : "/rankings/top",
-        actresses: false,
-        single: rankId === "playback"
-      };
-    }
-    if (page > 1) return { empty: true };
     var scoped = /^(uncensored|fc2)-(daily|weekly|monthly)$/.exec(rankId);
-    return {
-      path: rankId === "fanza"
-        ? "/rankings/fanza_award"
-        : scoped
-          ? "/rankings/movies?p=" + scoped[2] + "&t=" + scoped[1]
-          : "/rankings/movies?p=" + rankId + "&t=censored",
-      actresses: false,
-      single: true
-    };
+    var rankPath = rankId === "playback"
+      ? "/rankings/playback"
+      : rankId === "top"
+        ? "/rankings/top"
+        : rankId === "fanza"
+          ? "/rankings/fanza_award"
+          : scoped
+            ? "/rankings/movies?p=" + scoped[2] + "&t=" + scoped[1]
+            : "/rankings/movies?p=" + rankId + "&t=censored";
+    if (page > 1) {
+      rankPath += (rankPath.indexOf("?") >= 0 ? "&" : "?") + "page=" + page;
+    }
+    return { path: rankPath, actresses: false };
   }
   // 有碼 filter（實測）：含字幕 vft=2、含短評 vft=3、發布日期
   // 排序 vst=1，可組合（vft=2&vst=1）；可播放／磁鏈相關唔做。
@@ -2110,10 +2208,18 @@ function parseDBDetail(html) {
   var previewVideoMatch =
     /<video\b([^>]*(?:id="preview-video"|previewVideo)[^>]*)>([\s\S]*?)<\/video>/i
       .exec(html) ||
-    /<[^>]*data-[a-z-]*-target="previewVideo"[^>]*>/i.exec(html);
+    // fix15：認齊 preview 容器形態——data-target="previewVideo"
+    // （舊版 regex 要 data-<段>-target，呢種寫法永遠唔中）、
+    // data-*-target、data-controller 含 preview、class/id 含
+    // preview-video 嘅任意元素；endpoint 屬性名亦唔止 data-url。
+    /<[^>]*(?:data-(?:[a-z-]+-)?target="previewVideo"|data-controller="[^"]*preview[^"]*"|(?:id|class)="[^"]*preview-video[^"]*")[^>]*>/i
+      .exec(html);
   if (previewVideoMatch) {
     var pvAttrs = previewVideoMatch[1] || previewVideoMatch[0];
-    trailerEndpoint = attrOf(pvAttrs, "data-url") || "";
+    trailerEndpoint = attrOf(pvAttrs, "data-url") ||
+      attrOf(pvAttrs, "data-preview-url") ||
+      attrOf(pvAttrs, "data-stream-url") ||
+      attrOf(pvAttrs, "data-video-url") || "";
     var pvSrc = attrOf(pvAttrs, "src") || attrOf(pvAttrs, "data-src") || "";
     if (!pvSrc && previewVideoMatch[2]) {
       var pvSource =
@@ -2135,6 +2241,17 @@ function parseDBDetail(html) {
         .exec(previewMatch[1]);
     if (videoMatch) trailer = videoMatch[1].replace(/&amp;/g, "&");
   }
+  if (!trailerEndpoint) {
+    // fix15 後備：endpoint 可能掛喺容器外層元素或者寫喺
+    // data 屬性入面，成頁搵 preview stream 路徑形態
+    // （/v/<id>/preview_stream 等），唔猜 CDN 簽名路徑。
+    var endpointMatch =
+      /(?:data-(?:url|preview-url|stream-url|video-url)|href)="((?:https:\/\/(?:javdb\.com|javdb581\.com|javdb582\.com))?\/[^"]*preview[_-]?(?:stream|video)[^"]*)"/i
+        .exec(html);
+    if (endpointMatch) {
+      trailerEndpoint = endpointMatch[1].replace(/&amp;/g, "&");
+    }
+  }
   if (!trailer) {
     // 容器外嘅 video/source 直鏈都認（舊格式後備）。
     var trailerMatch =
@@ -2154,15 +2271,82 @@ function parseDBDetail(html) {
   // 147x200 直版海報；網頁 gallery 第一格係預告片（封面
   // 縮圖＋「預告片」標籤），之後 tile-item 先係劇照 1..N。
   // 所以劇照照出 _l_0，只剔同 previewThumb 相同嗰張。
+  // fix15 用戶截圖：第一張劇照仍係預告片封面（同詳情封面
+  // 重複）。根因係 previewThumb 只認 poster／舊 container
+  // img，容器形態唔同嗰陣攞唔到縮圖，samples _s_0（預告片
+  // 格縮圖）就俾劇照 regex 收咗、正規化做 _l_0 出第一張；
+  // 而且 previewThumb 係 _s_ 形態時同 _l_ 形態逐字比較
+  // 永遠唔相等。修法三重（唔盲刪第一張）：
+  // 1) 預告片容器附近窗口入面嘅 img/poster 全部當預告片
+  //    縮圖，正規化（_s_->_l_）後剔走對應劇照；
+  // 2) 真劇照只收 a.tile-item（見下），預告片格縮圖唔入；
+  //    冇 tile-item 時靠縮圖集合剔走預告片封面；
+  // 3) 同詳情封面逐字相同嘅圖唔入劇照。
+  var previewTileAt = -1;
+  if (previewVideoMatch) previewTileAt = previewVideoMatch.index;
+  else if (previewMatch) previewTileAt = previewMatch.index;
+  else {
+    var signinPreview =
+      /<[^>]*data-auth-open="signin"[^>]*>[\s\S]{0,200}?(?:預告片|预告片)/i
+        .exec(html) ||
+      /(?:預告片|预告片)[\s\S]{0,200}?data-auth-open="signin"/i.exec(html);
+    if (signinPreview) previewTileAt = signinPreview.index;
+  }
+  var hasPreviewTile = previewTileAt >= 0 || !!trailerEndpoint || !!trailer;
+  var canonicalSample = function (url) {
+    var m = /(samples\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)_[ls]_(\d+)\./
+      .exec(str(url));
+    return m ? m[1] + "_l_" + Number(m[2]) + ".jpg" : str(url);
+  };
+  var previewThumbSet = {};
+  if (previewThumb) previewThumbSet[canonicalSample(previewThumb)] = true;
+  if (previewTileAt >= 0) {
+    // 窗口唔可以伸入之後嘅 tile-item 真劇照區，否則
+    // _l_0 真劇照會俾當預告片縮圖剔走。
+    var tileAt = html.indexOf("tile-item", previewTileAt);
+    var windowEnd = previewTileAt + 1600;
+    if (tileAt > previewTileAt && tileAt < windowEnd) windowEnd = tileAt;
+    var windowHtml = html.slice(
+      Math.max(0, previewTileAt - 600), windowEnd);
+    var thumbRe = /(?:src|data-src|poster)="([^"]+)"/gi;
+    var thumbHit;
+    while ((thumbHit = thumbRe.exec(windowHtml)) !== null) {
+      // 窗口可能包含之後嘅真劇照 tile，只認 _0／covers
+      // 形態嘅預告片縮圖，唔好將 _1、_2 真劇照一齊剔走。
+      if (/samples\//.test(thumbHit[1]) &&
+          !/_[ls]_0\./.test(thumbHit[1])) continue;
+      previewThumbSet[canonicalSample(thumbHit[1])] = true;
+      if (!previewThumb && /jdbstatic\.com\/(?:samples|covers)\//.test(thumbHit[1])) {
+        previewThumb = thumbHit[1];
+      }
+    }
+  }
+  var coverUrl = cover ? cover[1] : "";
+  // fix15 精確分流：gallery 真劇照係 a.tile-item 連結，
+  // 預告片格唔係 tile-item。頁面有 tile-item 劇照時只收
+  // tile-item 入面嘅 samples，預告片縮圖（samples _s_0／
+  // covers）自然唔入劇照；冇 tile-item 先跌返全頁 regex
+  // ＋預告片縮圖剔除。咁有預告片又 _l_0 係真劇照嘅作品
+  // （tile-item _l_0）唔會俾盲刪。
+  var tileStillHtml = "";
+  var tileRe = /<a\b[^>]*class="[^"]*tile-item[^"]*"[^>]*>[\s\S]*?<\/a>/gi;
+  var tileHit;
+  while ((tileHit = tileRe.exec(html)) !== null) {
+    if (/jdbstatic\.com\/samples\//.test(tileHit[0])) {
+      tileStillHtml += tileHit[0];
+    }
+  }
+  var stillSourceHtml = tileStillHtml || html;
   var stillByN = {};
   var stillRe =
     /(?:https?:)?\/\/[A-Za-z0-9.-]*jdbstatic\.com\/(samples\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)_[ls]_(\d+)\.(?:jpg|jpeg|png|webp)(?:\?[^"\s]*)?|(samples\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+)_[ls]_(\d+)\.(?:jpg|jpeg|png|webp)(?:\?[^"\s]*)?/g;
   var still;
-  while ((still = stillRe.exec(html)) !== null) {
+  while ((still = stillRe.exec(stillSourceHtml)) !== null) {
     var base = still[1] || still[3];
     var n = Number(still[2] || still[4]);
     var url = "https://c0.jdbstatic.com/" + base + "_l_" + n + ".jpg";
-    if (url === previewThumb) continue;
+    if (previewThumbSet[canonicalSample(url)]) continue;
+    if (coverUrl && url === coverUrl) continue;
     if (!stillByN[n]) stillByN[n] = url;
   }
   var stills = Object.keys(stillByN)
@@ -2176,6 +2360,7 @@ function parseDBDetail(html) {
     cast: cast,
     trailer: trailer,
     trailerEndpoint: trailerEndpoint,
+    previewThumb: previewThumb,
     csrf: csrfMatch ? csrfMatch[1] : "",
     images: stills.map(function (row) { return row.url; })
   };
@@ -2205,16 +2390,23 @@ function resolveDbTrailer(parsed, videoId) {
       "User-Agent": USER_AGENT,
       "Accept-Language": "zh-TW,zh;q=0.9",
       Accept: "application/json",
+      // 網頁 JS fetch 係 XHR：帶返 X-Requested-With，站方
+      // 按 XHR 判斷回 JSON 嗰陣唔好回 HTML 登入頁。
+      "X-Requested-With": "XMLHttpRequest",
       Referer: base + "/v/" + videoId
     };
     if (parsed.csrf) headers["X-CSRF-Token"] = parsed.csrf;
     // 登入 cookie＋詳情頁 session cookie 合併（session 較新
     // 覆蓋同名）：預告片 endpoint 要登入狀態先回直鏈。
     var auth = dbLoadAuth();
-    var cookieHeader = dbMergeCookies(
-      auth && auth.cookie && !auth.expired ? auth.cookie : "",
-      dbLastSession.cookie
-    );
+    // 詳情請求帶咗登入 cookie 時，頁面 session 係輪換後
+    // 新值、優先；詳情係匿名攞嘅話，頁面 session 係匿名
+    // session，唔可以覆蓋登入 cookie（fix15）。
+    var loginCookie =
+      auth && auth.cookie && !auth.expired ? auth.cookie : "";
+    // 登入 cookie 同名優先，頁面 session 只補新 cookie：
+    // 頁面 Set-Cookie 可能係降級 session，唔可以蓋走登入。
+    var cookieHeader = dbMergeCookies(dbLastSession.cookie, loginCookie);
     if (cookieHeader) headers.Cookie = cookieHeader;
     if (auth && auth.cookie && auth.ua) headers["User-Agent"] = auth.ua;
     var res = host.fetch({
@@ -2224,16 +2416,47 @@ function resolveDbTrailer(parsed, videoId) {
       limit: 256 * 1024,
       anyStatus: true
     });
-    if (Number(res && res.status) !== 200) return "";
-    var data = JSON.parse(str(res.body));
-    var stream = str(
-      data && (data.url || data.preview_url || data.stream_url ||
-        (data.data && data.data.url))
-    ).replace(/&amp;/g, "&");
-    return /^https:\/\/[^\s"]+\.(?:mp4|m3u8)(?:\?[^\s"]*)?$/i.test(stream)
-      ? stream
-      : "";
+    if (Number(res && res.status) !== 200) {
+      // 可診斷但唔出死掣：只記狀態碼分類，唔記 cookie／
+      // 簽名 URL。登入後仍 401/403 多數係登入狀態未生效
+      // 或者站方限制，唔誤報找不到作品。
+      if (host.log) {
+        host.log("javdb preview endpoint status " +
+          Number(res && res.status) + " loggedIn=" + dbLoggedIn());
+      }
+      return "";
+    }
+    var stream = "";
+    try {
+      var data = JSON.parse(str(res.body));
+      var nested = data && data.data;
+      stream = str(
+        data && (data.url || data.preview_url || data.previewUrl ||
+          data.stream_url || data.streamUrl || data.video_url ||
+          data.videoUrl || data.src ||
+          (nested && (nested.url || nested.preview_url ||
+            nested.stream_url || nested.src)))
+      );
+    } catch (parseError) {
+      // 非 JSON 回應（純文字 URL／HTML source）後備抽直鏈。
+      var plain = /https:\/\/[^\s"'<>]+\.(?:mp4|m3u8)(?:\?[^\s"'<>]*)?/i
+        .exec(str(res.body));
+      stream = plain ? plain[0] : "";
+    }
+    stream = stream.replace(/&amp;/g, "&");
+    if (/^https:\/\/[^\s"]+\.(?:mp4|m3u8)(?:\?[^\s"]*)?$/i.test(stream)) {
+      return stream;
+    }
+    // 簽名直鏈可能冇副檔名：只認 JavDB 自家 CDN 嘅
+    // preview 路徑，唔跟去外站。
+    if (/^https:\/\/[A-Za-z0-9.-]*jdbstatic\.com\/[^\s"]*preview/i
+        .test(stream)) {
+      return stream;
+    }
+    if (host.log) host.log("javdb preview endpoint no stream url");
+    return "";
   } catch (error) {
+    if (host.log) host.log("javdb preview endpoint failed");
     return "";
   }
 }

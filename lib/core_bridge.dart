@@ -940,13 +940,24 @@ class NativeRepository extends AppRepository {
     String source,
     String command,
     Map<String, dynamic> payload,
-  ) {
-    return _call({
+  ) async {
+    final result = await _call({
       'action': 'sourceAccount',
       'source': source,
       'command': command,
       'account': payload,
     });
+    // fix15：登入／登出前後詳情內容唔同（例如 JavDB 登入後
+    // 先有預告片），90 秒詳情快取唔清會繼續出登入前詳情。
+    if (const {
+      'setCookies',
+      'clearCookies',
+      'login',
+      'logout',
+    }.contains(command)) {
+      _detailCache.removeWhere((key, _) => key.startsWith('$source\u0000'));
+    }
+    return result;
   }
 
   @override

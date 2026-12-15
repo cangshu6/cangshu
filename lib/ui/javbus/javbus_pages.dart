@@ -672,7 +672,15 @@ class _JavbusPageState extends State<JavbusPage> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(maybeCheckActressUpdates(context, widget.store));
+      // fix15：女優新作背景檢查延遲 12 秒，唔好入 tab 嗰陣
+      // 同前台列表／封面搶 JavDB 請求額度觸發限流。
+      unawaited(
+        Future<void>.delayed(const Duration(seconds: 12), () {
+          if (mounted) {
+            return maybeCheckActressUpdates(context, widget.store);
+          }
+        }),
+      );
       unawaited(_refreshLoginStatus());
     });
   }

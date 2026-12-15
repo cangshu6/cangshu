@@ -43,7 +43,18 @@ func (engine *nativeEngine) sourceAccount(ctx context.Context, source, command s
 	if !ok {
 		return nil, errNativeBuildSource
 	}
-	return account.Account(ctx, command, payload)
+	result, err := account.Account(ctx, command, payload)
+	if err == nil {
+		switch strings.TrimSpace(command) {
+		case "setCookies", "clearCookies", "login", "logout":
+			// fix15：登入／登出前後內容唔同（預告片、登入
+			// 專屬分類、排行榜 hasMore），目錄快取（15 分鐘
+			// fresh＋落盤）唔清會繼續出登入前結果，用戶以為
+			// 登入冇效。只清呢個站源，唔郁其他源。
+			engine.clearSourceCatalogCache(source)
+		}
+	}
+	return result, err
 }
 
 // authQr 取掃碼登入二維碼：模組須申報 "account" 能力＋導出

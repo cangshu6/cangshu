@@ -155,15 +155,39 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
     if (_saved && (auto || _autoSave)) return;
     setState(() => _busy = true);
     try {
-      final cookies = await CookieManager.instance().getCookies(
-        url: WebUri(_authUrl),
-      );
-      final pairs = <String>[];
-      for (final cookie in cookies) {
-        final name = cookie.name.trim();
-        if (name.isEmpty) continue;
-        pairs.add('$name=${cookie.value}');
+      // fix15：唔止攞登入頁 URL 嘅 cookie——登入後頁面已經
+      // 跳去首頁／其他路徑，session cookie 可能綁喺當前頁
+      // 或者站點根路徑，淨係問登入頁 URL 有機會漏咗最重要
+      // 嗰個（HttpOnly session cookie 要靠 WebView cookie
+      // jar 攞，document.cookie 攞唔到）。登入頁、當前頁、
+      // 站點根三處合併，同名以當前頁優先去重。
+      final cookieUrls = <String>[_authUrl];
+      try {
+        final current = await controller.getUrl();
+        if (current != null && current.toString().isNotEmpty) {
+          cookieUrls.add(current.toString());
+        }
+      } catch (_) {}
+      final authUri = Uri.tryParse(_authUrl);
+      if (authUri != null && authUri.host.isNotEmpty) {
+        cookieUrls.add('${authUri.scheme}://${authUri.host}/');
       }
+      final byName = <String, String>{};
+      for (final url in cookieUrls) {
+        try {
+          final cookies = await CookieManager.instance().getCookies(
+            url: WebUri(url),
+          );
+          for (final cookie in cookies) {
+            final name = cookie.name.trim();
+            if (name.isEmpty) continue;
+            byName[name] = cookie.value;
+          }
+        } catch (_) {}
+      }
+      final pairs = [
+        for (final entry in byName.entries) '${entry.key}=${entry.value}',
+      ];
       final cookieHeader = pairs.join('; ');
       final hasCfClearance = cookieHeader.contains('cf_clearance=');
       // 自动保存要求拿到已知验证 Cookie（cf_clearance 或 cdndefend 的
