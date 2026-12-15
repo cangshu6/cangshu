@@ -905,7 +905,8 @@ function detailDirect(sourceId) {
   // 將登入牆誤報做作品不存在（用戶以為部片冇咗）。
   var dbFailure = "";
   var noteDbFailure = function (error) {
-    if (error && error.loginwall) dbFailure = "loginwall";
+    if (error && error.geoblock) dbFailure = "geoblock";
+    else if (error && error.loginwall) dbFailure = "loginwall";
     else if (/限流/.test(str(error && error.message))) dbFailure = "ratelimit";
     else if (!dbFailure) dbFailure = "network";
   };
@@ -1333,11 +1334,23 @@ module.exports = {
 // javdb581.com、javdb582.com 鏡像。實測 2026-12-15 三個
 // 域名列表 /censored 同詳情 /v/r3YvRA 都 200、封面
 // c0.jdbstatic.com 200；無碼 tag 頁三邊都係登入牆。
-var DB_BASES = [
-  "https://javdb.com",
-  "https://javdb581.com",
-  "https://javdb582.com"
-];
+// fix20 搬機：中間層喺 Oracle 第二部機，實測 javdb.com
+// HTTP 451 地區封鎖、鏡像 581/582 HTTP 200 唔擋，詳情／
+// 列表／搜尋鏡像出到。中間層（host.isMiddleware）鏡像
+// 優先、主域最後；App 直連維持主域優先（cookie 喺主域
+// 登入擷取），鏡像作輪換後備。同一 cookie 帶去鏡像，
+// 鏡像認唔認由站方決定，診斷 attempts 逐域名講明。
+var DB_BASES = host.isMiddleware
+  ? [
+      "https://javdb581.com",
+      "https://javdb582.com",
+      "https://javdb.com"
+    ]
+  : [
+      "https://javdb.com",
+      "https://javdb581.com",
+      "https://javdb582.com"
+    ];
 
 
 // ---------- JavDB 登入（fix14，跟其他模組同一套） ----------
@@ -1469,7 +1482,11 @@ function dbAbsorbCookies(base, cookieHeader, requestAuthed) {
   if (!requestAuthed) return;
   var auth = dbLoadAuth();
   if (!auth || !auth.cookie || auth.expired) return;
-  if (base !== "https://javdb.com" || !cookieHeader) return;
+  if (!cookieHeader) return;
+  // App 直連只認主域回嘅；中間層主域俾地區封鎖，鏡像
+  // 係實際上游，鏡像回嘅新 cookie 名照吸收（仍唔覆蓋
+  // 已有 session 值，見下）。
+  if (base !== "https://javdb.com" && !host.isMiddleware) return;
   // 只吸收保存 cookie 入面未有嘅新 cookie，唔覆蓋已有
   // session 值：站方回嘅 Set-Cookie 可能係降級／匿名
   // session，覆蓋咗登入 cookie 之後預告片 endpoint 就
@@ -1541,14 +1558,15 @@ function dbCookieCount(cookie) {
 // session cookie 冇攞到），唔好假報「已登入」等用戶開
 // 詳情先發現冇預告片。網絡／限流／未知一律放行，唔阻
 // 保存；探測只睇登入／登出標記，唔記 cookie。
-function dbProbePage(cookie, ua, path) {
+function dbProbePage(cookie, ua, path, base) {
+  var probeBase = base || "https://javdb.com";
   try {
     var res = host.fetch({
-      url: "https://javdb.com" + path,
+      url: probeBase + path,
       headers: {
         "User-Agent": ua || USER_AGENT,
         "Accept-Language": "zh-TW,zh;q=0.9",
-        Referer: "https://javdb.com/",
+        Referer: probeBase + "/",
         Cookie: cookie
       },
       timeoutMs: 10000,
@@ -1568,14 +1586,27 @@ function dbProbePage(cookie, ua, path) {
 }
 
 function dbProbeSavedAuth(cookie, ua) {
-  var state = dbProbePage(cookie, ua, "/");
   // fix18：首頁判唔到（unknown）唔好即刻放行當冇事——
   // 再探登入頁：已登入會跳返首頁／出登出標記，未登入
   // 出登入表單（密碼框）。兩頁都判唔到先回 unknown，
   // 保存照行但結果會標明未確認（見 account setCookies），
   // 唔再假報已確認登入。
-  if (state === "unknown") state = dbProbePage(cookie, ua, "/login");
-  return state;
+  // fix20 搬機：中間層探測行鏡像（主域喺第二部機 451
+  // 封鎖，探主域永遠 unknown，保存確認唔到）；任一鏡像
+  // 確認登入版即 authed，鏡像明確匿名即 anon（伺服器
+  // 用唔到呢份 cookie，唔好假報已保存登入）。App 直連
+  // 維持只探主域。
+  var bases = host.isMiddleware ? DB_BASES : ["https://javdb.com"];
+  var sawAnon = false;
+  for (var i = 0; i < bases.length; i++) {
+    var state = dbProbePage(cookie, ua, "/", bases[i]);
+    if (state === "unknown") {
+      state = dbProbePage(cookie, ua, "/login", bases[i]);
+    }
+    if (state === "authed") return "authed";
+    if (state === "anon") sawAnon = true;
+  }
+  return sawAnon ? "anon" : "unknown";
 }
 
 // 登入是否真係失效：撞登入牆唔等於過期（403 限流都係牆），
@@ -1680,6 +1711,12 @@ function fetchDBOnce(base, path) {
       status = matched ? Number(matched[1]) : 0;
     }
     if (status === 404) return { kind: "missing", base: base, status: status };
+    // fix20：451 係地區封鎖（第二部機 javdb.com 實測），
+    // 唔係網絡錯誤：唔退避重打同一域名，試鏡像；診斷
+    // attempts 記 geoblock451 分明斷點。
+    if (status === 451) {
+      return { kind: "geoblock", base: base, status: status };
+    }
     if (status === 429 || status === 503) {
       return { kind: "ratelimit", base: base, status: status };
     }
@@ -1699,6 +1736,10 @@ function fetchDBOnce(base, path) {
     return { kind: "ratelimit", base: base, status: Number(res.status) };
   }
   var body = str(res && res.body);
+  if (body.indexOf("Due to copyright restrictions") >= 0) {
+    return { kind: "geoblock", base: base,
+      status: Number(res && res.status) || 451 };
+  }
   // fix15 限流頁識別：JavDB 限流唔一定回 429/503，真機
   // 見到「正在處理的請求較多」載入失敗——200 回限流訊息
   // 頁嗰陣舊版當正常頁解析，列表空再跌後備／搜尋反查，
@@ -1774,6 +1815,7 @@ function dbNoteAttempt(host, kind) {
 function dbAttemptKind(result) {
   if (!result) return "network";
   if (result.kind === "ok") return result.authState || "unknown";
+  if (result.kind === "geoblock") return "geoblock451";
   if (result.kind === "loginwall" && result.status === 403) {
     return "loginwall403";
   }
@@ -1860,7 +1902,11 @@ function fetchDB(path, tryOnce) {
   // 觸發單域名限流（連續開十幾套詳情劇照消失嘅主因之一）。
   // 登入後固定主域先行（cookie 綁 javdb.com，見 dbLoadAuth
   // 上面說明）；匿名照舊輪換分散限流。
-  var startBase = dbLoggedIn() ? 0 : dbBaseCursor++ % DB_BASES.length;
+  // 中間層匿名喺兩個鏡像之間輪換分散限流，主域（451）
+  // 只作最後後備，唔好三分一請求白打封鎖域名。
+  var startBase = dbLoggedIn()
+    ? 0
+    : dbBaseCursor++ % (host.isMiddleware ? 2 : DB_BASES.length);
   for (var attempt = 0; attempt <= (tryOnce ? 0 : delays.length); attempt++) {
     for (var bi = 0; bi < DB_BASES.length; bi++) {
       var b = (startBase + bi) % DB_BASES.length;
@@ -1924,6 +1970,7 @@ function fetchDB(path, tryOnce) {
     // 域名都牆就即刻交俾呼叫方行後備。
     if (lastError && (lastError.kind === "loginwall" ||
         lastError.kind === "ratelimit" ||
+        lastError.kind === "geoblock" ||
         lastError.kind === "anonpage")) break;
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
@@ -1959,6 +2006,15 @@ function fetchDB(path, tryOnce) {
     var wall = new Error("JavDB loginwall");
     wall.loginwall = true;
     throw wall;
+  }
+  if (lastError && lastError.kind === "geoblock") {
+    // 全部域名地區封鎖：當登入牆類處理俾呼叫方跌後備，
+    // 診斷 fail=geoblock 講明係出口地區問題，唔係作品
+    // 唔存在、唔係登入過期（唔探測過期、唔清登入）。
+    var geo = new Error("JavDB loginwall");
+    geo.loginwall = true;
+    geo.geoblock = true;
+    throw geo;
   }
   if (lastError && lastError.kind === "ratelimit") {
     dbRateLimitUntil = Date.now() + 45 * 1000;
@@ -3285,7 +3341,8 @@ function applyOfficialMedia(sid, parsed) {
 
 // ---------- 自家中間層 API（fix18，用戶批准） ----------
 // App 先行自家 API（sync.happyav.eu.org/javdb/*，經現有
-// Cloudflare Tunnel 去 Oracle 細機中間層）：伺服器代攞
+// Cloudflare Tunnel 去第一部機 sync server，再經 SSH
+// 隧道去第二部機中間層，鏡像 581/582 上游）：伺服器代攞
 // JavDB/JavBus 網頁版、解析、快取（匿名共用、登入按帳號
 // 分開），登入 cookie 加密存伺服器綁 Hopeapp 同步帳號。
 // API 唔通／回錯／未贊助一律跌返上面直連邏輯，唔成版死。
@@ -3394,37 +3451,15 @@ function diagWith(diagnostic, key, value) {
 }
 
 function detail(sourceId) {
-  // fix20 根因（fix19 真機診斷實證）：舊版先行自家 API，
-  // API 詳情只要有預告片直鏈就即刻 return——伺服器出口
-  // 受地區限制、跌 JavBus 後備再補 DMM 官網直鏈嗰陣，
-  // 直鏈係官網後備（本機網絡播唔到嘅死掣），而 App 直連
-  // 帶保存 cookie 根本冇行過，診斷 source=www.javbus.com
-  // 其實係伺服器嗰邊嘅結果，唔係本機直連失敗。
-  // 修法：本機已保存登入就直連優先（用戶揀繼續修直連）；
-  // 直連攞到 JavDB 頁面／接口預告片即用直連，唔俾 API
-  // 官網後備搶先。直連冇 JavDB 預告片先試 API 補，API
-  // 官網直鏈要喺本機網絡探測播到先出掣（伺服器探測過
-  // 唔等於用戶網絡播到），探測唔到就跌返直連結果。
-  var directResult = null;
-  var directError = null;
-  if (dbLoggedIn()) {
-    try {
-      directResult = detailDirect(sourceId);
-    } catch (error) {
-      directError = error;
-    }
-    if (directResult && directResult.drama &&
-        directResult.drama.trailerUrl) {
-      var directTrailerKind =
-        diagField(directResult.drama.diagnostic, "trailer");
-      if (directTrailerKind === "page" ||
-          directTrailerKind === "endpoint") {
-        directResult.drama.diagnostic = diagWith(
-          directResult.drama.diagnostic, "api", "direct");
-        return directResult;
-      }
-    }
-  }
+  // fix20 搬機（取代上一輪 fix20 直連優先）：中間層搬去
+  // Oracle 第二部機經鏡像 581/582 代攞（主域喺嗰邊 451
+  // 地區封鎖、鏡像 200），伺服器出口唔再受限，詳情改返
+  // 自家 API 優先——登入 cookie 加密存伺服器、鏡像認到
+  // 就出登入版預告片，唔使靠 App 直連帶 cookie（真機
+  // 直連回匿名版係 fix19 診斷實證）。API 唔通／回錯先
+  // 跌返直連；API 詳情冇（播到嘅）預告片先直連補，
+  // API 官網後備直鏈要本機網絡探測播到先出掣，播唔到
+  // 清走唔出死掣（DMM 日本地區限制真機實證）。
   var apiDetail = null;
   var apiMeta = null;
   try {
@@ -3435,17 +3470,15 @@ function detail(sourceId) {
     }
   } catch (error) {}
   if (!apiDetail) {
-    if (directResult) {
-      directResult.drama.diagnostic = diagWith(
-        directResult.drama.diagnostic, "api", "direct");
-      return directResult;
+    // API 唔通／回錯：跌返直連，診斷標明數據通道係直連
+    // （唔好俾用戶以為係 API 版）。直連錯誤原樣 throw，
+    // 登入過期／限流分明，唔吞成未知錯誤。
+    var fallback = detailDirect(sourceId);
+    if (fallback && fallback.drama) {
+      fallback.drama.diagnostic = diagWith(
+        fallback.drama.diagnostic, "api", "direct");
     }
-    if (directError) {
-      // 直連失敗、API 又唔通：再行一次直連交返原本錯誤
-      // 訊息（登入過期／限流分明），唔好吞成未知錯誤。
-      return detailDirect(sourceId);
-    }
-    return detailDirect(sourceId);
+    return fallback;
   }
   var drama = apiDetail.drama;
   var apiTag = apiMeta && apiMeta.geoBlocked ? "geo" : "ok";
@@ -3461,21 +3494,8 @@ function detail(sourceId) {
   }
   if (drama.trailerUrl) {
     // API 有 JavDB 預告片（伺服器登入版行得通）或者官網
-    // 直鏈本機探測播到：用 API 版；直連嘗試分類併入診斷，
-    // 截圖分到直連嗰邊發生咩事。
-    if (directResult && directResult.drama) {
-      var directAttempts =
-        diagField(directResult.drama.diagnostic, "attempts");
-      if (directAttempts) {
-        drama.diagnostic = diagWith(
-          drama.diagnostic, "attempts", directAttempts);
-      }
-      var directProbe =
-        diagField(directResult.drama.diagnostic, "probe");
-      if (directProbe) {
-        drama.diagnostic = diagWith(drama.diagnostic, "probe", directProbe);
-      }
-    }
+    // 直鏈本機探測播到：用 API 版，唔再打直連（快啲、
+    // 唔觸發限流）；診斷 attempts 係伺服器逐域名結果。
     drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
     return {
       drama: drama,
@@ -3484,13 +3504,11 @@ function detail(sourceId) {
     };
   }
   // API 詳情冇（播到嘅）預告片：直連補預告片／劇照，
-  // 欄位保留 API 版；直連一早行過就用返嗰份，唔重打。
-  var direct = directResult;
-  if (!direct && !directError) {
-    try {
-      direct = detailDirect(sourceId);
-    } catch (error) {}
-  }
+  // 欄位保留 API 版。
+  var direct = null;
+  try {
+    direct = detailDirect(sourceId);
+  } catch (error) {}
   if (direct && direct.drama) {
     if (direct.drama.trailerUrl) {
       // 直連版預告片已經喺本機探測／頁面內嵌確認，優先
@@ -3511,16 +3529,25 @@ function detail(sourceId) {
         direct.drama.cast && direct.drama.cast.length > 0) {
       drama.cast = direct.drama.cast;
     }
-    // 兩邊都冇預告片：診斷以直連為準（來源／逐域名嘗試／
-    // 保存探測都係本機嗰邊），用戶截圖先分到直連斷點；
-    // 欄位仍用 API 版（資料較齊嗰陣唔好換走）。
+    // 兩邊都冇預告片：欄位／來源／頁面狀態係 API 版，
+    // 診斷保留 API 嗰份；本機保存探測／cookie 數併入，
+    // attempts 兩邊逐域名結果都留低（伺服器先、直連後），
+    // 用戶截圖分到係鏡像唔認 cookie 定直連匿名版。
     var directDiag = direct.drama.diagnostic;
-    ["source", "page", "tile", "box", "cookies", "expired",
-     "ua", "cache", "fail", "probe", "attempts"].forEach(
+    ["cookies", "expired", "ua", "probe"].forEach(
       function (key) {
         var value = diagField(directDiag, key);
         if (value) drama.diagnostic = diagWith(drama.diagnostic, key, value);
       });
+    var apiAttempts = diagField(drama.diagnostic, "attempts");
+    var directAttempts = diagField(directDiag, "attempts");
+    if (directAttempts && directAttempts !== "none" &&
+        directAttempts !== apiAttempts) {
+      drama.diagnostic = diagWith(drama.diagnostic, "attempts",
+        apiAttempts && apiAttempts !== "none"
+          ? apiAttempts + "/" + directAttempts
+          : directAttempts);
+    }
   }
   drama.diagnostic = diagWith(drama.diagnostic, "api", apiTag);
   return {

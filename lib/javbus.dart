@@ -2009,6 +2009,7 @@ List<String> javbusDiagnosticLines(String diagnostic) {
   };
   final fail = switch (fields['fail']) {
     'loginwall' => 'JavDB 登录限制',
+    'geoblock' => 'JavDB 出口受地区限制',
     'ratelimit' => 'JavDB 请求限流',
     'network' => 'JavDB 网络失败',
     _ => '',
@@ -2018,11 +2019,11 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     'geo' => '自家 API 出口受地区限制',
     'geo-direct-trailer' => '自家 API 出口受地区限制，预告片由直连补上',
     'ok-direct-trailer' => '自家 API 已取得，预告片由直连补上',
-    // fix20：已保存登录时详情直连优先，API 官网后备直链
-    // 不再抢先；诊断要分明详情是哪一条通道提供的。
-    'direct' => '直连（已保存登录，优先直连）',
-    'geo-direct' => '自家 API 出口受地区限制，详情由直连提供',
-    'ok-direct' => '详情由直连提供',
+    // fix20 搬机：中間層搬去第二部機經鏡像代攞，詳情
+    // 自家 API 優先，唔通先跌直連；診斷分明邊條通道。
+    'direct' => '直连（自家 API 未取得）',
+    'geo-direct' => '自家 API 出口受地区限制，预告片由直连补上',
+    'ok-direct' => '自家 API 已取得，预告片由直连补上',
     _ => '',
   };
   // fix20：保存时探測結果（已確認登入版／未能確認／舊保存
@@ -2046,6 +2047,7 @@ List<String> javbusDiagnosticLines(String diagnostic) {
       'anonpage' => '匿名版（Cookie 未生效）',
       'loginwall' => '登录墙',
       'loginwall403' => '登录墙/封锁（403）',
+      'geoblock451' => '地区封锁（451）',
       'ratelimit' => '限流',
       'network' => '网络错误',
       'missing' => '找不到（404）',
@@ -2075,7 +2077,7 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     zh('详情缓存：${fields['cache'] == '1' ? '命中缓存' : '实时取得'}'),
     if (api.isNotEmpty) zh('数据通道：$api'),
     if (probe.isNotEmpty) zh('保存探测：$probe'),
-    if (attempts.isNotEmpty) zh('JavDB 直连尝试：$attempts'),
+    if (attempts.isNotEmpty) zh('JavDB 请求尝试：$attempts'),
     if (fail.isNotEmpty) zh('JavDB 失败原因：$fail'),
     zh('剧照：${fields['stills'] ?? '0'} 张'),
   ];

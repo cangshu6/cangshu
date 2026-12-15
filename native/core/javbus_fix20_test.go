@@ -16,9 +16,10 @@ import (
 // 直鏈係本機網絡播唔到嘅官網後備，而 App 直連帶保存
 // cookie 根本冇行過；診斷寫 JavBus 係伺服器嗰邊結果，
 // 唔係本機直連失敗證據。
-// 修法驗證：已保存登入直連優先攞 JavDB 登入版預告片、
-// API 官網直鏈本機探測播唔到唔出死掣、直連三域名回
-// 匿名版診斷逐域名講明。fixture 全部假 URL。
+// 修法驗證（搬機版，取代直連優先）：中間層搬第二部機
+// 鏡像上游，詳情 API 優先；API 登入版預告片直接用、
+// 唔打直連，API 官網直鏈本機探測播唔到唔出死掣、
+// 直連補預告片，兩邊都冇診斷逐域名講明。假 URL。
 type javbusFix20Host struct {
 	moduleTestHost
 }
@@ -30,6 +31,19 @@ func (host *javbusFix20Host) Fetch(
 	url := request.URL
 	authed := strings.Contains(request.Header["Cookie"], "_jdb_session=logged-in")
 	switch {
+	case strings.HasPrefix(url, "https://sync.happyav.eu.org/javdb/detail") &&
+		strings.Contains(string(request.Body), "ABC-203"):
+		// 搬機後中間層鏡像上游：登入版詳情＋頁面內嵌預告片。
+		return HTTPResponse{Status: 200, Body: []byte(`{
+			"drama":{"id":"javbus:ABC-203","source":"javbus",
+			"sourceId":"ABC-203|v:vid203","title":"标题",
+			"name":"标题","cover":"https://c0.jdbstatic.com/covers/ab/abc203.jpg",
+			"trailerUrl":"https://cdn.example.test/preview/vid203.mp4",
+			"images":["https://c0.jdbstatic.com/samples/ab/abc203_1.jpg"],
+			"tags":[],"remark":"ABC-203","description":"",
+			"diagnostic":"source=javdb581.com;page=authed;trailer=page;tile=authed;box=1;cookies=11;expired=0;ua=1;cache=0;fail=none;attempts=javdb581.com-authed;stills=1"},
+			"cast":[],"chapters":[],
+			"apiMeta":{"geoBlocked":false,"scope":"acct:1"}}`)}, nil
 	case strings.HasPrefix(url, "https://sync.happyav.eu.org/javdb/detail"):
 		// 伺服器出口受限：詳情跌 JavBus 後備＋官網直鏈，
 		// 同 fix19 真機診斷形態一致。
@@ -109,7 +123,7 @@ func javbusFix20SaveAuth(t *testing.T, host *javbusFix20Host, probe string) {
 	host.state["module-javbus-auth"] = saved
 }
 
-func TestJavBusFix20LoggedInDirectFirstBeatsApiOfficialTrailer(t *testing.T) {
+func TestJavBusFix20ApiOfficialDeadTrailerDirectSupplements(t *testing.T) {
 	host := &javbusFix20Host{}
 	provider := javbusFix20Provider(t, host)
 	javbusFix20SaveAuth(t, host, "authed")
@@ -119,13 +133,14 @@ func TestJavBusFix20LoggedInDirectFirstBeatsApiOfficialTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
 	}
-	// 直連登入版頁面內嵌預告片，唔係 API 官網後備直鏈。
+	// API 官網後備直鏈本機播唔到清走，直連登入版頁面
+	// 內嵌預告片補上，唔出死掣。
 	if detail.TrailerURL != "https://cdn.example.test/preview/vid201.mp4" {
 		t.Fatalf("trailer = %q", detail.TrailerURL)
 	}
 	for _, want := range []string{
 		"source=javdb.com", "page=authed", "trailer=page",
-		"api=direct", "attempts=javdb.com-authed", "probe=authed",
+		"api=geo-direct", "attempts=javdb.com-authed", "probe=authed",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
@@ -134,12 +149,18 @@ func TestJavBusFix20LoggedInDirectFirstBeatsApiOfficialTrailer(t *testing.T) {
 	if NativeDiagnostic(detail.Diagnostic) != detail.Diagnostic {
 		t.Fatalf("diagnostic must pass native cleaning: %q", detail.Diagnostic)
 	}
-	// 直連攞到預告片就唔好再打 API 詳情／官網探測。
+	// API 先行：API 詳情同官網本機探測都要行過。
+	var sawAPI, sawProbe bool
 	for _, request := range host.requests {
-		if strings.Contains(request.URL, "/javdb/detail") ||
-			strings.Contains(request.URL, "cc3001.dmm.co.jp") {
-			t.Fatalf("direct-first must not call %s", request.URL)
+		if strings.Contains(request.URL, "/javdb/detail") {
+			sawAPI = true
 		}
+		if strings.Contains(request.URL, "cc3001.dmm.co.jp") {
+			sawProbe = true
+		}
+	}
+	if !sawAPI || !sawProbe {
+		t.Fatalf("api-first requests missing api=%v probe=%v", sawAPI, sawProbe)
 	}
 	// 劇照頭張唔可以係封面重複。
 	if len(detail.Images) == 0 || detail.Images[0] == detail.Cover {
@@ -201,5 +222,34 @@ func TestJavBusFix20DirectAnonAllDomainsDiagnostic(t *testing.T) {
 	}
 	if NativeDiagnostic(detail.Diagnostic) != detail.Diagnostic {
 		t.Fatalf("diagnostic must pass native cleaning: %q", detail.Diagnostic)
+	}
+}
+
+func TestJavBusFix20ApiAuthedTrailerNoDirectCall(t *testing.T) {
+	host := &javbusFix20Host{}
+	provider := javbusFix20Provider(t, host)
+	javbusFix20SaveAuth(t, host, "authed")
+	detail, _, err := provider.Detail(context.Background(), "ABC-203|v:vid203")
+	if err != nil {
+		t.Fatalf("detail err = %v", err)
+	}
+	if detail.TrailerURL != "https://cdn.example.test/preview/vid203.mp4" {
+		t.Fatalf("trailer = %q", detail.TrailerURL)
+	}
+	for _, want := range []string{
+		"source=javdb581.com", "page=authed", "trailer=page",
+		"api=ok", "attempts=javdb581.com-authed",
+	} {
+		if !strings.Contains(detail.Diagnostic, want) {
+			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
+		}
+	}
+	// API 已有登入版預告片：唔好再打直連 JavDB/JavBus。
+	for _, request := range host.requests {
+		if strings.Contains(request.URL, "javdb.com/v/") ||
+			strings.Contains(request.URL, "javdb581.com/v/") ||
+			strings.Contains(request.URL, "www.javbus.com/") {
+			t.Fatalf("api trailer must not call direct %s", request.URL)
+		}
 	}
 }

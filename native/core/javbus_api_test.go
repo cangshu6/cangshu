@@ -10,8 +10,9 @@ import (
 
 // fix18 自家中間層 API：App 先行 sync 域名 /javdb/*（伺服器
 // 代攞資料＋快取＋cookie 綁同步帳號），API 唔通跌返直連。
-// fix20：已保存登入詳情改直連優先（API 官網後備直鏈
-// 唔搶先）。fixture 全部假 URL／假 token。
+// fix20 搬機：詳情 API 優先，API 冇預告片先直連補
+// （API 官網後備直鏈本機播唔到唔出死掣）。
+// fixture 全部假 URL／假 token。
 type javbusAPIHost struct {
 	moduleTestHost
 	apiDown   bool
@@ -156,8 +157,8 @@ func TestJavBusAPIChannelAndFallback(t *testing.T) {
 		t.Fatal("cookie not uploaded to middleware")
 	}
 
-	// fix20：已保存登入詳情直連優先，唔再先行 API——
-	// API 官網後備直鏈唔可以搶先遮住直連登入版預告片。
+	// fix20 搬機：詳情 API 優先，API 版冇預告片先直連
+	// 補登入版預告片，診斷標明預告片由直連補上。
 	detail, _, err := provider.Detail(ctx, "ABC-181|v:vid181")
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +166,7 @@ func TestJavBusAPIChannelAndFallback(t *testing.T) {
 	if detail.TrailerURL != "https://cdn.example.test/preview/vid181.mp4" {
 		t.Fatalf("merged trailer = %q", detail.TrailerURL)
 	}
-	if !strings.Contains(detail.Diagnostic, "api=direct") ||
+	if !strings.Contains(detail.Diagnostic, "api=geo-direct") ||
 		!strings.Contains(detail.Diagnostic, "source=javdb.com") ||
 		!strings.Contains(detail.Diagnostic, "attempts=javdb.com-authed") ||
 		!strings.Contains(detail.Diagnostic, "probe=authed") {
