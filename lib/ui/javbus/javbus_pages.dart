@@ -8,12 +8,15 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../cast_avatar.dart';
 import '../../javbus.dart';
+import '../../library_login.dart';
 import '../../local_store.dart';
+import '../../webview_bridge.dart';
 import '../../models.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../detail/detail_page.dart';
+import '../modules/browser_auth_view.dart';
 import '../shell/app_shell.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/catalog_display_toggle.dart';
@@ -648,6 +651,11 @@ class _JavbusPageState extends State<JavbusPage> {
   var _actressKind = JavbusListKind.censored;
   var _rank = javbusRankOptions.first.$1;
   var _picks = <String, String>{};
+  // JavDB 登入狀態（fix14）：null 未查完。登入後先出 FC2／
+  // 熱播／TOP250／無碼榜／FC2榜／年份時長篩選，未登入唔出
+  // 死 chip；過期同未登入一樣收起，登入掣提示重新登入。
+  bool? _loggedIn;
+  var _loginExpired = false;
   final _search = TextEditingController();
   final _gridKey = GlobalKey<_PagedGridState>();
 
@@ -663,8 +671,71 @@ class _JavbusPageState extends State<JavbusPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(maybeCheckActressUpdates(context, widget.store));
+      if (!mounted) return;
+      unawaited(maybeCheckActressUpdates(context, widget.store));
+      unawaited(_refreshLoginStatus());
     });
+  }
+
+  /// 查核心保存嘅 JavDB 登入狀態（account status，唔打站）。
+  /// 查唔到就用本機「已保存登入」時間兜底，同登入中心一致。
+  Future<void> _refreshLoginStatus() async {
+    var loggedIn = widget.store.loginSavedAt(javbusSourceId) != null;
+    var expired = false;
+    try {
+      final result = await AppScope.of(
+        context,
+      ).repository.sourceAccount(javbusSourceId, '', const {});
+      if (result['loggedIn'] is bool) {
+        loggedIn = result['loggedIn'] == true;
+      }
+      expired = result['expired'] == true;
+      if (expired) loggedIn = false;
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _loggedIn = loggedIn;
+      _loginExpired = expired;
+      if (!loggedIn) {
+        // 登出／過期：收起登入專屬分類，唔好停喺死列表。
+        if (_kind == JavbusListKind.fc2) {
+          _kind = JavbusListKind.censored;
+          _picks = {};
+        }
+        if (javbusLoginRankOptions.any((row) => row.$1 == _rank)) {
+          _rank = javbusRankOptions.first.$1;
+        }
+        _picks = {
+          for (final entry in _picks.entries)
+            if (entry.key != 'year' && entry.key != 'duration')
+              entry.key: entry.value,
+        };
+      }
+    });
+  }
+
+  bool get _isLoggedIn => _loggedIn == true;
+
+  /// 登入入口：同其他模組一樣開瀏覽器登入頁（WebView 登入
+  /// JavDB、撳「保存」保存 cookie；頁內有「清除」登出）。
+  /// 保存／清除後刷新登入狀態同列表（登入前後內容唔同）。
+  void _openLogin() {
+    unawaited(
+      showBrowserAuth(
+        context,
+        javbusSourceId,
+        onSaved: () {
+          LibraryLogin.invalidate(javbusSourceId);
+          unawaited(_refreshLoginStatus().then((_) {
+            if (mounted) unawaited(_gridKey.currentState?.refresh());
+          }));
+        },
+      ).then((_) {
+        // 清除（登出）唔行 onSaved，返嚟一樣要刷新狀態。
+        LibraryLogin.invalidate(javbusSourceId);
+        unawaited(_refreshLoginStatus());
+      }),
+    );
   }
 
   @override
@@ -740,6 +811,23 @@ class _JavbusPageState extends State<JavbusPage> {
               PageHeader(
                 title: '日本AV',
                 actions: [
+                  // JavDB 登入（fix14）：同模組瀏覽器登入同一頁。
+                  // 綠色模式／未贊助成個 tab 唔顯示，入口自然跟住
+                  // 隱藏（呢度 gate 過先入到嚟）。
+                  if (WebViewBridge.supported)
+                    BarButton(
+                      icon: _isLoggedIn
+                          ? Icons.person_rounded
+                          : Icons.login_rounded,
+                      tooltip: zh(
+                        _loginExpired
+                            ? 'JavDB 登录已过期，请重新登录'
+                            : _isLoggedIn
+                            ? 'JavDB 已登录'
+                            : '登录 JavDB',
+                      ),
+                      onPressed: _openLogin,
+                    ),
                   // 跟模組目錄 SourceBar 同一套掣：模糊限制級封面
                   // （本分頁專用開關）、直圖／橫圖、網格／列表，
                   // 桌面再加刷新掣。
@@ -825,6 +913,8 @@ class _JavbusPageState extends State<JavbusPage> {
                 for (final (kind, label) in [
                   (JavbusListKind.censored, '有码'),
                   (JavbusListKind.uncensored, '无码'),
+                  // FC2 要登入：登入後先出 chip。
+                  if (_isLoggedIn) (JavbusListKind.fc2, 'FC2'),
                 ])
                   _chip(
                     key: ValueKey('javbus-kind-${kind.name}'),
@@ -844,7 +934,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   8,
                 ),
                 child: FilterBar(
-                  groups: javbusFilterGroups(_kind),
+                  groups: javbusFilterGroups(_kind, loggedIn: _isLoggedIn),
                   picks: _picks,
                   onPick: (groupId, optionId) => setState(
                     () => _picks = javbusApplyPick(_picks, groupId, optionId),
@@ -867,7 +957,7 @@ class _JavbusPageState extends State<JavbusPage> {
               ]),
             if (_section == 2)
               _chipRow([
-                for (final (id, label) in javbusRankOptions)
+                for (final (id, label) in javbusRankOptionsFor(loggedIn: _isLoggedIn))
                   _chip(
                     key: ValueKey('javbus-rank-$id'),
                     label: label,
@@ -881,7 +971,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   key: _gridKey,
                   store: widget.store,
                   actresses: true,
-                  identity: 'actresses-${_actressKind.name}',
+                  identity: 'actresses-${_actressKind.name}-${_isLoggedIn ? 'in' : 'out'}',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,
@@ -899,7 +989,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   key: _gridKey,
                   store: widget.store,
                   actresses: false,
-                  identity: _rank,
+                  identity: '$_rank-${_isLoggedIn ? 'in' : 'out'}',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,
@@ -918,7 +1008,8 @@ class _JavbusPageState extends State<JavbusPage> {
                   store: widget.store,
                   actresses: false,
                   sortByDate: _picks['sort'] == 'date',
-                  identity: javbusCatalogCategory(_kind, picks: _picks),
+                  identity:
+                      '${javbusCatalogCategory(_kind, picks: _picks)}-${_isLoggedIn ? 'in' : 'out'}',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,

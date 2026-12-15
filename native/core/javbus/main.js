@@ -559,13 +559,18 @@ function parseStar(html, starId) {
 
 // ---------- contract ----------
 function categories() {
-  return [
+  var rows = [
     { id: "censored", name: "有碼" },
-    { id: "uncensored", name: "無碼" },
+    { id: "uncensored", name: "無碼" }
+  ];
+  // FC2 列表要登入：未登入唔出分類，唔好俾用戶撳入死路。
+  if (dbLoggedIn()) rows.push({ id: "fc2", name: "FC2" });
+  rows.push(
     { id: "actresses", name: "女優" },
     { id: "actresses-uncensored", name: "無碼女優" },
     { id: "rank:daily", name: "排行榜" }
-  ];
+  );
+  return rows;
 }
 
 var LIST_KINDS = { genre: 1, studio: 1, label: 1, series: 1, director: 1, star: 1 };
@@ -579,9 +584,12 @@ function validCategory(category) {
   // 番號列表 filter：有碼加可選後綴 |sub（含字幕）|review
   // （含短評）|date（發布日期排序），可組合 sub+date；無碼
   // 基本分類。FC2／熱播要登入，已刪走唔再係合法分類。
-  if (/^censored(\|(sub|review|date)(\+(sub|review|date))?)?$/.test(cat) ||
-      cat === "uncensored" || cat === "uncensored|date" ||
-      /^rank:(daily|weekly|monthly|fanza)$/.test(cat)) {
+  // 年份／時長係登入後 /tags 篩選（fix14）：category 後綴
+  // |year=YYYY、|dur=<code>，可同 date 組合（+ 連接）。
+  var flag = "(sub|review|date|year=\\d{4}|dur=(lt60|60-90|90-120|120-180|gt180))";
+  if (new RegExp("^(censored|uncensored|fc2)(\\|" + flag +
+        "(\\+" + flag + ")*)?$").test(cat) ||
+      /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.test(cat)) {
     return true;
   }
   if (cat.indexOf("searchstar:") === 0) {
@@ -663,6 +671,16 @@ function catalogPage(page, category) {
     } catch (error) {
       // db- 女優/片商等 JavBus 無對應 id，唔可以跌返錯頁。
       if (/:(db-)/.test(str(category))) throw error;
+      // FC2／熱播／TOP250／無碼榜／FC2榜／年份時長冇 JavBus
+      // 後備：撞登入牆要講明登入過期／未登入，唔好跌去未知
+      // 分類錯誤或者誤報冇內容。
+      if (error && error.loginwall && dbLoginRequiredCategory(category)) {
+        throw dbLoginError();
+      }
+      if (dbLoginRequiredCategory(category) &&
+          !/^(censored|uncensored)(\||$)/.test(str(category))) {
+        throw error;
+      }
     }
   }
   var target = catalogPath(current, category);
@@ -721,7 +739,13 @@ function detail(sourceId) {
   }
   if (sid.indexOf("actress:db-") === 0) {
     var dbActorId = sid.slice("actress:db-".length);
-    var actorHtml = fetchDB("/actors/" + dbActorId);
+    var actorHtml;
+    try {
+      actorHtml = fetchDB("/actors/" + dbActorId);
+    } catch (actorError) {
+      if (actorError && actorError.loginwall) throw dbLoginError();
+      throw actorError;
+    }
     if (actorHtml === null) {
       throw new Error("JavDB 找不到这位女优");
     }
@@ -1031,6 +1055,9 @@ function detail(sourceId) {
     }
   }
   if (!parsed) {
+    if (dbFailure === "loginwall" && dbAuthExpired()) {
+      throw dbLoginError();
+    }
     if (dbFailure === "loginwall" || dbFailure === "ratelimit") {
       throw new Error(
         "JavDB 暂时限制读取这部作品（网站登录限制或请求太频繁），请稍后再试"
@@ -1215,6 +1242,7 @@ function extraMetadata(drama, id) {
 }
 
 module.exports = {
+  account: account,
   validCategory: validCategory,
   categories: categories,
   catalogPage: catalogPage,
@@ -1242,16 +1270,207 @@ var DB_BASES = [
   "https://javdb582.com"
 ];
 
+
+// ---------- JavDB 登入（fix14，跟其他模組同一套） ----------
+// manifest auth type=browser/manual（見 javbus_source.go）：
+// 用戶喺 WebView 登入 JavDB 後撳「保存」，App 經
+// account("setCookies", {cookie, ua}) 交回呢度，存入本機
+// module state（host.saveState，唔同步、唔入備份，同其他
+// 模組登入狀態一樣只存本機）。之後所有 JavDB 請求（列表／
+// 詳情／搜尋／女優／tag／排行榜／預告片 endpoint）都帶
+// 保存嘅 cookie＋UA。登出經 account("clearCookies") 清走。
+// cookie 係喺 javdb.com 登入擷取、綁該域名：登入後請求
+// 固定先行 javdb.com（唔再三域名輪換分散），主域網絡／
+// 限流失敗先試鏡像（同一 cookie 帶過去，鏡像認唔認由
+// 站方決定，認唔到撞牆唔會當登入過期）；匿名照舊輪換。
+var dbAuth = null;
+var dbAuthLoaded = false;
+var dbAuthProbeAt = 0;
+
+function dbLoadAuth() {
+  if (dbAuthLoaded) return dbAuth;
+  dbAuthLoaded = true;
+  try {
+    var raw = host.loadState ? host.loadState("auth") : "";
+    var data = raw ? JSON.parse(raw) : null;
+    if (data && str(data.cookie).trim()) {
+      dbAuth = {
+        cookie: str(data.cookie).trim(),
+        ua: str(data.ua).trim(),
+        savedAt: Number(data.savedAt) || 0,
+        expired: data.expired === true
+      };
+    }
+  } catch (error) {
+    dbAuth = null;
+  }
+  return dbAuth;
+}
+
+function dbSaveAuth() {
+  try {
+    if (!host.saveState) return;
+    host.saveState("auth", dbAuth ? JSON.stringify(dbAuth) : "");
+  } catch (error) {}
+}
+
+function dbLoggedIn() {
+  var auth = dbLoadAuth();
+  return !!(auth && auth.cookie && !auth.expired);
+}
+
+function dbAuthExpired() {
+  var auth = dbLoadAuth();
+  return !!(auth && auth.cookie && auth.expired);
+}
+
+function dbLoginError() {
+  var error = new Error(
+    dbAuthExpired()
+      ? "JavDB 登录已过期，请重新登录后再试"
+      : "JavDB 需要登录，请先登录后再试"
+  );
+  error.loginRequired = true;
+  error.loginwall = true;
+  return error;
+}
+
+// 邊啲 category 冇 JavBus 後備、撞牆要報登入問題。
+function dbLoginRequiredCategory(category) {
+  var cat = str(category);
+  return /^fc2(\||$)/.test(cat) ||
+    /^rank:(playback|top|uncensored-|fc2-)/.test(cat) ||
+    /(^|\|)(year=\d{4}|dur=)/.test(cat) ||
+    /\+(year=\d{4}|dur=)/.test(cat);
+}
+
+function dbClearCaches() {
+  pageCache = {};
+  dbWallUntil = {};
+  dbTagsCache = {};
+}
+
+// 合併 cookie 字串：後者同名覆蓋前者，次序穩定。
+function dbMergeCookies(base, extra) {
+  var order = [];
+  var values = {};
+  [base, extra].forEach(function (header) {
+    str(header).split(";").forEach(function (pair) {
+      var at = pair.indexOf("=");
+      if (at <= 0) return;
+      var name = pair.slice(0, at).trim();
+      if (!name) return;
+      if (!(name in values)) order.push(name);
+      values[name] = pair.slice(at + 1).trim();
+    });
+  });
+  return order.map(function (name) {
+    return name + "=" + values[name];
+  }).join("; ");
+}
+
+// 主域回 Set-Cookie（session 輪換）時更新保存嘅 cookie，
+// 唔好用舊 session 用到過期先知。只認 javdb.com 回嘅，
+// 鏡像域名嘅 session 唔同源、唔覆蓋主域登入狀態。
+function dbAbsorbCookies(base, cookieHeader) {
+  var auth = dbLoadAuth();
+  if (!auth || !auth.cookie || auth.expired) return;
+  if (base !== "https://javdb.com" || !cookieHeader) return;
+  var merged = dbMergeCookies(auth.cookie, cookieHeader);
+  if (merged !== auth.cookie) {
+    auth.cookie = merged;
+    dbSaveAuth();
+  }
+}
+
+// 登入是否真係失效：撞登入牆唔等於過期（403 限流都係牆），
+// 要探測首頁導航——登入咗有登出連結、冇「登入」連結；
+// 匿名兩樣調轉。探測唔到（網絡／限流）唔標過期，寧願
+// 下次再探，唔好誤報要重新登入。5 分鐘內只探一次。
+function dbProbeExpired() {
+  var auth = dbLoadAuth();
+  if (!auth || !auth.cookie || auth.expired) return;
+  var now = Date.now();
+  if (now - dbAuthProbeAt < 5 * 60 * 1000) return;
+  dbAuthProbeAt = now;
+  try {
+    var res = host.fetch({
+      url: "https://javdb.com/",
+      headers: {
+        "User-Agent": auth.ua || USER_AGENT,
+        "Accept-Language": "zh-TW,zh;q=0.9",
+        Referer: "https://javdb.com/",
+        Cookie: auth.cookie
+      },
+      timeoutMs: 10000,
+      limit: 2 * 1024 * 1024,
+      anyStatus: true
+    });
+    if (Number(res && res.status) !== 200) return;
+    var body = str(res.body);
+    var loggedOut = /href="\/login"/.test(body) &&
+      !/href="\/logout"/.test(body);
+    if (loggedOut) {
+      auth.expired = true;
+      dbSaveAuth();
+      dbClearCaches();
+    }
+  } catch (error) {}
+}
+
+function account(command, payload) {
+  var cmd = str(command).trim();
+  if (cmd === "setCookies") {
+    var cookie = str(payload && payload.cookie).trim();
+    if (!cookie) {
+      throw new Error("未取得登录状态，请在页面登录后再保存");
+    }
+    dbAuthLoaded = true;
+    dbAuth = {
+      cookie: cookie,
+      ua: str(payload && payload.ua).trim(),
+      savedAt: Date.now(),
+      expired: false
+    };
+    dbAuthProbeAt = 0;
+    dbSaveAuth();
+    // 登入前後內容唔同（預告片／無碼／FC2）：清走匿名快取
+    // 同登入牆冷卻，唔好繼續出舊結果。
+    dbClearCaches();
+    return { loggedIn: true };
+  }
+  if (cmd === "clearCookies" || cmd === "logout") {
+    dbAuthLoaded = true;
+    dbAuth = null;
+    dbAuthProbeAt = 0;
+    dbSaveAuth();
+    dbClearCaches();
+    return { loggedIn: false };
+  }
+  // status（command 空字串）：LibraryLogin／日本AV tab 用。
+  var auth = dbLoadAuth();
+  return {
+    loggedIn: dbLoggedIn(),
+    expired: dbAuthExpired(),
+    savedAt: auth ? auth.savedAt : 0
+  };
+}
+
 function fetchDBOnce(base, path) {
   var res;
+  var auth = dbLoadAuth();
+  var headers = {
+    "User-Agent": auth && auth.cookie && auth.ua ? auth.ua : USER_AGENT,
+    "Accept-Language": "zh-TW,zh;q=0.9",
+    Referer: base + "/"
+  };
+  // 已保存登入（未過期）先帶 cookie；過期 cookie 帶咗都係
+  // 匿名，唔好再帶去觸發站方異常判定。
+  if (auth && auth.cookie && !auth.expired) headers.Cookie = auth.cookie;
   try {
     res = host.fetch({
       url: base + path,
-      headers: {
-        "User-Agent": USER_AGENT,
-        "Accept-Language": "zh-TW,zh;q=0.9",
-        Referer: base + "/"
-      },
+      headers: headers,
       timeoutMs: 12000,
       limit: 6 * 1024 * 1024,
       acceptStatus: [404]
@@ -1295,6 +1514,7 @@ function fetchDBOnce(base, path) {
       }).filter(Boolean).join("; ");
     }
   }
+  dbAbsorbCookies(base, cookie);
   return {
     kind: "ok",
     base: base,
@@ -1306,6 +1526,7 @@ function fetchDBOnce(base, path) {
 }
 
 var dbBaseCursor = 0;
+var dbTagsCache = {};
 var dbWallUntil = {};
 var dbLastSession = { base: "https://javdb.com", cookie: "" };
 
@@ -1336,7 +1557,9 @@ function fetchDB(path, tryOnce) {
   // 撞牆即跌返後備，唔好退避重試拖慢成個列表。
   // 域名輪換起點：連續請求分散去三個域名，唔好全部壓主域
   // 觸發單域名限流（連續開十幾套詳情劇照消失嘅主因之一）。
-  var startBase = dbBaseCursor++ % DB_BASES.length;
+  // 登入後固定主域先行（cookie 綁 javdb.com，見 dbLoadAuth
+  // 上面說明）；匿名照舊輪換分散限流。
+  var startBase = dbLoggedIn() ? 0 : dbBaseCursor++ % DB_BASES.length;
   for (var attempt = 0; attempt <= (tryOnce ? 0 : delays.length); attempt++) {
     for (var bi = 0; bi < DB_BASES.length; bi++) {
       var b = (startBase + bi) % DB_BASES.length;
@@ -1358,7 +1581,12 @@ function fetchDB(path, tryOnce) {
         }
         return result.body;
       }
-      if (result.kind === "missing") return null;
+      if (result.kind === "missing") {
+        // 主域撞登入牆、鏡像回 404 唔等於內容唔存在：繼續試
+        // 其他域名，最後照登入牆處理，唔好吞成空列表。
+        if (lastError && lastError.kind === "loginwall") continue;
+        return null;
+      }
       if (result.kind === "loginwall") {
         // 主域名間歇登入牆（搜尋尤其常見）：先試鏡像，
         // 兩邊都係登入牆先 throw。舊版一撞牆就放棄，
@@ -1378,6 +1606,8 @@ function fetchDB(path, tryOnce) {
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
   if (lastError && lastError.kind === "loginwall") {
+    // 保存咗登入都撞牆：探測係咪真過期（限流唔標過期）。
+    if (dbLoggedIn()) dbProbeExpired();
     // 冷卻 20 秒：太長會令用戶撳多下都即刻失敗（舊版 45
     // 秒，期間詳情反查直接死）；太短又會連打加深限制。
     dbWallUntil[wallKey] = Date.now() + 20 * 1000;
@@ -1500,6 +1730,112 @@ function dbHasNext(html, page) {
 
 // category -> JavDB path；null = JavDB 唔支援（無碼/類別要登入），
 // 直接行 JavBus。
+
+// 年份／時長篩選（fix14，登入後先有）：JavDB /tags 頁嘅
+// 篩選參數名（cX=Y）匿名攞唔到（登入牆）、亦唔估——登入後
+// 攞一次 /tags 頁，按連結文字（年份數字／時長範圍）解析
+// 返參數再砌列表 URL，結果快取 6 小時。解析唔到就出明確
+// 錯誤，唔好出錯列表扮篩選成功。
+function dbTagsScopePath(scope) {
+  if (scope === "uncensored") return "/tags/uncensored?c10=1";
+  if (scope === "fc2") return "/tags/fc2?c10=1";
+  return "/tags?c10=1";
+}
+
+function dbTagsLinks(scope) {
+  var cached = dbTagsCache[scope];
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.links;
+  }
+  var html = fetchDB(dbTagsScopePath(scope));
+  if (html === null) throw dbLoginError();
+  var links = [];
+  var re = /<a\b[^>]*href="(\/tags[^"]*)"[^>]*>([\s\S]*?)<\/a>/g;
+  var match;
+  while ((match = re.exec(html)) !== null) {
+    var text = textOf(match[2]).replace(/\s+/g, "");
+    if (!text) continue;
+    links.push({
+      href: match[1].replace(/&amp;/g, "&"),
+      text: text
+    });
+  }
+  dbTagsCache[scope] = { at: Date.now(), links: links };
+  return links;
+}
+
+// 時長 code -> 連結文字要含嘅數字組合（站方寫法可能係
+// 「60分鐘以下」「60-90分鐘」「180分鐘以上」等，認數字唔認
+// 全文，繁簡／單位寫法差異都包到）。
+function dbDurationNumbers(code) {
+  return {
+    "lt60": [60],
+    "60-90": [60, 90],
+    "90-120": [90, 120],
+    "120-180": [120, 180],
+    "gt180": [180]
+  }[code] || [];
+}
+
+function dbTagsFilterPath(page, scope, flags) {
+  var year = "";
+  var dur = "";
+  flags.forEach(function (flag) {
+    if (flag.indexOf("year=") === 0) year = flag.slice(5);
+    if (flag.indexOf("dur=") === 0) dur = flag.slice(4);
+  });
+  if (!year && !dur) return null;
+  if (!dbLoggedIn()) throw dbLoginError();
+  var links = dbTagsLinks(scope);
+  var params = {};
+  var order = [];
+  var absorb = function (href) {
+    var query = href.split("?")[1] || "";
+    query.split("&").forEach(function (pair) {
+      var at = pair.indexOf("=");
+      if (at <= 0) return;
+      var key = pair.slice(0, at);
+      if (key === "page" || key === "vst" || key === "vft") return;
+      if (!(key in params)) order.push(key);
+      params[key] = pair.slice(at + 1);
+    });
+  };
+  if (year) {
+    var yearLink = links.filter(function (link) {
+      return link.text === year || link.text === year + "年";
+    })[0];
+    if (!yearLink) {
+      throw new Error("JavDB 年份筛选暂时无法取得，请稍后再试");
+    }
+    absorb(yearLink.href);
+  }
+  if (dur) {
+    var numbers = dbDurationNumbers(dur);
+    var durLink = links.filter(function (link) {
+      var found = (link.text.match(/\d+/g) || []).map(Number);
+      return found.length === numbers.length &&
+        numbers.every(function (n, i) { return found[i] === n; }) &&
+        /分|時|时|hour|min/i.test(link.text);
+    })[0];
+    if (!durLink) {
+      throw new Error("JavDB 时长筛选暂时无法取得，请稍后再试");
+    }
+    absorb(durLink.href);
+  }
+  if (!order.length) {
+    throw new Error("JavDB 筛选暂时无法取得，请稍后再试");
+  }
+  var base = scope === "uncensored"
+    ? "/tags/uncensored"
+    : scope === "fc2" ? "/tags/fc2" : "/tags";
+  var query = order.map(function (key) {
+    return key + "=" + params[key];
+  });
+  if (flags.indexOf("date") >= 0) query.push("vst=1");
+  if (page > 1) query.push("page=" + page);
+  return { path: base + "?" + query.join("&"), actresses: false };
+}
+
 function dbCatalogPath(page, category) {
   var raw = str(category).trim() || "censored";
   var parts = raw.split("|");
@@ -1518,13 +1854,29 @@ function dbCatalogPath(page, category) {
   // /rankings/movies?p=daily|weekly|monthly&t=censored（60 項
   // 單頁）、FANZA 成人獎 /rankings/fanza_award。熱播／TOP250／
   // 無碼榜／FC2 榜要登入，UI 已刪走唔出 chip。
-  var rank = /^rank:(daily|weekly|monthly|fanza)$/.exec(cat);
+  // 排行榜：公開有碼日／週／月＋FANZA；登入後加熱播
+  // /rankings/playback、TOP250 /rankings/top、無碼榜／
+  // FC2榜 /rankings/movies?t=uncensored|fc2（路徑實測自
+  // 首頁導航 2026-12-15，匿名全部跳登入頁，UI 未登入
+  // 唔出 chip）。TOP250 可能有分頁，唔標 single。
+  var rank = /^rank:(daily|weekly|monthly|fanza|playback|top|uncensored-(daily|weekly|monthly)|fc2-(daily|weekly|monthly))$/.exec(cat);
   if (rank) {
+    var rankId = rank[1];
+    if (rankId === "playback" || rankId === "top") {
+      return {
+        path: rankId === "playback" ? "/rankings/playback" : "/rankings/top",
+        actresses: false,
+        single: rankId === "playback"
+      };
+    }
     if (page > 1) return { empty: true };
+    var scoped = /^(uncensored|fc2)-(daily|weekly|monthly)$/.exec(rankId);
     return {
-      path: rank[1] === "fanza"
+      path: rankId === "fanza"
         ? "/rankings/fanza_award"
-        : "/rankings/movies?p=" + rank[1] + "&t=censored",
+        : scoped
+          ? "/rankings/movies?p=" + scoped[2] + "&t=" + scoped[1]
+          : "/rankings/movies?p=" + rankId + "&t=censored",
       actresses: false,
       single: true
     };
@@ -1534,6 +1886,8 @@ function dbCatalogPath(page, category) {
   // 無碼／FC2 列表要登入：無碼跌返 JavBus，FC2 已刪走。
   if (cat === "censored") {
     var flags = filter ? filter.split("+") : [];
+    var censoredTags = dbTagsFilterPath(page, "censored", flags);
+    if (censoredTags) return censoredTags;
     var params = [];
     if (flags.indexOf("sub") >= 0) params.push("vft=2");
     else if (flags.indexOf("review") >= 0) params.push("vft=3");
@@ -1556,7 +1910,32 @@ function dbCatalogPath(page, category) {
   // 用戶網絡／站方日後公開即自動用 JavDB 封面，唔使再改。
   // |date 帶 vst=1 盡量真排序，
   // UI 本地日期排序再保證。
-  if (cat === "uncensored") {
+  if (cat === "uncensored" || cat === "fc2") {
+    var scopeFlags = filter ? filter.split("+") : [];
+    var scopedTags = dbTagsFilterPath(page, cat, scopeFlags);
+    if (scopedTags) return scopedTags;
+    if (cat === "fc2") {
+      // FC2 列表 /fc2 要登入（匿名跳登入頁實測），冇後備。
+      var fc2Params = [];
+      if (scopeFlags.indexOf("date") >= 0) fc2Params.push("vst=1");
+      if (page > 1) fc2Params.push("page=" + page);
+      return {
+        path: "/fc2" + (fc2Params.length ? "?" + fc2Params.join("&") : ""),
+        actresses: false
+      };
+    }
+    if (dbLoggedIn()) {
+      // 登入後行正規無碼列表 /uncensored（同 /censored 同款
+      // vft/vst 參數），封面係 JavDB covers。
+      var uncParams2 = [];
+      if (scopeFlags.indexOf("date") >= 0) uncParams2.push("vst=1");
+      if (page > 1) uncParams2.push("page=" + page);
+      return {
+        path: "/uncensored" +
+          (uncParams2.length ? "?" + uncParams2.join("&") : ""),
+        actresses: false
+      };
+    }
     var uncParams = ["c10=1"];
     if (filter === "date") uncParams.push("vst=1");
     if (page > 1) uncParams.push("page=" + page);
@@ -1570,6 +1949,12 @@ function dbCatalogPath(page, category) {
   // 演員詳情要登入，行 JavBus（呢度回 null 跌返後備）。
   if (cat === "actresses") {
     return { path: "/actors/censored" + q, actresses: true };
+  }
+  // 無碼女優：/actors/uncensored 列表匿名都公開（2026-12-15
+  // 實測），但女優詳情要登入——匿名行 JavBus 後備先入到
+  // 詳情，登入後先行 JavDB 無碼女優庫。
+  if (cat === "actresses-uncensored" && dbLoggedIn()) {
+    return { path: "/actors/uncensored" + q, actresses: true };
   }
   // 系列／片商索引（公開，有分頁）：/series、/makers。
   // 無碼系列／片商要登入，唔出入口。
@@ -1591,11 +1976,25 @@ function dbCatalogPath(page, category) {
   var actor = /^actor:db-([A-Za-z0-9]+)$/.exec(cat) ||
     /^star:db-([A-Za-z0-9]+)$/.exec(cat);
   if (actor) return { path: "/actors/" + actor[1] + q, actresses: false };
-  // 類別列表 JavDB 要登入，改用搜尋該類別名（公開）出列表。
-  var genre = /^genre:db-[a-z0-9]+-[0-9]+_([A-Za-z0-9_-]+)$/.exec(cat);
+  // 類別列表：登入後直接行 /tags?cX=Y（詳情類別連結原樣，
+  // 結果準過搜尋類別名）；匿名 /tags 要登入，改用搜尋該
+  // 類別名（公開）出列表。id 形態 db-c4-17_<名>（有碼）／
+  // db-u-c4-17_<名>（無碼）／db-f-c4-17_<名>（FC2）。
+  var genre = /^genre:db-(?:([uf])-)??([a-z0-9]+)-([0-9]+)_([A-Za-z0-9_-]+)$/.exec(cat);
   if (genre) {
+    if (dbLoggedIn()) {
+      var genreBase = genre[1] === "u"
+        ? "/tags/uncensored"
+        : genre[1] === "f" ? "/tags/fc2" : "/tags";
+      return {
+        path: genreBase + "?" + genre[2] + "=" + genre[3] +
+          (filter === "date" ? "&vst=1" : "") +
+          (page > 1 ? "&page=" + page : ""),
+        actresses: false
+      };
+    }
     return {
-      path: "/search?q=" + encodeURIComponent(b64urlDecode(genre[1])) +
+      path: "/search?q=" + encodeURIComponent(b64urlDecode(genre[4])) +
         "&f=all" + (filter === "date" ? "&vst=1" : "") +
         (page > 1 ? "&page=" + page : ""),
       actresses: false
@@ -1635,13 +2034,17 @@ function parseDBDetail(html) {
     var label = textOf(block[1]);
     var inner = block[2];
     if (label === "類別" || label === "类别") {
-      var genreRe = /<a\b[^>]*href="\/tags\?([a-z0-9]+)=([0-9]+)"[^>]*>([^<]+)<\/a>/g;
+      var genreRe = /<a\b[^>]*href="\/tags(?:\/(uncensored|fc2))?\?([a-z0-9]+)=([0-9]+)"[^>]*>([^<]+)<\/a>/g;
       var genre;
       while ((genre = genreRe.exec(inner)) !== null) {
+        var scopePrefix = genre[1] === "uncensored"
+          ? "u-"
+          : genre[1] === "fc2" ? "f-" : "";
         genres.push({
           kind: "genre",
-          id: "db-" + genre[1] + "-" + genre[2] + "_" + b64url(textOf(genre[3])),
-          name: textOf(genre[3])
+          id: "db-" + scopePrefix + genre[2] + "-" + genre[3] +
+            "_" + b64url(textOf(genre[4])),
+          name: textOf(genre[4])
         });
       }
       continue;
@@ -1805,7 +2208,15 @@ function resolveDbTrailer(parsed, videoId) {
       Referer: base + "/v/" + videoId
     };
     if (parsed.csrf) headers["X-CSRF-Token"] = parsed.csrf;
-    if (dbLastSession.cookie) headers.Cookie = dbLastSession.cookie;
+    // 登入 cookie＋詳情頁 session cookie 合併（session 較新
+    // 覆蓋同名）：預告片 endpoint 要登入狀態先回直鏈。
+    var auth = dbLoadAuth();
+    var cookieHeader = dbMergeCookies(
+      auth && auth.cookie && !auth.expired ? auth.cookie : "",
+      dbLastSession.cookie
+    );
+    if (cookieHeader) headers.Cookie = cookieHeader;
+    if (auth && auth.cookie && auth.ua) headers["User-Agent"] = auth.ua;
     var res = host.fetch({
       url: url,
       headers: headers,

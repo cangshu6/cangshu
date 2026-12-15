@@ -462,8 +462,52 @@ void main() {
     );
     expect(names, isNot(contains('年份')));
     expect(names, isNot(contains('時長')));
-    // 登入牆項目唔出：排行榜只有公開四項。
+    // 登入牆項目未登入唔出：排行榜只有公開四項；登入後
+    // 熱播／TOP250／無碼榜／FC2榜加返（fix14）。
     expect(javbusRankOptions.length, 4);
+    expect(javbusRankOptionsFor(loggedIn: false).length, 4);
+    final loggedRanks = javbusRankOptionsFor(loggedIn: true);
+    expect(loggedRanks.length, 12);
+    expect(
+      loggedRanks.map((row) => row.$1),
+      containsAll([
+        'rank:playback',
+        'rank:top',
+        'rank:uncensored-daily',
+        'rank:fc2-monthly',
+      ]),
+    );
+    // 年份／時長登入後先出篩選組；FC2 分類同篩選組合。
+    final loggedNames = [
+      for (final group in javbusFilterGroups(
+        JavbusListKind.censored,
+        loggedIn: true,
+      ))
+        group.name,
+    ];
+    expect(loggedNames, containsAll(['年份', '時長']));
+    expect(loggedNames[1], '年份');
+    expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2');
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.fc2,
+        picks: const {'year': '2024', 'duration': '90-120', 'sort': 'date'},
+      ),
+      'fc2|year=2024+dur=90-120+date',
+    );
+    expect(
+      javbusCatalogCategory(
+        JavbusListKind.uncensored,
+        picks: const {'duration': 'lt60'},
+      ),
+      'uncensored|dur=lt60',
+    );
+    // 類別同年份／時長互斥（唔同站方路徑唔可以組合）。
+    var mixed = javbusApplyPick(const {'genre-主題': '62'}, 'year', '2024');
+    expect(mixed['genre-主題'], '');
+    expect(mixed['year'], '2024');
+    mixed = javbusApplyPick(mixed, 'genre-主題', '62');
+    expect(mixed['year'], '');
     expect(
       javbusActressesCategory(JavbusListKind.uncensored),
       'actresses-uncensored',

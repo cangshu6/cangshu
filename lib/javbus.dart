@@ -8,18 +8,37 @@ import 'zh_script.dart';
 const javbusSourceId = 'javbus';
 
 /// 番號列表分類。實測 2026-12-14：有碼 JavDB 公開，無碼 JavDB
-/// 要登入行 JavBus 後備；FC2 兩邊都冇公開列表（JavDB 登入牆、
-/// JavBus 無 FC2 目錄），按用戶決定登入牆項目直接刪走唔出 chip。
-enum JavbusListKind { censored, uncensored }
+/// 要登入行 JavBus 後備；FC2 JavDB 要登入、JavBus 無 FC2 目錄。
+/// fix14 加 JavDB 登入（跟模組同一套瀏覽器登入保存）：FC2
+/// 分類登入後先出 chip，未登入唔出死 chip。
+enum JavbusListKind { censored, uncensored, fc2 }
 
-/// 排行榜（全部公開實測）：有碼日／週／月榜、FANZA 成人獎。
-/// 熱播／TOP250／無碼榜／FC2 榜要登入，已刪走唔出 chip。
+/// 排行榜公開項（實測）：有碼日／週／月榜、FANZA 成人獎。
 const javbusRankOptions = <(String, String)>[
   ('rank:daily', '有码日榜'),
   ('rank:weekly', '有码周榜'),
   ('rank:monthly', '有码月榜'),
   ('rank:fanza', 'FANZA成人奖'),
 ];
+
+/// 排行榜登入後先有嘅項（fix14）：熱播、TOP250、無碼榜、
+/// FC2 榜。未登入唔出 chip，唔好俾用戶撳入登入牆死路。
+const javbusLoginRankOptions = <(String, String)>[
+  ('rank:playback', '热播'),
+  ('rank:top', 'TOP250'),
+  ('rank:uncensored-daily', '无码日榜'),
+  ('rank:uncensored-weekly', '无码周榜'),
+  ('rank:uncensored-monthly', '无码月榜'),
+  ('rank:fc2-daily', 'FC2日榜'),
+  ('rank:fc2-weekly', 'FC2周榜'),
+  ('rank:fc2-monthly', 'FC2月榜'),
+];
+
+/// 排行榜 chip 清單：登入後公開＋登入項齊出，未登入只有公開。
+List<(String, String)> javbusRankOptionsFor({required bool loggedIn}) =>
+    loggedIn
+    ? [...javbusRankOptions, ...javbusLoginRankOptions]
+    : javbusRankOptions;
 
 /// 女優分類 category：有碼 JavDB /actors/censored 公開；無碼
 /// JavDB 演員詳情要登入，行 JavBus /uncensored/actresses。
@@ -43,8 +62,38 @@ const _javbusSortGroup = CatalogFilterGroup('sort', '排序', [
   CatalogFilterOption('date', '发布日期'),
 ]);
 
-List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
-    kind == JavbusListKind.censored
+/// 年份／時長篩選組（fix14，登入後先出）：JavDB /tags 篩選，
+/// 核心登入後按站方連結文字解析參數（唔估參數名）。年份
+/// 由今年起倒數；時長 code 同核心 dbDurationNumbers 對應。
+List<CatalogFilterGroup> _javbusLoginFilterGroups() {
+  final year = DateTime.now().year;
+  return [
+    CatalogFilterGroup('year', '年份', [
+      const CatalogFilterOption('', '全部'),
+      for (var y = year; y >= year - 19; y--)
+        CatalogFilterOption('$y', '$y'),
+    ]),
+    const CatalogFilterGroup('duration', '時長', [
+      CatalogFilterOption('', '全部'),
+      CatalogFilterOption('lt60', '60分鐘以下'),
+      CatalogFilterOption('60-90', '60-90分鐘'),
+      CatalogFilterOption('90-120', '90-120分鐘'),
+      CatalogFilterOption('120-180', '120-180分鐘'),
+      CatalogFilterOption('gt180', '180分鐘以上'),
+    ]),
+  ];
+}
+
+List<CatalogFilterGroup> javbusFilterGroups(
+  JavbusListKind kind, {
+  bool loggedIn = false,
+}) {
+  final loginGroups = loggedIn ? _javbusLoginFilterGroups() : const <CatalogFilterGroup>[];
+  if (kind == JavbusListKind.fc2) {
+    // FC2 冇 JavBus 類別組可用：排序＋（登入後）年份／時長。
+    return [_javbusSortGroup, ...loginGroups];
+  }
+  final groups = kind == JavbusListKind.censored
     ? const [
         _javbusSortGroup,
         CatalogFilterGroup('genre-主題', '主題', [
@@ -989,6 +1038,9 @@ List<CatalogFilterGroup> javbusFilterGroups(JavbusListKind kind) =>
           CatalogFilterOption('hd', '高清'),
         ]),
       ];
+  // 年份／時長排喺排序之後、類別組之前，登入後先出。
+  return [groups.first, ...loginGroups, ...groups.skip(1)];
+}
 
 bool _isGenreGroup(String groupId) => groupId.startsWith('genre-');
 
@@ -1005,6 +1057,17 @@ Map<String, String> javbusApplyPick(
     for (final key in next.keys.toList()) {
       if (key != groupId && _isGenreGroup(key)) next[key] = '';
     }
+    // 類別行 JavBus genre 頁，年份／時長行 JavDB /tags，
+    // 兩邊唔可以組合：揀類別清走年份／時長。
+    next['year'] = '';
+    next['duration'] = '';
+  }
+  if ((groupId == 'year' || groupId == 'duration') &&
+      optionId.isNotEmpty) {
+    // 揀年份／時長清走類別（理由同上）；年份同時長可組合。
+    for (final key in next.keys.toList()) {
+      if (_isGenreGroup(key)) next[key] = '';
+    }
   }
   return next;
 }
@@ -1018,16 +1081,25 @@ String javbusCatalogCategory(
   JavbusListKind kind, {
   Map<String, String> picks = const {},
 }) {
-  final suffix = picks['sort'] == 'date' ? '|date' : '';
+  final flags = <String>[
+    if ((picks['year'] ?? '').isNotEmpty) 'year=${picks['year']}',
+    if ((picks['duration'] ?? '').isNotEmpty) 'dur=${picks['duration']}',
+    if (picks['sort'] == 'date') 'date',
+  ];
+  final suffix = flags.isEmpty ? '' : '|${flags.join('+')}';
   for (final entry in picks.entries) {
     if (_isGenreGroup(entry.key) && entry.value.isNotEmpty) {
       return (kind == JavbusListKind.uncensored
               ? 'uncensored-genre:${entry.value}'
               : 'genre:${entry.value}') +
-          suffix;
+          (picks['sort'] == 'date' ? '|date' : '');
     }
   }
-  return (kind == JavbusListKind.uncensored ? 'uncensored' : 'censored') +
+  return switch (kind) {
+        JavbusListKind.uncensored => 'uncensored',
+        JavbusListKind.fc2 => 'fc2',
+        JavbusListKind.censored => 'censored',
+      } +
       suffix;
 }
 

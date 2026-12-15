@@ -47,7 +47,20 @@ func javBusModule() (*jsModule, error) {
 			// fix13 無碼分流補 10musume／pacopacomama。
 			"www.10musume.com", "smovie.10musume.com",
 			"www.pacopacomama.com", "smovie.pacopacomama.com"},
-		Capabilities:      []string{"search", "metadata"},
+		Capabilities: []string{"search", "metadata", "account"},
+		// 登入跟其他模組同一套申報（fix14）：browser 手動保存
+		// （用戶喺 WebView 登入 JavDB 後撳保存，cookie 經
+		// account("setCookies") 交回內建 JS 存本機）；唔登記
+		// 橋接——直連帶 cookie 就攞到登入內容，橋接串行抓頁
+		// 只會拖慢。登入入口喺日本AV tab 頂部，唔入模組頁／
+		// 登入中心（tabOnly 源唔入 modules 清單）。
+		AuthURL: "https://javdb.com/login",
+		Auth: &ModuleAuth{
+			Type:     "browser",
+			URL:      "https://javdb.com/login",
+			SaveMode: "manual",
+			Label:    "登录",
+		},
 		Adult:             &adult,
 		AllowEmptyCatalog: true,
 		BaseURL:           "https://javdb.com",
