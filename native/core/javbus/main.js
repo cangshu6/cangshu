@@ -1900,6 +1900,7 @@ function fetchDB(path, tryOnce, forceAnon) {
   // 一輪三域名試完即停，唔再三輪九打（fix15 請求風暴根因）。
   var delays = [1500 + Math.floor(Math.random() * 700)];
   var lastError = null;
+  var sawAuthWall = false;
   // tryOnce：登入牆機會高嘅路徑（無碼 tag 頁）只試一輪兩域名，
   // 撞牆即跌返後備，唔好退避重試拖慢成個列表。
   // 域名輪換起點：連續請求分散去三個域名，唔好全部壓主域
@@ -1950,6 +1951,7 @@ function fetchDB(path, tryOnce, forceAnon) {
         return null;
       }
       if (result.kind === "anonpage") {
+        sawAuthWall = true;
         // 呢個域名唔認保存嘅 cookie（多數鏡像）：試埋其他
         // 域名，主域認到就出登入版。唔覆蓋已記錄嘅限流，
         // 限流先係主因嗰陣錯誤訊息唔好變登入問題。
@@ -1959,6 +1961,7 @@ function fetchDB(path, tryOnce, forceAnon) {
         continue;
       }
       if (result.kind === "loginwall") {
+        sawAuthWall = true;
         // 主域名間歇登入牆（搜尋尤其常見）：先試鏡像，
         // 兩邊都係登入牆先 throw。舊版一撞牆就放棄，
         // TKSK-005 搜尋反查失敗跌去 JavBus 404 就係咁。
@@ -1993,9 +1996,10 @@ function fetchDB(path, tryOnce, forceAnon) {
   // cookie 拖到跌 JavBus 後備；登入專屬路徑（FC2／
   // 無碼／熱播／TOP250）唔試匿名，照報登入問題。
   // attempts 兩段都留低，診斷分明 cookie 未生效。
-  if (!forceAnon && dbLoggedIn() && lastError &&
-      (lastError.kind === "loginwall" ||
-       lastError.kind === "anonpage") &&
+  // 中間層主域最後回 451，lastError 係 geoblock 唔係
+  // loginwall：用 sawAuthWall 判，唔好俾 451 遮住鏡像
+  // 登入牆（實測第一版就係咁冇行到匿名再試）。
+  if (!forceAnon && dbLoggedIn() && sawAuthWall &&
       !/^\/(fc2|uncensored)(\/|\?|$)/.test(path) &&
       !/^\/rankings\/(playback|top)(\?|$)/.test(path) &&
       !/[?&]t=(uncensored|fc2)(&|$)/.test(path) &&
