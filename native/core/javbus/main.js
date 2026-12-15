@@ -852,6 +852,17 @@ function detail(sourceId) {
   var normCode = function (value) {
     return str(value).toUpperCase().replace(/[-_\s.]/g, "");
   };
+  // fix13：日期型番號底線同 hyphen 係唔同製作商嘅唔同作品
+  // （121026_001 一本道 vs 121026-001 Caribbeancom，實測
+  // JavDB 搜尋兩邊都有），正規化抹走分隔符會配錯部。日期型
+  // 必須逐字相等；有碼番號照舊正規化配對。
+  var codeMatches = function (a, b) {
+    var dateRe = /^\d{6}[_-]\d{2,3}$/;
+    if (dateRe.test(str(a).trim()) || dateRe.test(str(b).trim())) {
+      return str(a).trim().toUpperCase() === str(b).trim().toUpperCase();
+    }
+    return normCode(a) === normCode(b);
+  };
   var parsed = null;
   var parsedFromDB = false;
   var resolvedVideoId = "";
@@ -870,6 +881,7 @@ function detail(sourceId) {
       var dbDetailHtml = fetchDB("/v/" + videoId);
       if (dbDetailHtml === null) return false;
       var candidate = parseDBDetail(dbDetailHtml);
+      candidate.trailer = resolveDbTrailer(candidate, videoId);
       // 欄位解析唔到番號都照收（標題/封面喺度就係詳情），
       // 唔好跌去 JavBus 404 先報找不到。
       if (candidate.fields.code || candidate.title || candidate.cover) {
@@ -909,7 +921,7 @@ function detail(sourceId) {
         if (searchHtml === null) break;
         var hits = parseDBList(searchHtml);
         for (var hi = 0; hi < hits.length; hi++) {
-          if (normCode(hits[hi].remark) !== normCode(sid)) continue;
+          if (!codeMatches(hits[hi].remark, sid)) continue;
           var vid = str(hits[hi].sourceId).split("|v:")[1];
           if (vid && /^[A-Za-z0-9_-]+$/.test(vid)) return vid;
         }
@@ -956,8 +968,8 @@ function detail(sourceId) {
         );
         if (searchPage !== null) {
           var found = parseMovieList(searchPage).filter(function (entry) {
-            return normCode(entry.remark) === normCode(sid) ||
-              normCode(entry.sourceId) === normCode(sid);
+            return codeMatches(entry.remark, sid) ||
+              codeMatches(entry.sourceId, sid);
           })[0];
           if (found) {
             var foundHtml = fetchPage(
@@ -1001,7 +1013,7 @@ function detail(sourceId) {
         var retryItem;
         while ((retryItem = retryRe.exec(retryHtml)) !== null) {
           var retryCode = /class="video-title"><strong>([^<]+)<\/strong>/.exec(retryItem[2]);
-          if (retryCode && normCode(textOf(retryCode[1])) === normCode(sid)) {
+          if (retryCode && codeMatches(textOf(retryCode[1]), sid)) {
             var retryDetail = fetchDB("/v/" + retryItem[1]);
             if (retryDetail !== null) {
               var retryParsed = parseDBDetail(retryDetail);
@@ -1036,7 +1048,13 @@ function detail(sourceId) {
   // 攞到但劇照空（版式變／該源冇劇照）時，試另一源同一部
   // 嘅劇照補返，唔好成版冇劇照。只補 images/trailer，
   // 欄位唔換；失敗靜默，唔阻詳情顯示。
-  if (!parsed.images || parsed.images.length === 0) {
+  // fix13：無碼劇照官網冇（一本道等）嗰陣 parsed.images
+  // 係 JavDB samples 水印圖，唔好等到空先補——JavBus
+  // bigsample 實測帶 Referer 200，優先過 JavDB samples。
+  var imagesAreDbSamples = parsed.images && parsed.images.length > 0 &&
+    /jdbstatic\.com\/samples\//.test(parsed.images[0]);
+  if (!parsed.images || parsed.images.length === 0 ||
+      (/^\d{6}[_-]\d{2,3}$/.test(str(sid).trim()) && imagesAreDbSamples)) {
     try {
       var altImages = [];
       var altTrailer = "";
@@ -1054,14 +1072,14 @@ function detail(sourceId) {
           if (altSearch !== null) {
             var altHits = parseDBList(altSearch);
             for (var ai = 0; ai < altHits.length; ai++) {
-              if (normCode(altHits[ai].remark) !== normCode(sid)) continue;
+              if (!codeMatches(altHits[ai].remark, sid)) continue;
               var altVid = str(altHits[ai].sourceId).split("|v:")[1];
               if (!altVid) break;
               var altDetail = fetchDB("/v/" + altVid);
               if (altDetail !== null) {
                 var altParsed = parseDBDetail(altDetail);
                 altImages = altParsed.images || [];
-                altTrailer = altParsed.trailer || "";
+                altTrailer = resolveDbTrailer(altParsed, altVid);
               }
               break;
             }
@@ -1262,8 +1280,25 @@ function fetchDBOnce(base, path) {
   if (body.indexOf("openAuthModal") >= 0 || /<title>\s*登入/.test(body)) {
     return { kind: "loginwall" };
   }
+  // fix13：預告片 endpoint 要 same-origin session cookie
+  // （網頁 JS fetch(dataset.url,{credentials:"same-origin",
+  // headers:{"X-CSRF-Token":...}})，實測 app.js
+  // startPreview）。記低 Set-Cookie 俾 resolveDbTrailer 用。
+  var cookie = "";
+  var responseHeaders = (res && res.headers) || {};
+  for (var headerName in responseHeaders) {
+    if (headerName.toLowerCase() === "set-cookie") {
+      var values = responseHeaders[headerName];
+      var list = Array.isArray(values) ? values : [values];
+      cookie = list.map(function (value) {
+        return str(value).split(";")[0].trim();
+      }).filter(Boolean).join("; ");
+    }
+  }
   return {
     kind: "ok",
+    base: base,
+    cookie: cookie,
     body: body
       .replace(/<a\b[^>]*href="magnet:[^"]*"[^>]*>[\s\S]*?<\/a>/gi, "")
       .replace(/magnet:\?[^\s"'<>]+/gi, "")
@@ -1272,12 +1307,18 @@ function fetchDBOnce(base, path) {
 
 var dbBaseCursor = 0;
 var dbWallUntil = {};
+var dbLastSession = { base: "https://javdb.com", cookie: "" };
 
 function fetchDB(path, tryOnce) {
   var key = "db:" + path;
   var cached = pageCache[key];
   var now = Date.now();
-  if (cached && now - cached.at < CACHE_FRESH_MS) return cached.body;
+  if (cached && now - cached.at < CACHE_FRESH_MS) {
+    if (cached.base) {
+      dbLastSession = { base: cached.base, cookie: cached.cookie || "" };
+    }
+    return cached.body;
+  }
   // 登入牆冷卻：搜尋／tag 類路徑全域名撞牆後 45 秒內唔再
   // 打站（連續開詳情時 ⇄ 搜尋逐次 9 個請求最易觸發限流，
   // 之後連詳情都 503／登入牆，劇照就消失）。冷卻期直接
@@ -1301,7 +1342,11 @@ function fetchDB(path, tryOnce) {
       var b = (startBase + bi) % DB_BASES.length;
       var result = fetchDBOnce(DB_BASES[b], path);
       if (result.kind === "ok") {
-        pageCache[key] = { at: Date.now(), body: result.body };
+        dbLastSession = { base: result.base, cookie: result.cookie || "" };
+        pageCache[key] = {
+          at: Date.now(), body: result.body,
+          base: result.base, cookie: result.cookie || ""
+        };
         var keys = Object.keys(pageCache);
         if (keys.length > 160) {
           keys.sort(function (x, y) {
@@ -1639,15 +1684,44 @@ function parseDBDetail(html) {
       name: link ? textOf(link[2]) : value
     };
   }
-  // 預告片區塊：preview-video-container（實測 2026-12-15
-  // 24 部有碼詳情，21 部有預告片）：匿名係登入牆
-  // （data-auth-open=signin、href=/login），縮圖係封面
-  // covers/<xx>/<vid>.jpg，頁面冇 mp4/m3u8，鏡像一樣，
-  // 猜 CDN previews 路徑回 403——匿名攞唔到播放 URL，
-  // 唔出死掣。只有容器內真係帶住 video/source 直鏈先
-  // 當預告片（站方日後公開即自動出「預告片」掣）。
+  // 預告片（fix13 改返 JavDB 來源，用戶話 JavDB 網頁播到、
+  // DMM 官網日本地區限制海外播唔到）：網頁版預告片係
+  // previewVideo target 元素帶 data-url，JS startPreview
+  // 以 X-CSRF-Token＋same-origin cookie GET 嗰個 endpoint，
+  // 回 JSON {url: 簽名 HLS 直鏈} 再用 hls.js 播（實測
+  // 2026-12-15 拆 javdb.com app.js）。測試機網絡匿名頁
+  // 係登入牆容器（data-auth-open=signin、href=/login，
+  // 冇 previewVideo 元素）；用戶網絡網頁播到即係嗰邊頁面
+  // 帶 data-url，所以解析層認齊：#preview-video／
+  // previewVideo target 嘅 data-url endpoint、video/source
+  // 直鏈、舊 preview-video-container 內直鏈。endpoint
+  // 由 resolveDbTrailer 跟返網頁同一方法攞直鏈，攞唔到
+  // （登入牆）就唔出死掣。唔猜 CDN previews 路徑
+  // （實測 403 AccessDenied，要簽名）。
   var previewThumb = "";
   var trailer = "";
+  var trailerEndpoint = "";
+  var csrfMatch =
+    /<meta[^>]*name="csrf-token"[^>]*content="([^"]+)"/.exec(html) ||
+    /<meta[^>]*content="([^"]+)"[^>]*name="csrf-token"/.exec(html);
+  var previewVideoMatch =
+    /<video\b([^>]*(?:id="preview-video"|previewVideo)[^>]*)>([\s\S]*?)<\/video>/i
+      .exec(html) ||
+    /<[^>]*data-[a-z-]*-target="previewVideo"[^>]*>/i.exec(html);
+  if (previewVideoMatch) {
+    var pvAttrs = previewVideoMatch[1] || previewVideoMatch[0];
+    trailerEndpoint = attrOf(pvAttrs, "data-url") || "";
+    var pvSrc = attrOf(pvAttrs, "src") || attrOf(pvAttrs, "data-src") || "";
+    if (!pvSrc && previewVideoMatch[2]) {
+      var pvSource =
+        /<source\b[^>]*\bsrc="([^"]+)"/i.exec(previewVideoMatch[2]);
+      if (pvSource) pvSrc = pvSource[1];
+    }
+    if (/^https?:\/\/[^"]+\.(?:mp4|m3u8)/i.test(pvSrc)) {
+      trailer = pvSrc.replace(/&amp;/g, "&");
+    }
+    previewThumb = attrOf(pvAttrs, "poster") || previewThumb;
+  }
   var previewMatch =
     /<a\b[^>]*class="preview-video-container"[^>]*>([\s\S]*?)<\/a>/.exec(html);
   if (previewMatch) {
@@ -1698,8 +1772,59 @@ function parseDBDetail(html) {
     genres: genres,
     cast: cast,
     trailer: trailer,
+    trailerEndpoint: trailerEndpoint,
+    csrf: csrfMatch ? csrfMatch[1] : "",
     images: stills.map(function (row) { return row.url; })
   };
+}
+
+// fix13：跟 JavDB 網頁同一方法攞預告片直鏈——GET 詳情頁
+// previewVideo 元素嘅 data-url endpoint，帶頁面 CSRF token
+// 同 same-origin session cookie，回 JSON {url} 簽名 HLS。
+// 匿名登入牆頁面冇 endpoint，呢度直接回空；endpoint 回
+// 401/403/非 JSON 一律回空唔出死掣，跌返 DMM 後備探測。
+function resolveDbTrailer(parsed, videoId) {
+  if (!parsed) return "";
+  if (parsed.trailer) return parsed.trailer;
+  var endpoint = str(parsed.trailerEndpoint).trim();
+  if (!endpoint) return "";
+  try {
+    var base = dbLastSession.base || "https://javdb.com";
+    var url = /^https?:\/\//i.test(endpoint)
+      ? endpoint
+      : base + (endpoint.charAt(0) === "/" ? endpoint : "/" + endpoint);
+    // endpoint 必須係 JavDB 自家域名，唔跟去外站。
+    if (!/^https:\/\/(?:javdb\.com|javdb581\.com|javdb582\.com)\//i
+        .test(url)) {
+      return "";
+    }
+    var headers = {
+      "User-Agent": USER_AGENT,
+      "Accept-Language": "zh-TW,zh;q=0.9",
+      Accept: "application/json",
+      Referer: base + "/v/" + videoId
+    };
+    if (parsed.csrf) headers["X-CSRF-Token"] = parsed.csrf;
+    if (dbLastSession.cookie) headers.Cookie = dbLastSession.cookie;
+    var res = host.fetch({
+      url: url,
+      headers: headers,
+      timeoutMs: 8000,
+      limit: 256 * 1024,
+      anyStatus: true
+    });
+    if (Number(res && res.status) !== 200) return "";
+    var data = JSON.parse(str(res.body));
+    var stream = str(
+      data && (data.url || data.preview_url || data.stream_url ||
+        (data.data && data.data.url))
+    ).replace(/&amp;/g, "&");
+    return /^https:\/\/[^\s"]+\.(?:mp4|m3u8)(?:\?[^\s"]*)?$/i.test(stream)
+      ? stream
+      : "";
+  } catch (error) {
+    return "";
+  }
 }
 
 // 系列／片商索引解析：/series/<id>、/makers/<id> 連結（名帶
@@ -1953,7 +2078,7 @@ function probeTrailer(url) {
   return "";
 }
 
-function officialCensoredMedia(code) {
+function officialCensoredMedia(code, skipTrailer) {
   // fix12：DMM 唔通冷卻期間唔探測，詳情即刻跌返後備
   // 圖，唔好逐部燒 10 個 6 秒探測（fix11 真機水印＋
   // 慢嘅主因之一）。封面層仲有第二重改寫機會。
@@ -2003,7 +2128,7 @@ function officialCensoredMedia(code) {
         images.push("https://pics.dmm.co.jp/digital/video/" + cid + "/" + match[2]);
       }
     });
-    if (media.sampleMovie && media.sampleMovie.mp4Url) {
+    if (!skipTrailer && media.sampleMovie && media.sampleMovie.mp4Url) {
       trailer = probeTrailer(str(media.sampleMovie.mp4Url));
     }
   }
@@ -2011,7 +2136,7 @@ function officialCensoredMedia(code) {
     var count = dmmStillCount(cid);
     for (var n = 1; n <= count; n++) images.push(dmmStillUrl(cid, n));
   }
-  if (!trailer && !media) {
+  if (!trailer && !media && !skipTrailer) {
     var lite = "https://cc3001.dmm.co.jp/litevideo/freepv/" +
       cid.charAt(0) + "/" + cid.slice(0, 3) + "/" + cid + "/" +
       cid + "_mhb_w.mp4";
@@ -2022,7 +2147,11 @@ function officialCensoredMedia(code) {
 }
 
 function officialUncensoredMedia(code, studio) {
-  var match = /^(\d{6})_(\d{3})$/.exec(str(code).trim());
+  // fix13：Caribbeancom 番號係 hyphen（121026-001）、
+  // 一本道／pacopacomama 底線三位、10musume 底線兩位
+  // （121026_01）；舊版只認底線三位，Caribbeancom 同
+  // 10musume 官網封面／劇照／樣片永遠唔會生效。
+  var match = /^(\d{6})[_-](\d{2,3})$/.exec(str(code).trim());
   if (!match) return null;
   var name = str(studio);
   if (/カリビアンコム|加勒比|Caribbean/i.test(name)) {
@@ -2048,6 +2177,35 @@ function officialUncensoredMedia(code, studio) {
       trailer: trailer
     };
   }
+  if (/天然むすめ|10musume|10娘/i.test(name)) {
+    var musume = match[1] + "_" + match[2];
+    var musumeCover =
+      "https://www.10musume.com/moviepages/" + musume + "/images/str.jpg";
+    var musumeProbe = probeOfficial(musumeCover);
+    var musumeTrailer = probeTrailer(
+      "https://smovie.10musume.com/sample/movies/" + musume + "/1080p.mp4");
+    if (musumeProbe.status !== 200 && !musumeTrailer) return null;
+    return {
+      // 10musume 劇照構造未核實，唔估；images 空交返現有後備。
+      cover: musumeProbe.status === 200 ? musumeCover : "",
+      images: [],
+      trailer: musumeTrailer
+    };
+  }
+  if (/パコパコママ|pacopacomama/i.test(name)) {
+    var paco = match[1] + "_" + match[2];
+    var pacoCover =
+      "https://www.pacopacomama.com/moviepages/" + paco + "/images/str.jpg";
+    var pacoProbe = probeOfficial(pacoCover);
+    var pacoTrailer = probeTrailer(
+      "https://smovie.pacopacomama.com/sample/movies/" + paco + "/1080p.mp4");
+    if (pacoProbe.status !== 200 && !pacoTrailer) return null;
+    return {
+      cover: pacoProbe.status === 200 ? pacoCover : "",
+      images: [],
+      trailer: pacoTrailer
+    };
+  }
   if (/一本道|1pondo/i.test(name)) {
     var pondo = match[1] + "_" + match[2];
     var cover = "https://www.1pondo.tv/moviepages/" + pondo + "/images/str.jpg";
@@ -2071,15 +2229,20 @@ function applyOfficialMedia(sid, parsed) {
       ? parsed.fields.code.value : sid;
     var studio = parsed.fields && parsed.fields.studio
       ? parsed.fields.studio.value : "";
-    var official = /^\d{6}_\d{3}$/.test(str(code).trim())
+    var isDateCode = /^\d{6}[_-]\d{2,3}$/.test(str(code).trim());
+    var official = isDateCode
       ? officialUncensoredMedia(code, studio)
-      : officialCensoredMedia(code);
+      : officialCensoredMedia(code, !!parsed.trailer);
     if (!official) return;
     if (official.cover) parsed.cover = official.cover;
     if (official.images && official.images.length > 0) {
       parsed.images = official.images;
     }
-    if (official.trailer) parsed.trailer = official.trailer;
+    // fix13 預告片優先序：有碼 JavDB 自存預告片優先（海外
+    // 播到），DMM 官網只做後備；無碼樣片維持現狀官網優先。
+    if (official.trailer && (isDateCode || !parsed.trailer)) {
+      parsed.trailer = official.trailer;
+    }
   } catch (error) {
     // 官網探測失敗靜默跌返現有來源，唔阻詳情。
   }

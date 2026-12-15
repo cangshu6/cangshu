@@ -391,18 +391,17 @@ func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID s
 
 // repairJavBusCover：無碼封面 /imgs/thumbs|cover/<id> 嘅 id
 // 空間同有碼 /pics/ 唔同（實測無碼 121026_001 id 22xy 嘅
-// /pics/cover/22xy_b.jpg 係另一部有碼作品），而 /imgs/ 本身
-// 回 404。舊快取／歷史入面嘅 /imgs/ 封面一律清走，寧願
-// placeholder 都唔好出錯圖。有碼縮圖改大圖同 JS 一致。
+// /pics/cover/22xy_b.jpg 係另一部有碼作品），絕對唔可以
+// 跨命名空間改寫。fix13 前呢度將所有 /imgs/ URL 清走
+// （舊判斷 /imgs/ 回 404，其實係冇帶 Referer 回 403；
+// 2026-12-15 實測帶 Referer https://www.javbus.com/
+// /imgs/cover、/imgs/bigsample 全部 200）——無碼詳情
+// 劇照 cover 正係 /imgs/bigsample/<id>_b_<n>.jpg，俾
+// repairCover 清空後成版 placeholder（用戶真機截圖），
+// 無碼列表封面 /imgs/cover 一樣中招。/imgs/ 原樣保留，
+// Referer 由 nativeCoverReferer 按 host 帶。有碼縮圖
+// 改大圖同 JS 一致。
 func repairJavBusCover(cover string) string {
-	// 相對路徑 /imgs/thumbs/...（冇 host）一樣清走：呼叫方已
-	// 限定 javbus 源，唔會誤傷其他模組嘅 /imgs/ 路徑。
-	if strings.Contains(cover, "/imgs/thumbs/") ||
-		strings.Contains(cover, "/imgs/cover/") ||
-		strings.Contains(cover, "/imgs/sample/") ||
-		strings.Contains(cover, "/imgs/bigsample/") {
-		return ""
-	}
 	if index := strings.Index(cover, "/pics/thumb/"); index >= 0 &&
 		strings.Contains(cover[:index], "javbus.com") &&
 		strings.HasSuffix(strings.SplitN(cover, "?", 2)[0], ".jpg") {

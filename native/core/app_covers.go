@@ -129,6 +129,10 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 				return "https://www.caribbeancom.com/"
 			case strings.HasSuffix(host, "1pondo.tv"):
 				return "https://www.1pondo.tv/"
+			case strings.HasSuffix(host, "10musume.com"):
+				return "https://www.10musume.com/"
+			case strings.HasSuffix(host, "pacopacomama.com"):
+				return "https://www.pacopacomama.com/"
 			}
 		}
 		return "https://javdb.com/"
@@ -628,10 +632,10 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
 	keyVersion := ""
 	if isJavBusSource(source) {
-		// v5：fix12 官網探測改短預算 HEAD＋劇照第二重改寫；
-		// fix11 期間跌返後備嘅水印封面／劇照快取（30 日
-		// TTL）作廢，升級後重新行官網優先。
-		keyVersion = "\x00javbus-cover-v5"
+		// v6：fix13 修 repairCover 清走無碼 /imgs/ 劇照／
+		// 封面（成版 placeholder）＋日期番號 exact match
+		// 防配錯部；舊快取作廢重新攞圖。
+		keyVersion = "\x00javbus-cover-v6"
 	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])

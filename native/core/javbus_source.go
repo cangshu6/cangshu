@@ -43,7 +43,10 @@ func javBusModule() (*jsModule, error) {
 			"pics.dmm.co.jp", "awsimgsrc.dmm.co.jp", "api.video.dmm.co.jp",
 			"cc3001.dmm.co.jp", "tencc3001.dmm.co.jp",
 			"www.caribbeancom.com", "smovie.caribbeancom.com",
-			"www.1pondo.tv", "smovie.1pondo.tv"},
+			"www.1pondo.tv", "smovie.1pondo.tv",
+			// fix13 無碼分流補 10musume／pacopacomama。
+			"www.10musume.com", "smovie.10musume.com",
+			"www.pacopacomama.com", "smovie.pacopacomama.com"},
 		Capabilities:      []string{"search", "metadata"},
 		Adult:             &adult,
 		AllowEmptyCatalog: true,

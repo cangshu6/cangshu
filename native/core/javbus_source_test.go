@@ -32,7 +32,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		t.Fatalf("descriptor = %+v", descriptor)
 	}
 	hosts := strings.Join(descriptor.Hosts, ",")
-	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv" {
+	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com" {
 		t.Fatalf("hosts = %q", hosts)
 	}
 	// source list：tabOnly json 標記 + origin builtin + search/metadata。
@@ -510,13 +510,17 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 	if got := nativeCoverReferer(downloader, "javbus", "https://c0.jdbstatic.com/covers/zn/ZN3EA.jpg"); got != "https://javdb.com/" {
 		t.Fatalf("javdb referer = %q", got)
 	}
-	// 無碼 /imgs/ id 空間同有碼 /pics/ 撞名，正規化會出錯圖，
-	// 一律清走（placeholder 好過錯圖）。
-	if got := repairJavBusCover("https://www.javbus.com/imgs/thumbs/22xy.jpg"); got != "" {
+	// fix13：無碼 /imgs/ 帶 Referer 實測 200，原樣保留
+	// （清走會令無碼劇照／封面成版 placeholder）；唔跨
+	// 去 /pics/ 命名空間就唔會出錯圖。
+	if got := repairJavBusCover("https://www.javbus.com/imgs/thumbs/22xy.jpg"); got != "https://www.javbus.com/imgs/thumbs/22xy.jpg" {
 		t.Fatalf("repair thumbs = %q", got)
 	}
-	if got := repairJavBusCover("https://www.javbus.com/imgs/cover/22xy_b.jpg"); got != "" {
+	if got := repairJavBusCover("https://www.javbus.com/imgs/cover/22xy_b.jpg"); got != "https://www.javbus.com/imgs/cover/22xy_b.jpg" {
 		t.Fatalf("repair cover = %q", got)
+	}
+	if got := repairJavBusCover("https://www.javbus.com/imgs/bigsample/22xy_b_1.jpg"); got != "https://www.javbus.com/imgs/bigsample/22xy_b_1.jpg" {
+		t.Fatalf("repair bigsample = %q", got)
 	}
 	if got := repairJavBusCover("https://www.javbus.com/pics/thumb/cr2q.jpg"); got != "https://www.javbus.com/pics/cover/cr2q_b.jpg" {
 		t.Fatalf("repair pics thumb = %q", got)
@@ -611,8 +615,8 @@ func TestJavBusFix7(t *testing.T) {
 		}
 	}
 
-	// 相對路徑 /imgs/ 封面一樣清走。
-	if got := repairJavBusCover("/imgs/thumbs/22xy.jpg"); got != "" {
+	// 相對路徑 /imgs/ 一樣原樣保留（唔跨命名空間）。
+	if got := repairJavBusCover("/imgs/thumbs/22xy.jpg"); got != "/imgs/thumbs/22xy.jpg" {
 		t.Fatalf("repair relative imgs = %q", got)
 	}
 }
