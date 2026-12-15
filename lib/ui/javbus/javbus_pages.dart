@@ -997,8 +997,13 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
                 ],
               ),
               Padding(
+                // fix25 第 13 樣：兩行 tab 左邊對齊。手機
+                // CategoryTabs 內部左 padding 4，外層補 12
+                // 到 inset 16，同下面 chip 行齊左。
                 padding: EdgeInsets.symmetric(
-                  horizontal: form == FormFactor.phone ? 0 : _inset(context),
+                  horizontal: form == FormFactor.phone
+                      ? _inset(context) - 4
+                      : _inset(context),
                 ),
                 child: CategoryTabs<int>(
                   options: [
