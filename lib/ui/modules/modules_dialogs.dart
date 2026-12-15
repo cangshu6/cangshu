@@ -254,6 +254,20 @@ class _ModuleMenu extends StatelessWidget {
               ),
               style: TextStyle(color: colors.error),
             ),
+          if (moduleNeedsSponsorLabel(
+                adultUnlocked: store.syncState.adultUnlocked,
+                isFreeModule: StoreGate.isFreeModuleId(
+                  module.id,
+                  store.syncState.freeModuleIds,
+                ),
+              ) &&
+              displayModuleError(
+                    module.error,
+                    loggedIn: store.syncState.paired,
+                    adultUnlocked: store.syncState.adultUnlocked,
+                  ) !=
+                  zh('需要赞助才可以使用'))
+            Text(zh('需要赞助才可以使用'), style: TextStyle(color: colors.error)),
           if (update case final update?)
             Text(
               zh('可更新到 ${update.version}'),

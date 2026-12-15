@@ -318,8 +318,25 @@ class _InstalledCard extends StatelessWidget {
               ),
             ),
             style: TextStyle(color: colors.error),
-          )
-        else ...[
+          ),
+        // fix26 第 12 樣：未贊助時所有非免費模組出贊助標示，
+        // 唔淨限制級（非限制級非免費模組冇加密錯誤，之前
+        // 冇標示）。錯誤文案已經係呢句就唔重複出。
+        if (moduleNeedsSponsorLabel(
+              adultUnlocked: store.syncState.adultUnlocked,
+              isFreeModule: StoreGate.isFreeModuleId(
+                module.id,
+                store.syncState.freeModuleIds,
+              ),
+            ) &&
+            displayModuleError(
+                  module.error,
+                  loggedIn: store.syncState.paired,
+                  adultUnlocked: store.syncState.adultUnlocked,
+                ) !=
+                zh('需要赞助才可以使用'))
+          Text(zh('需要赞助才可以使用'), style: TextStyle(color: colors.error)),
+        if (module.error.isEmpty) ...[
           if (module.description.isNotEmpty) Text(zh(module.description)),
           if (update case final update?)
             Text(
@@ -329,10 +346,7 @@ class _InstalledCard extends StatelessWidget {
         ],
       ],
       trailing: batchMode
-          ? Checkbox(
-              value: selected,
-              onChanged: (_) => onSelectToggle?.call(),
-            )
+          ? Checkbox(value: selected, onChanged: (_) => onSelectToggle?.call())
           : television
           ? null
           : FocusRing(
@@ -485,10 +499,7 @@ class _IndexCard extends StatelessWidget {
             style: TextStyle(color: colors.primary),
           ),
         if (locked)
-          Text(
-            zh('需要贊助碼解鎖後才可下載'),
-            style: TextStyle(color: colors.error),
-          ),
+          Text(zh('需要贊助碼解鎖後才可下載'), style: TextStyle(color: colors.error)),
         if (records != null)
           Text(zh('待恢复：$records'), style: TextStyle(color: colors.primary)),
       ],
@@ -651,4 +662,3 @@ class _ModuleFact extends StatelessWidget {
     ),
   );
 }
-

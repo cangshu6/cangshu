@@ -76,6 +76,7 @@ const _requestTimeout = Duration(seconds: 15);
 // 伺服器要先向 GitHub 攞檔再轉發，慢裝置/慢網絡下 15 秒唔夠。
 // 用於連線、回應頭同 body 閒置（逐 chunk 重置）三處。
 const _fileTimeout = Duration(seconds: 60);
+
 /// 免費模組內置後備名單（+202，唯一寫死名單嘅地方）：伺服器
 /// /entitlements 回 freeModuleIds 之前／未登入／從未攞到名單嗰陣
 /// 用。伺服器快取非空時以快取為準（見 [StoreGate.isFreeModule]）。
@@ -134,11 +135,15 @@ class StoreGate {
 
   /// 呢個模組 id 係咪免費名單入面：伺服器快取（SyncState
   /// .freeModuleIds）非空就用快取，否則用內置後備名單。
-  bool isFreeModule(String id) {
-    final cached = store.syncState.freeModuleIds;
-    if (cached.isNotEmpty) return cached.contains(id);
-    return fallbackFreeModuleIds.contains(id);
-  }
+  bool isFreeModule(String id) =>
+      isFreeModuleId(id, store.syncState.freeModuleIds);
+
+  /// 免費名單判斷（唔使 StoreGate 實例，卡片標示用）：
+  /// 伺服器快取名單非空用快取，否則內置後備 12 個。
+  static bool isFreeModuleId(String id, List<String> cachedFreeIds) =>
+      cachedFreeIds.isNotEmpty
+      ? cachedFreeIds.contains(id)
+      : fallbackFreeModuleIds.contains(id);
 
   /// 呢個模組而家用得未：有權益（已贊助／試用期內）任用，否則
   /// 只用到免費名單。下載閘門（[needsRedeem]）、播放閘門同切源
@@ -296,10 +301,7 @@ class StoreGate {
     final clean = code.trim();
     if (clean.isEmpty) throw StateError(zh('请输入赞助码'));
     if (!loggedIn) {
-      throw StoreGateException(
-        StoreGateFailure.notLoggedIn,
-        zh('登入後才可使用贊助碼'),
-      );
+      throw StoreGateException(StoreGateFailure.notLoggedIn, zh('登入後才可使用贊助碼'));
     }
     final result = await _postJson('/redeem', {'code': clean});
     if (result['adult'] == true) {
@@ -354,23 +356,19 @@ class StoreGate {
     try {
       bundled = await repository.bundledIndex();
     } catch (_) {}
-    return ModuleStore(
-      bundled,
-      warning: zh('登入同步帳號後才可瀏覽線上倉庫'),
-    );
+    return ModuleStore(bundled, warning: zh('登入同步帳號後才可瀏覽線上倉庫'));
   }
 
   Future<ModuleStore> _publicIndex() async {
     final index = await repository.moduleIndex();
-    return ModuleStore(
-      [
-        for (final entry in index.entries)
-          entry.bundled
-              ? entry
-              : entry.copyWith(locked: entry.adult && !adultUnlocked),
-      ],
-      warning: index.warning,
-    );
+    return ModuleStore([
+      for (final entry in index.entries)
+        entry.bundled
+            ? entry
+            // fix26 第 12 樣：locked 按免費名單判斷，唔淨
+            // 限制級——非限制級非免費模組一樣要贊助。
+            : entry.copyWith(locked: needsRedeem(entry)),
+    ], warning: index.warning);
   }
 
   List<ModuleIndexEntry> _parseServerIndex(Map<String, dynamic> json) {
@@ -383,19 +381,13 @@ class StoreGate {
     }
     final rows = json['modules'] ?? json['items'];
     if (rows is! List) {
-      throw StoreGateException(
-        StoreGateFailure.other,
-        zh('仓库索引格式无效，请稍后重试'),
-      );
+      throw StoreGateException(StoreGateFailure.other, zh('仓库索引格式无效，请稍后重试'));
     }
     final entries = <ModuleIndexEntry>[];
     for (final row in rows) {
       if (row is! Map) continue;
-      final entry = ModuleIndexEntry.fromJson(
-        Map<String, dynamic>.from(row),
-      );
-      if (_moduleIdPattern.hasMatch(entry.id) &&
-          entry.name.trim().isNotEmpty) {
+      final entry = ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row));
+      if (_moduleIdPattern.hasMatch(entry.id) && entry.name.trim().isNotEmpty) {
         entries.add(entry);
       }
     }
@@ -414,16 +406,10 @@ class StoreGate {
       return repository.prepareModule(indexed: entry.id, bundled: true);
     }
     if (!loggedIn) {
-      throw StoreGateException(
-        StoreGateFailure.notLoggedIn,
-        zh('登入後才可下載'),
-      );
+      throw StoreGateException(StoreGateFailure.notLoggedIn, zh('登入後才可下載'));
     }
     if (needsRedeem(entry)) {
-      throw StoreGateException(
-        StoreGateFailure.locked,
-        zh('此站源需要贊助碼解鎖'),
-      );
+      throw StoreGateException(StoreGateFailure.locked, zh('此站源需要贊助碼解鎖'));
     }
     try {
       return await _prepareViaServer(entry);
@@ -449,7 +435,11 @@ class StoreGate {
     // 加密模組要核心有帳號密鑰先驗證到（prepare 會解密解析）；
     // 先攞/刷新密鑰，失敗就等核心以「需要登入」報錯。
     if (entry.encrypted || entry.adult) await fetchModuleKey();
-    final manifest = await _downloadChecked(entry, _manifestName, _manifestLimit);
+    final manifest = await _downloadChecked(
+      entry,
+      _manifestName,
+      _manifestLimit,
+    );
     final code = await _downloadChecked(entry, _entryName, _entryLimit);
     final zip = _zipModuleFiles(manifest, code);
     final directory = await getApplicationCacheDirectory();
@@ -518,19 +508,14 @@ class StoreGate {
       final current = _buildNumber(currentVersion);
       final next = _buildNumber(version);
       if (current == null || next == null) {
-        throw StoreGateException(
-          StoreGateFailure.other,
-          zh('更新服务器没有返回有效的版本号'),
-        );
+        throw StoreGateException(StoreGateFailure.other, zh('更新服务器没有返回有效的版本号'));
       }
       if (next <= current) return null;
       final page = 'https://github.com/cswcss20/hopeapp/releases/tag/$tag';
       final assets = <AppUpdateAsset>[];
       final chosen = _platformAsset(latest['assets']);
       if (chosen != null) {
-        final resolved = await _getJson(
-          '/store/release/asset/${chosen.$1}',
-        );
+        final resolved = await _getJson('/store/release/asset/${chosen.$1}');
         final url = resolved['url'] as String? ?? '';
         if (url.isNotEmpty) {
           assets.add(
@@ -661,9 +646,7 @@ class StoreGate {
       ),
       _ => StoreGateException(
         StoreGateFailure.other,
-        detail.isEmpty
-            ? zh('服务器返回 $status')
-            : zh('服务器返回 $status：$detail'),
+        detail.isEmpty ? zh('服务器返回 $status') : zh('服务器返回 $status：$detail'),
       ),
     };
   }
@@ -677,20 +660,16 @@ class StoreGate {
   }) async {
     final client = HttpClient(context: appSecurityContext);
     try {
-      final request = await (method == 'GET'
-              ? client.getUrl(uri)
-              : client.postUrl(uri))
-          .timeout(timeout);
+      final request =
+          await (method == 'GET' ? client.getUrl(uri) : client.postUrl(uri))
+              .timeout(timeout);
       request.headers.set(
         HttpHeaders.authorizationHeader,
         'Bearer ${store.syncState.token}',
       );
       // 逼更新標記：伺服器開咗最低版本檢查嗰陣，冇標記／舊 build
       // 會回 426。標記由 +197 起送出。
-      request.headers.set(
-        'X-Hopeapp-Build',
-        '${await currentBuildNumber()}',
-      );
+      request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
       if (body != null) {
         final bytes = utf8.encode(jsonEncode(body));
         request.headers.contentType = ContentType.json;

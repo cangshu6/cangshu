@@ -22,6 +22,15 @@ String displayModuleError(
   return error;
 }
 
+/// 「需要贊助才可以使用」標示判斷（fix26 第 12 樣）：未贊助
+/// 狀態下所有非免費模組都要顯示，唔淨限限制級（非限制級
+/// 非免費模組一樣要贊助先可用，之前冇加密錯誤就冇標示）。
+/// 免費模組唔出、已贊助（adultUnlocked）唔出。
+bool moduleNeedsSponsorLabel({
+  required bool adultUnlocked,
+  required bool isFreeModule,
+}) => !adultUnlocked && !isFreeModule;
+
 /// 限流／暫時性錯誤判定：429／503、請求太頻繁、Cloudflare
 /// 挑戰、網絡逾時等。呢類錯誤唔係未登入，UI 唔可以出
 /// 「需要登入」＋登入掣（MissAV 分類載入撞限流時 tabs 空，
