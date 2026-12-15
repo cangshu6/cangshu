@@ -3780,10 +3780,9 @@ function trailerRoutes(code, products) {
       "/playlist.m3u8";
     if (probeTrailer(url)) return { url: url, kind: "javtrailers" };
   }
-  var isMgs = rows.some(function (product) {
-    return str(product.source) === "mgstage";
-  });
-  if (isMgs || rows.length === 0) {
+  // Prestige 系產品來源可能寫 fanza（實測 ABF-354），
+  // JavTrailers 冇就照試 MGS，伺服器核對番號先回鏈。
+  if (true) {
     try {
       var data = apiCall("/avbase/trailer", { code: avCleanCode(code) });
       var mgsUrl = data && str(data.trailerUrl).trim();
@@ -4146,12 +4145,19 @@ function account(command, payload) {
             at: Date.now()
           };
           avMediaCacheSave(proxyCache);
+          var proxyTrailer = {
+            url: str(proxied.trailerUrl),
+            kind: str(proxied.trailerKind)
+          };
+          if (!proxyTrailer.url) {
+            proxyTrailer = trailerRoutes(mediaCode, []);
+          }
           return {
             ok: true,
             cover: str(proxied.cover),
             images: proxied.images || [],
-            trailerUrl: str(proxied.trailerUrl),
-            trailerKind: str(proxied.trailerKind),
+            trailerUrl: proxyTrailer.url,
+            trailerKind: proxyTrailer.kind,
             media: "avbase-proxy"
           };
         }
