@@ -303,7 +303,7 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
             '${localStorage.isNotEmpty ? '、${localStorage.length} 个登录令牌' : ''}'
             '和浏览器 UA'
             '${bridged ? '，并已启用浏览器桥接抓页' : ''}。'
-            '${probeState == 'authed' ? '已确认登录状态。' : probeState == 'unknown' ? '但未能确认登录状态，请打开一部作品详情查看诊断信息。' : ''}'
+            '${probeState == 'authed' ? '已确认登录状态。' : probeState == 'unknown' ? '但未能确认登录状态，请打开一部作品详情确认。' : ''}'
             '可以返回模块正常使用了。',
           );
         });

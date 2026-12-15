@@ -1478,35 +1478,6 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                     label: Text(zh('预告片')),
                   ),
                 ],
-                // fix18 診斷區：封面／預告片掣下面即刻顯示，
-                // 用戶截圖頂部就包含到（來源域名／頁面登入
-                // 狀態／直鏈有冇抽到／保存 Cookie 數目）。
-                // 只顯示分類同數目，唔顯示 Cookie 內容。
-                if (javbusDiagnosticLines(drama.diagnostic).isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (final line in javbusDiagnosticLines(
-                          drama.diagnostic,
-                        ))
-                          Text(
-                            line,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
                 if (drama.images.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(
