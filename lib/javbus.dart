@@ -2013,6 +2013,13 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     'network' => 'JavDB 网络失败',
     _ => '',
   };
+  final api = switch (fields['api']) {
+    'ok' => '自家 API 已取得',
+    'geo' => '自家 API 出口受地区限制',
+    'geo-direct-trailer' => '自家 API 出口受地区限制，预告片由直连补上',
+    'ok-direct-trailer' => '自家 API 已取得，预告片由直连补上',
+    _ => '',
+  };
   final cookies = fields['cookies'] ?? '0';
   final expired = fields['expired'] == '1';
   return [
@@ -2025,6 +2032,7 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     zh('已保存 Cookie：$cookies 个${expired ? '（已标记过期）' : ''}'),
     zh('浏览器 UA：${fields['ua'] == '1' ? '已保存' : '未保存'}'),
     zh('详情缓存：${fields['cache'] == '1' ? '命中缓存' : '实时取得'}'),
+    if (api.isNotEmpty) zh('数据通道：$api'),
     if (fail.isNotEmpty) zh('JavDB 失败原因：$fail'),
     zh('剧照：${fields['stills'] ?? '0'} 张'),
   ];

@@ -647,7 +647,7 @@ function catalogPath(page, category) {
   return null;
 }
 
-function catalogPage(page, category) {
+function catalogPageDirect(page, category) {
   var current = page > 0 ? Math.floor(page) : 1;
   var dbTarget = dbCatalogPath(current, category);
   if (dbTarget) {
@@ -699,7 +699,7 @@ function catalogPage(page, category) {
   return { items: items, hasMore: !target.single && items.length > 0 && hasNext(html) };
 }
 
-function search(page, query) {
+function searchDirect(page, query) {
   var current = page > 0 ? Math.floor(page) : 1;
   var q = str(query).trim();
   if (!q) {
@@ -732,7 +732,7 @@ function search(page, query) {
   return { items: items, hasMore: items.length > 0 && hasNext(html) };
 }
 
-function detail(sourceId) {
+function detailDirect(sourceId) {
   var sid = str(sourceId).trim();
   if (!sid) {
     throw new Error("JavBus 条目 ID 为空");
@@ -1588,7 +1588,7 @@ function dbProbeExpired() {
   }
 }
 
-function account(command, payload) {
+function accountDirect(command, payload) {
   var cmd = str(command).trim();
   if (cmd === "setCookies") {
     var cookie = str(payload && payload.cookie).trim();
@@ -3235,3 +3235,209 @@ function applyOfficialMedia(sid, parsed) {
     // 官網探測失敗靜默跌返現有來源，唔阻詳情。
   }
 }
+
+// ---------- 自家中間層 API（fix18，用戶批准） ----------
+// App 先行自家 API（sync.happyav.eu.org/javdb/*，經現有
+// Cloudflare Tunnel 去 Oracle 細機中間層）：伺服器代攞
+// JavDB/JavBus 網頁版、解析、快取（匿名共用、登入按帳號
+// 分開），登入 cookie 加密存伺服器綁 Hopeapp 同步帳號。
+// API 唔通／回錯／未贊助一律跌返上面直連邏輯，唔成版死。
+// 中間層自己跑同一份 main.js 時 host.isMiddleware=true，
+// apiCall 直接停用，唔會遞迴打返自己。token 由 Dart 經
+// account("setApiToken") 交入本機 state（只存本機、唔同步），
+// 係第一方內建源先有呢條路，用戶模組攞唔到。
+function apiLoad() {
+  if (host.isMiddleware) return null;
+  try {
+    var raw = host.loadState ? host.loadState("api") : "";
+    var data = raw ? JSON.parse(raw) : null;
+    if (data && str(data.token).trim() && str(data.serverUrl).trim()) {
+      return {
+        token: str(data.token).trim(),
+        serverUrl: str(data.serverUrl).trim().replace(/\/+$/, "")
+      };
+    }
+  } catch (error) {}
+  return null;
+}
+
+function apiCall(path, body) {
+  var api = apiLoad();
+  if (!api) return null;
+  var res = host.fetch({
+    method: "POST",
+    url: api.serverUrl + path,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + api.token,
+      "User-Agent": USER_AGENT
+    },
+    body: JSON.stringify(body || {}),
+    timeoutMs: 30000,
+    limit: 4 * 1024 * 1024,
+    anyStatus: true
+  });
+  var data = null;
+  try { data = JSON.parse(str(res && res.body)); } catch (error) {}
+  if (!res || Number(res.status) !== 200 || !data || data.error) {
+    var failure = new Error(
+      "javdb api " + Number(res && res.status) +
+      (data && data.error ? ": " + str(data.error) : ""));
+    failure.apiStatus = Number(res && res.status) || 0;
+    failure.apiError = data && data.error ? str(data.error) : "";
+    throw failure;
+  }
+  return data;
+}
+
+function catalogPage(page, category) {
+  try {
+    var data = apiCall("/javdb/catalog", {
+      page: page > 0 ? Math.floor(page) : 1,
+      category: str(category)
+    });
+    if (data && Array.isArray(data.items)) {
+      // 登入專屬分類 API 回空（伺服器出口限制／未登入）唔好
+      // 當真空列表：跌返直連用本機 cookie 再試。
+      if (data.items.length === 0 && dbLoginRequiredCategory(category)) {
+        throw new Error("javdb api empty login category");
+      }
+      return { items: data.items, hasMore: data.hasMore === true };
+    }
+  } catch (error) {
+    // 跌返直連（API 唔通唔成版死）。
+  }
+  return catalogPageDirect(page, category);
+}
+
+function search(page, query) {
+  try {
+    var data = apiCall("/javdb/search", {
+      page: page > 0 ? Math.floor(page) : 1,
+      query: str(query)
+    });
+    if (data && Array.isArray(data.items) &&
+        (data.items.length > 0 || page > 1)) {
+      return { items: data.items, hasMore: data.hasMore === true };
+    }
+    if (data && Array.isArray(data.items) && !str(query).trim()) {
+      return { items: [], hasMore: false };
+    }
+  } catch (error) {}
+  return searchDirect(page, query);
+}
+
+function detail(sourceId) {
+  var apiDetail = null;
+  var apiMeta = null;
+  try {
+    var data = apiCall("/javdb/detail", { sourceId: str(sourceId) });
+    if (data && data.drama && typeof data.drama === "object") {
+      apiDetail = data;
+      apiMeta = data.apiMeta || null;
+    }
+  } catch (error) {}
+  if (!apiDetail) return detailDirect(sourceId);
+  var drama = apiDetail.drama;
+  var apiTag = apiMeta && apiMeta.geoBlocked ? "geo" : "ok";
+  if (drama.trailerUrl) {
+    drama.diagnostic = str(drama.diagnostic) +
+      (drama.diagnostic ? ";" : "") + "api=" + apiTag;
+    return {
+      drama: drama,
+      cast: Array.isArray(apiDetail.cast) ? apiDetail.cast : [],
+      chapters: []
+    };
+  }
+  // API 詳情冇預告片（伺服器出口地區限制／匿名）：直連再試
+  // 一次補預告片／劇照，欄位保留 API 版；直連失敗照出 API 版。
+  try {
+    var direct = detailDirect(sourceId);
+    if (direct && direct.drama) {
+      if (direct.drama.trailerUrl) {
+        drama.trailerUrl = direct.drama.trailerUrl;
+        apiTag += "-direct-trailer";
+      }
+      if (Array.isArray(direct.drama.images) &&
+          direct.drama.images.length >
+            (Array.isArray(drama.images) ? drama.images.length : 0)) {
+        drama.images = direct.drama.images;
+      }
+      if ((!drama.cast || drama.cast.length === 0) &&
+          direct.drama.cast && direct.drama.cast.length > 0) {
+        drama.cast = direct.drama.cast;
+      }
+    }
+  } catch (error) {}
+  drama.diagnostic = str(drama.diagnostic) +
+    (drama.diagnostic ? ";" : "") + "api=" + apiTag;
+  return {
+    drama: drama,
+    cast: Array.isArray(apiDetail.cast) && apiDetail.cast.length > 0
+      ? apiDetail.cast : (drama.cast || []),
+    chapters: []
+  };
+}
+
+function account(command, payload) {
+  var cmd = str(command).trim();
+  if (cmd === "setApiToken") {
+    if (host.isMiddleware) return { ok: false };
+    var token = str(payload && payload.token).trim();
+    var serverUrl = str(payload && payload.serverUrl).trim();
+    try {
+      if (host.saveState) {
+        host.saveState("api", token && serverUrl
+          ? JSON.stringify({ token: token, serverUrl: serverUrl }) : "");
+      }
+    } catch (error) {}
+    return { ok: true, apiConfigured: !!(token && serverUrl) };
+  }
+  if (cmd === "setCookies") {
+    // 本機先保存＋探測（用戶網絡探測先有意義）；探測拒絕
+    // 唔全 cookie 時直接 throw，唔上傳壞 cookie 去伺服器。
+    var saved = accountDirect(command, payload);
+    var apiSaved = false;
+    try {
+      var uploaded = apiCall("/javdb/account", {
+        command: "setCookies",
+        payload: {
+          cookie: str(payload && payload.cookie),
+          ua: str(payload && payload.ua)
+        }
+      });
+      apiSaved = !!(uploaded && uploaded.loggedIn);
+    } catch (error) {}
+    saved.apiSaved = apiSaved;
+    return saved;
+  }
+  if (cmd === "clearCookies" || cmd === "logout") {
+    var cleared = accountDirect(command, payload);
+    var apiCleared = false;
+    try {
+      var remote = apiCall("/javdb/account", {
+        command: "clearCookies", payload: {}
+      });
+      apiCleared = !!(remote && remote.loggedIn === false);
+    } catch (error) {}
+    cleared.apiCleared = apiCleared;
+    return cleared;
+  }
+  // status：本機＋伺服器合併（另一部裝置保存嘅登入都認）。
+  var status = accountDirect(command, payload);
+  try {
+    var remoteStatus = apiCall("/javdb/account", {
+      command: "", payload: {}
+    });
+    if (remoteStatus) {
+      status.apiLoggedIn = remoteStatus.loggedIn === true;
+      status.apiExpired = remoteStatus.expired === true;
+      if (remoteStatus.loggedIn === true && !status.loggedIn) {
+        status.loggedIn = true;
+        status.expired = false;
+      }
+    }
+  } catch (error) {}
+  return status;
+}
+

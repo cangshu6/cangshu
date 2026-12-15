@@ -46,7 +46,9 @@ func javBusModule() (*jsModule, error) {
 			"www.1pondo.tv", "smovie.1pondo.tv",
 			// fix13 無碼分流補 10musume／pacopacomama。
 			"www.10musume.com", "smovie.10musume.com",
-			"www.pacopacomama.com", "smovie.pacopacomama.com"},
+			"www.pacopacomama.com", "smovie.pacopacomama.com",
+			// fix18 自家中間層 API（sync 域名 /javdb/* 路由代理）。
+			"sync.happyav.eu.org"},
 		Capabilities: []string{"search", "metadata", "account"},
 		// 登入跟其他模組同一套申報（fix14）：browser 手動保存
 		// （用戶喺 WebView 登入 JavDB 後撳保存，cookie 經

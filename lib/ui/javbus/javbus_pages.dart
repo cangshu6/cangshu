@@ -50,6 +50,24 @@ bool javbusGateOpen(LocalStore store) => javbusVisible(
   showAdultContent: store.showAdultContent,
 );
 
+/// 將 Hopeapp 同步 token 交俾日本AV內建 JS（fix18 自家中間層）：
+/// JS 先行 sync 域名 /javdb/* API（伺服器代攞資料＋快取＋
+/// 登入 cookie 綁同步帳號），API 唔通跌返直連。token 只存
+/// 本機模組 state、唔同步；未登入同步帳號就清走，JS 自動
+/// 行直連。失敗靜默，唔阻列表／詳情。
+Future<void> syncJavbusApiToken(BuildContext context, LocalStore store) async {
+  try {
+    await AppScope.of(context).repository.sourceAccount(
+      javbusSourceId,
+      'setApiToken',
+      {
+        'token': store.syncState.token,
+        'serverUrl': store.syncState.serverUrl,
+      },
+    );
+  } catch (_) {}
+}
+
 Drama _actressDrama(String id, String name, String avatar) => Drama(
   id: '$javbusSourceId:actress:$id',
   source: javbusSourceId,
@@ -690,6 +708,8 @@ class _JavbusPageState extends State<JavbusPage> {
   Future<void> _refreshLoginStatus() async {
     var loggedIn = widget.store.loginSavedAt(javbusSourceId) != null;
     var expired = false;
+    await syncJavbusApiToken(context, widget.store);
+    if (!mounted) return;
     try {
       final result = await AppScope.of(
         context,
@@ -1138,6 +1158,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
   Future<void> _load() async {
     for (var attempt = 0; ; attempt++) {
       try {
+        await syncJavbusApiToken(context, widget.store);
+        if (!mounted) return;
         final detail = await AppScope.of(
           context,
         ).repository.detail(widget.drama);

@@ -32,7 +32,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		t.Fatalf("descriptor = %+v", descriptor)
 	}
 	hosts := strings.Join(descriptor.Hosts, ",")
-	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com" {
+	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com,sync.happyav.eu.org" {
 		t.Fatalf("hosts = %q", hosts)
 	}
 	// source list：tabOnly json 標記 + origin builtin + search/metadata。
