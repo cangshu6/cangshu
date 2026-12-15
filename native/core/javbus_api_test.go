@@ -163,13 +163,11 @@ func TestJavBusAPIChannelAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid181.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("merged trailer = %q", detail.TrailerURL)
 	}
-	if !strings.Contains(detail.Diagnostic, "api=geo-direct") ||
-		!strings.Contains(detail.Diagnostic, "source=javdb.com") ||
-		!strings.Contains(detail.Diagnostic, "attempts=javdb.com-authed") ||
-		!strings.Contains(detail.Diagnostic, "probe=authed") {
+	if !strings.Contains(detail.Diagnostic, "api=geo") ||
+		!strings.Contains(detail.Diagnostic, "media=pending") {
 		t.Fatalf("diagnostic = %q", detail.Diagnostic)
 	}
 	if NativeDiagnostic(detail.Diagnostic) != detail.Diagnostic {

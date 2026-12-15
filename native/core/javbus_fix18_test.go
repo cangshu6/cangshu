@@ -164,7 +164,7 @@ func TestJavBusFix18DetailDiagnosticAuthedPage(t *testing.T) {
 		t.Fatalf("vid181 detail err = %v", err)
 	}
 	// 容器 data-src 直鏈要抽到，預告片掣先出。
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid181.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("vid181 trailer = %q", detail.TrailerURL)
 	}
 	// 劇照頭張唔可以係封面（預告片格 covers 縮圖唔入劇照）。
@@ -172,7 +172,7 @@ func TestJavBusFix18DetailDiagnosticAuthedPage(t *testing.T) {
 		t.Fatalf("vid181 stills = %v cover = %q", detail.Images, detail.Cover)
 	}
 	for _, want := range []string{
-		"source=javdb.com", "page=authed", "trailer=page",
+		"source=javdb.com", "page=authed", "trailer=none",
 		"tile=authed", "box=1", "cookies=3", "expired=0",
 		"ua=1", "cache=0", "fail=none", "stills=2",
 	} {

@@ -3,24 +3,327 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 )
 
-// fix23：來源切換（avbase／JavDB）後目錄快取跨模式污染。
-// fix22 真機實證：開過 JavDB 頁再切返 avbase，畫面仍出
-// JavDB 內容。根因係 Go 目錄快取 key 只分站源＋分類、
-// 唔分模式，nativeCatalog 第一頁 fresh 命中直接回舊模式
-// 列表；fix22 測試只驗 provider/JS 層，冇行 engine 快取
-// 路徑所以捉唔到。呢度全部經 engine nativeCatalog／
-// sourceAccount／nativeCategories 真路徑驗，唔淨驗 JS。
+// fix23：JavDB 主路（列表／詳情／女優／排行榜回復），
+// 封面劇照查 avbase 官網無水印圖，預告片 JavTrailers／
+// MGS，唔用 JavDB 登入預告；fix22 avbase 模式舊狀態同
+// 目錄快取升級首次入 tab 清走。mock 形態跟 2026-12-15
+// Oracle 第二部機實測：avbase 搜尋 works[].prefix/
+// work_id/products[0].image_url、詳情 /works/<prefix>:
+// <番號> sample_image_urls jp 圖。
+type javbusFix23Host struct {
+	moduleTestHost
+	avBlocked bool
+}
 
-func javbusFix23Engine(t *testing.T, mode string) (*nativeEngine, *javbusFix22Host) {
+func javbusFix23Page(props map[string]any) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"props": map[string]any{"pageProps": props},
+	})
+	return []byte(`<html><head><script id="__NEXT_DATA__" ` +
+		`type="application/json">` + string(raw) +
+		`</script></head><body></body></html>`)
+}
+
+func javbusFix23Work(prefix, workID, productID, source, cover string) map[string]any {
+	return map[string]any{
+		"id": 1, "prefix": prefix, "work_id": workID, "title": "作品",
+		"products": []any{map[string]any{
+			"id": 21, "product_id": productID, "source": source,
+			"title": "作品", "image_url": cover,
+			"sample_image_urls": []any{
+				map[string]any{
+					"s": "https://pics.dmm.co.jp/digital/video/" +
+						productID + "/" + productID + "-1.jpg",
+					"l": "https://pics.dmm.co.jp/digital/video/" +
+						productID + "/" + productID + "jp-1.jpg",
+				},
+				map[string]any{
+					"l": "https://pics.dmm.co.jp/digital/video/" +
+						productID + "/" + productID + "jp-2.jpg",
+				},
+			},
+		}},
+	}
+}
+
+func (host *javbusFix23Host) Fetch(
+	_ context.Context, request HTTPRequest,
+) (HTTPResponse, error) {
+	host.requests = append(host.requests, request)
+	url := request.URL
+	switch {
+	case strings.Contains(url, "media.javtrailers.com"):
+		if strings.Contains(url, "/midv00001/playlist.m3u8") {
+			return HTTPResponse{Status: 200, Body: []byte(
+				"#EXTM3U\n#EXTINF:6,\nseg-1.ts\n")}, nil
+		}
+		if strings.Contains(url, "/midv00001/seg-1.ts") {
+			return HTTPResponse{Status: 206, Body: []byte("x")}, nil
+		}
+		return HTTPResponse{Status: 404}, errors.New("HTTP 404")
+	case strings.Contains(url, "sync.happyav.eu.org/avbase/trailer"):
+		raw, _ := json.Marshal(map[string]any{
+			"trailerUrl": "https://sample.mgstage.com/sample/" +
+				"prestige/abw/001/abw-001_sample.ism/request?pid=x",
+		})
+		return HTTPResponse{Status: 200, Body: raw}, nil
+	case strings.Contains(url, "sample.mgstage.com"):
+		return HTTPResponse{Status: 206, Body: []byte("x")}, nil
+	case strings.Contains(url, "avbase.net/works?q=MIDV-001"):
+		if host.avBlocked {
+			return HTTPResponse{Status: 403,
+				Body: []byte("Just a moment...")}, nil
+		}
+		return HTTPResponse{Status: 200, Body: javbusFix23Page(
+			map[string]any{"works": []any{javbusFix23Work(
+				"moodyz", "MIDV-001", "midv00001", "fanza",
+				"https://awsimgsrc.dmm.co.jp/pics_dig/digital/"+
+					"video/midv00001/midv00001pl.jpg")},
+				"total": 1, "page": 1})}, nil
+	case strings.Contains(url, "avbase.net/works/moodyz:MIDV-001"):
+		return HTTPResponse{Status: 200, Body: javbusFix23Page(
+			map[string]any{"work": javbusFix23Work(
+				"moodyz", "MIDV-001", "midv00001", "fanza",
+				"https://awsimgsrc.dmm.co.jp/pics_dig/digital/"+
+					"video/midv00001/midv00001pl.jpg")})}, nil
+	case strings.Contains(url, "avbase.net/works?q=ABW-001"):
+		return HTTPResponse{Status: 200, Body: javbusFix23Page(
+			map[string]any{"works": []any{javbusFix23Work(
+				"prestige", "ABW-001", "118abw00001", "mgstage",
+				"https://image.mgstage.com/images/prestige/"+
+					"abw/001/pb_e_abw-001.jpg")},
+				"total": 1, "page": 1})}, nil
+	case strings.Contains(url, "avbase.net/works/prestige:ABW-001"):
+		return HTTPResponse{Status: 200, Body: javbusFix23Page(
+			map[string]any{"work": javbusFix23Work(
+				"prestige", "ABW-001", "118abw00001", "mgstage",
+				"https://image.mgstage.com/images/prestige/"+
+					"abw/001/pb_e_abw-001.jpg")})}, nil
+	case strings.Contains(url, "avbase.net/works?q="):
+		// 其他番號 avbase 查唔到：回空，跌返後備圖。
+		return HTTPResponse{Status: 200, Body: javbusFix23Page(
+			map[string]any{"works": []any{}, "total": 0, "page": 1})}, nil
+	case strings.Contains(url, "/v/vidmidv"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			javbusFix21Detail("MIDV-001", "vidmidv",
+				`<div id="preview-video-box"><video `+
+					`src="https://h1.example.test/preview_videos/`+
+					`midv.mp4/index.m3u8"></video></div>`))}, nil
+	case strings.Contains(url, "/v/vidabw"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			javbusFix21Detail("ABW-001", "vidabw", ""))}, nil
+	case strings.Contains(url, "javdb") && strings.Contains(url, "/censored"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			javbusFix21List("cen", 1, 24))}, nil
+	case strings.Contains(url, "/searchstar/"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<div id="waterfall"><a class="avatar-box" ` +
+				`href="https://www.javbus.com/star/abc123">` +
+				`<img src="https://www.javbus.com/pics/actress/` +
+				`abc123_a.jpg" title="夢見るぅ">` +
+				`<date>夢見るぅ</date></a></div>`)}, nil
+	case strings.Contains(url, "/star/abc123"):
+		return HTTPResponse{Status: 200, Body: []byte(
+			`<div id="waterfall"><a class="movie-box" ` +
+				`href="https://www.javbus.com/MIDV-001">` +
+				`<img src="https://www.javbus.com/pics/thumb/` +
+				`midv.jpg" title="t"><date>MIDV-001</date>` +
+				`<date>2021-11-12</date></a></div>`)}, nil
+	}
+	return HTTPResponse{Status: 404}, errors.New("HTTP 404")
+}
+
+func javbusFix23Provider(t *testing.T, host *javbusFix23Host) Provider {
 	t.Helper()
-	host := &javbusFix22Host{}
+	if host.state == nil {
+		host.state = map[string][]byte{}
+	}
+	token, _ := json.Marshal(map[string]string{
+		"token": "test-token", "serverUrl": "https://sync.happyav.eu.org",
+	})
+	host.state["module-javbus-api"] = token
+	module, err := javBusModule()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return module.provider(host)
+}
+
+func javbusFix23Avmedia(
+	t *testing.T, provider Provider, code string,
+) map[string]any {
+	t.Helper()
+	account, ok := provider.(AccountProvider)
+	if !ok {
+		t.Fatal("provider has no account")
+	}
+	result, err := account.Account(context.Background(), "avmedia",
+		json.RawMessage(`{"code":"`+code+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
+// 詳情先出 JavDB 資料（media=pending），背景 avmedia
+// 後補 avbase 官網封面劇照＋JavTrailers 預告，JavDB
+// 登入預告直鏈唔用；第二次開快取即出。
+func TestJavBusFix23DetailAvbaseMediaJavTrailers(t *testing.T) {
+	host := &javbusFix23Host{}
+	provider := javbusFix23Provider(t, host)
+	detail, _, err := provider.Detail(
+		context.Background(), "MIDV-001|v:vidmidv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.Diagnostic, "media=pending") ||
+		detail.TrailerURL != "" {
+		t.Fatalf("first detail diagnostic=%q trailer=%q, "+
+			"want pending + no javdb trailer",
+			detail.Diagnostic, detail.TrailerURL)
+	}
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if !strings.Contains(media["cover"].(string), "midv00001pl.jpg") {
+		t.Fatalf("backfill cover = %v", media["cover"])
+	}
+	images, _ := media["images"].([]any)
+	if len(images) != 2 ||
+		!strings.Contains(images[0].(string), "midv00001jp-1.jpg") {
+		t.Fatalf("backfill images = %v", media["images"])
+	}
+	if !strings.Contains(media["trailerUrl"].(string),
+		"media.javtrailers.com") ||
+		media["trailerKind"] != "javtrailers" ||
+		media["media"] != "avbase" {
+		t.Fatalf("backfill media = %v", media)
+	}
+	// 第二次開詳情：快取即出官網圖＋預告掣。
+	detail2, _, err := provider.Detail(
+		context.Background(), "MIDV-001|v:vidmidv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover, _ := detail2.Cover.(string)
+	if !strings.Contains(cover, "midv00001pl.jpg") ||
+		len(detail2.Images) != 2 ||
+		!strings.Contains(detail2.TrailerURL, "media.javtrailers.com") ||
+		!strings.Contains(detail2.Diagnostic, "media=avbase") {
+		t.Fatalf("cached detail cover=%q images=%v trailer=%q diag=%q",
+			cover, detail2.Images, detail2.TrailerURL,
+			detail2.Diagnostic)
+	}
+}
+
+// MGS 系：JavTrailers 404 跌 MGS 查鏈，封面 image.mgstage。
+func TestJavBusFix23DetailMgsTrailer(t *testing.T) {
+	host := &javbusFix23Host{}
+	provider := javbusFix23Provider(t, host)
+	detail, _, err := provider.Detail(
+		context.Background(), "ABW-001|v:vidabw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = detail
+	media := javbusFix23Avmedia(t, provider, "ABW-001")
+	if !strings.Contains(media["cover"].(string), "image.mgstage.com") {
+		t.Fatalf("backfill cover = %v, want mgstage official",
+			media["cover"])
+	}
+	if !strings.Contains(media["trailerUrl"].(string),
+		"sample.mgstage.com") || media["trailerKind"] != "mgs" {
+		t.Fatalf("backfill media = %v", media)
+	}
+}
+
+// avbase 被擋（403 挑戰）：跌返 JavDB 圖，詳情照出、
+// 預告探測唔到唔出死掣，唔出錯圖。
+func TestJavBusFix23AvbaseBlockedFallsBack(t *testing.T) {
+	host := &javbusFix23Host{avBlocked: true}
+	provider := javbusFix23Provider(t, host)
+	detail, _, err := provider.Detail(
+		context.Background(), "MIDV-001|v:vidmidv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover, _ := detail.Cover.(string)
+	if !strings.Contains(cover, "c0.jdbstatic.com") {
+		t.Fatalf("cover = %q, want javdb fallback", cover)
+	}
+	if len(detail.Images) == 0 {
+		t.Fatalf("images empty, want javdb stills fallback")
+	}
+	// 後補被擋：media=fallback，JavTrailers cid 構造
+	// 探測照行（midv00001 命中）。
+	media := javbusFix23Avmedia(t, provider, "MIDV-001")
+	if media["media"] != "fallback" ||
+		!strings.Contains(media["trailerUrl"].(string),
+			"media.javtrailers.com") {
+		t.Fatalf("backfill media = %v", media)
+	}
+}
+
+// 列表：JavDB 主路照行；avmedia 快取有官網封面就換圖，
+// 冇快取唔打 avbase 網絡（唔逐張爆打）。
+func TestJavBusFix23CatalogJavdbAndCachedCover(t *testing.T) {
+	host := &javbusFix23Host{}
+	provider := javbusFix23Provider(t, host)
+	cache, _ := json.Marshal(map[string]any{
+		"CEN-001": map[string]any{
+			"cover": "https://pics.dmm.co.jp/digital/video/" +
+				"1cen00001/1cen00001pl.jpg",
+			"images": []string{}, "products": []any{},
+			"at": time.Now().UnixMilli(),
+		},
+	})
+	host.state["module-javbus-avmedia"] = cache
+	// state key 前綴由核心加；provider 建立後再寫要經
+	// host.state 同一份 map，JS loadState 即時讀。
+	items, _, err := provider.CatalogPage(
+		context.Background(), 1, "censored")
+	if err != nil || len(items) != 24 {
+		t.Fatalf("items=%d err=%v", len(items), err)
+	}
+	cover, _ := items[0].Cover.(string)
+	if !strings.Contains(cover, "1cen00001pl.jpg") {
+		t.Fatalf("list cover = %q, want cached official", cover)
+	}
+	for _, request := range host.requests {
+		if strings.Contains(request.URL, "avbase.net") {
+			t.Fatalf("catalog should not fetch avbase: %s", request.URL)
+		}
+	}
+}
+
+// 舊 av- 追蹤 id：解碼名對返 JavBus star，作品列表照出。
+func TestJavBusFix23LegacyAvFollow(t *testing.T) {
+	host := &javbusFix23Host{}
+	provider := javbusFix23Provider(t, host)
+	// 夢見るぅ base64url
+	encoded := "5aSi6KaL44KL44GF"
+	items, _, err := provider.CatalogPage(
+		context.Background(), 1, "star:av-"+encoded)
+	if err != nil || len(items) != 1 || items[0].Remark != "MIDV-001" {
+		t.Fatalf("legacy follow works=%v err=%v", items, err)
+	}
+}
+
+// 升級清除：legacyCachePurgeInit 清目錄快取＋舊模式
+// state，只清一次，第二次唔清新快取。
+func TestJavBusFix23LegacyCachePurgeOnce(t *testing.T) {
+	host := &javbusFix23Host{}
 	host.state = map[string][]byte{
-		"module-javbus-sourceMode": []byte(mode),
+		"module-javbus-sourceMode": []byte("avbase"),
 	}
 	module, err := javBusModule()
 	if err != nil {
@@ -32,158 +335,46 @@ func javbusFix23Engine(t *testing.T, mode string) (*nativeEngine, *javbusFix22Ho
 	t.Cleanup(func() { Unregister(javBusSourceID) })
 	data := t.TempDir()
 	engine := &nativeEngine{
-		downloader:      &Downloader{cfg: Config{dataDir: data}},
-		directory:       data,
-		cacheDirectory:  t.TempDir(),
-		catalogs:        map[string][]LibraryDrama{},
-		catalogStates:   map[string]nativeCatalogState{},
-		categoryOptions: map[string][]Category{},
+		downloader:       &Downloader{cfg: Config{dataDir: data}},
+		directory:        data,
+		cacheDirectory:   t.TempDir(),
+		catalogs:         map[string][]LibraryDrama{},
+		catalogStates:    map[string]nativeCatalogState{},
+		categoryOptions:  map[string][]Category{},
 		categoryVersions: map[string]string{},
 	}
-	// 真 app 入 tab 先經 sourceAccount 查狀態，provider
-	// 已建立（validCategory 靠 active provider）；測試照做。
 	if _, ok := engine.downloader.provider(javBusSourceID); !ok {
 		t.Fatal("javbus provider missing")
 	}
-	return engine, host
-}
-
-func javbusFix23Catalog(t *testing.T, engine *nativeEngine, category string) nativeCatalogResult {
-	t.Helper()
-	result, err := engine.nativeCatalog(context.Background(), nativeInput{
-		Source: javBusSourceID, Category: category, Page: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
+	engine.catalogs["javbus|censored"] = []LibraryDrama{
+		{Remark: "MIDV-001"},
 	}
-	return result
-}
-
-func javbusFix23Switch(t *testing.T, engine *nativeEngine, mode string) {
-	t.Helper()
-	payload, _ := json.Marshal(map[string]string{"mode": mode})
+	engine.catalogs["other|censored"] = []LibraryDrama{
+		{Remark: "KEEP-001"},
+	}
 	if _, err := engine.sourceAccount(context.Background(),
-		javBusSourceID, "setSourceMode", payload); err != nil {
+		javBusSourceID, "legacyCachePurgeInit", nil); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func javbusFix23Remarks(result nativeCatalogResult) string {
-	remarks := make([]string, 0, len(result.Items))
-	for _, item := range result.Items {
-		remarks = append(remarks, item.Remark)
+	if len(engine.catalogs["javbus|censored"]) != 0 {
+		t.Fatalf("stale catalog not purged: %v", engine.catalogs)
 	}
-	return strings.Join(remarks, ",")
-}
-
-// JavDB 模式載入 censored 入快取 → 切 avbase → 再載入
-// censored 第一頁，唔可以回 JavDB 快取條目。
-func TestJavBusFix23SwitchJavdbToAvbaseNoStaleCatalog(t *testing.T) {
-	engine, _ := javbusFix23Engine(t, "javdb")
-	first := javbusFix23Catalog(t, engine, "censored")
-	if len(first.Items) != 24 || !strings.Contains(
-		javbusFix23Remarks(first), "CEN-001") {
-		t.Fatalf("javdb page = %d items %q",
-			len(first.Items), javbusFix23Remarks(first))
+	if len(engine.catalogs["other|censored"]) != 1 {
+		t.Fatalf("other source catalog purged: %v", engine.catalogs)
 	}
-	javbusFix23Switch(t, engine, "avbase")
-	second := javbusFix23Catalog(t, engine, "censored")
-	remarks := javbusFix23Remarks(second)
-	if strings.Contains(remarks, "CEN-") ||
-		!strings.Contains(remarks, "MIDV-001") ||
-		!strings.Contains(remarks, "LUXU-1514") {
-		t.Fatalf("avbase page after switch = %d items %q, "+
-			"want avbase items only", len(second.Items), remarks)
+	if string(host.state["module-javbus-sourceMode"]) != "" {
+		t.Fatalf("sourceMode state = %q, want cleared",
+			host.state["module-javbus-sourceMode"])
 	}
-}
-
-// 反方向：avbase 載入入快取 → 切 JavDB → 唔可以回
-// avbase 快取條目。
-func TestJavBusFix23SwitchAvbaseToJavdbNoStaleCatalog(t *testing.T) {
-	engine, _ := javbusFix23Engine(t, "avbase")
-	first := javbusFix23Catalog(t, engine, "censored")
-	if !strings.Contains(javbusFix23Remarks(first), "MIDV-001") {
-		t.Fatalf("avbase page = %q", javbusFix23Remarks(first))
+	engine.catalogs["javbus|censored"] = []LibraryDrama{
+		{Remark: "CEN-001"},
 	}
-	javbusFix23Switch(t, engine, "javdb")
-	second := javbusFix23Catalog(t, engine, "censored")
-	remarks := javbusFix23Remarks(second)
-	if len(second.Items) != 24 ||
-		strings.Contains(remarks, "MIDV-001") ||
-		strings.Contains(remarks, "LUXU-1514") ||
-		!strings.Contains(remarks, "CEN-001") {
-		t.Fatalf("javdb page after switch = %d items %q, "+
-			"want javdb items only", len(second.Items), remarks)
-	}
-}
-
-// categories() 內容跟模式走（avbase 只有番號／女優），
-// nativeCategories 快取唔可以跨模式回舊分類。
-func TestJavBusFix23SwitchCategoriesFollowMode(t *testing.T) {
-	engine, _ := javbusFix23Engine(t, "javdb")
-	categories, err := engine.nativeCategories(
-		context.Background(), javBusSourceID, false)
-	if err != nil {
+	if _, err := engine.sourceAccount(context.Background(),
+		javBusSourceID, "legacyCachePurgeInit", nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(categories) < 3 {
-		t.Fatalf("javdb categories = %+v", categories)
-	}
-	javbusFix23Switch(t, engine, "avbase")
-	categories, err = engine.nativeCategories(
-		context.Background(), javBusSourceID, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(categories) != 2 || categories[0].ID != "censored" ||
-		categories[1].ID != "actresses" {
-		t.Fatalf("avbase categories after switch = %+v", categories)
-	}
-	javbusFix23Switch(t, engine, "javdb")
-	categories, err = engine.nativeCategories(
-		context.Background(), javBusSourceID, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(categories) < 3 {
-		t.Fatalf("javdb categories after switch back = %+v", categories)
-	}
-}
-
-// 切換只清日本AV自己嘅快取，其他站源目錄唔受影響
-// （首次入 tab 寫預設 avbase 都行 setSourceMode）。
-func TestJavBusFix23SwitchKeepsOtherSourceCache(t *testing.T) {
-	engine, _ := javbusFix23Engine(t, "javdb")
-	engine.catalogs["othersource|censored"] = []LibraryDrama{
-		{ID: "othersource:ABC-001", Source: "othersource"},
-	}
-	engine.catalogStates["othersource|censored"] = nativeCatalogState{
-		Page: 1, HasMore: true, UpdatedAt: time.Now(),
-	}
-	// 其他日本AV分類快取（女優／排行榜／tag／女優作品／
-	// 篩選後綴）同屬 javbus| 前綴，切換要一併清走。
-	for _, key := range []string{
-		"javbus|actresses", "javbus|rank:daily",
-		"javbus|genre:1", "javbus|star:abc",
-		"javbus|censored|f:sort=date", "javbus",
-	} {
-		engine.catalogs[key] = []LibraryDrama{{ID: "javbus:X-001"}}
-		engine.catalogStates[key] = nativeCatalogState{
-			Page: 1, HasMore: true, UpdatedAt: time.Now(),
-		}
-	}
-	_ = javbusFix23Catalog(t, engine, "censored")
-	javbusFix23Switch(t, engine, "avbase")
-	for key := range engine.catalogs {
-		if key == "javbus" || strings.HasPrefix(key, "javbus|") {
-			t.Fatalf("javbus catalog cache %q not cleared", key)
-		}
-	}
-	if len(engine.catalogs["othersource|censored"]) != 1 {
-		t.Fatalf("other source cache cleared: %+v", engine.catalogs)
-	}
-	if _, ok := engine.catalogs["javbus|censored"]; ok {
-		t.Fatalf("javbus catalog cache not cleared: %+v",
-			engine.catalogs["javbus|censored"])
+	if len(engine.catalogs["javbus|censored"]) != 1 {
+		t.Fatalf("second purge cleared fresh catalog: %v",
+			engine.catalogs)
 	}
 }

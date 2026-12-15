@@ -137,7 +137,7 @@ func TestJavBusFix17IncompleteCookieRejectedAtSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vid171 detail err = %v", err)
 	}
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid171.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("vid171 trailer = %q", detail.TrailerURL)
 	}
 	// _l_0 係真劇照照保留（fix5 ZN3EA 實證）；預告片格
@@ -187,7 +187,7 @@ func TestJavBusFix17AnonymousCacheDoesNotPolluteLoggedIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("logged-in detail err = %v", err)
 	}
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid171.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("logged-in trailer = %q (anonymous cache pollution?)",
 			detail.TrailerURL)
 	}

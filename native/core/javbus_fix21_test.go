@@ -200,12 +200,13 @@ func TestJavBusFix21TrailerHLSContainerDataAttr(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
 	}
-	want := "https://h1.example.test/preview_videos/ab/vid211.mp4/index.m3u8?sign=abc&t=123"
-	if detail.TrailerURL != want {
-		t.Fatalf("trailer = %q, want %q", detail.TrailerURL, want)
+	// fix23：JavDB 登入預告唔再用，探測唔到 JavTrailers/
+	// MGS 就唔出掣（trailer 空）。
+	if detail.TrailerURL != "" {
+		t.Fatalf("trailer = %q, want empty (no javdb trailer)", detail.TrailerURL)
 	}
 	for _, token := range []string{
-		"page=authed", "trailer=page", "tile=authed", "box=1",
+		"page=authed", "trailer=none", "tile=authed", "box=1",
 	} {
 		if !strings.Contains(detail.Diagnostic, token) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, token)
@@ -225,9 +226,8 @@ func TestJavBusFix21TrailerHLSScriptJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
 	}
-	want := "https://h1.example.test/preview_videos/ab/vid212.mp4/index.m3u8?sign=s&t=9"
-	if detail.TrailerURL != want {
-		t.Fatalf("trailer = %q, want %q", detail.TrailerURL, want)
+	if detail.TrailerURL != "" {
+		t.Fatalf("trailer = %q, want empty (no javdb trailer)", detail.TrailerURL)
 	}
 	if len(detail.Images) == 0 || detail.Images[0] == detail.Cover {
 		t.Fatalf("stills = %v cover = %q", detail.Images, detail.Cover)

@@ -98,15 +98,19 @@ func TestJavBusFix11OfficialStillsAndTrailerGate(t *testing.T) {
 	}
 	// 預告片地區限制（海外 403）：劇照換官網 20 張，唔出死掣。
 	host := &javbusFix11Host{}
+	host.state = map[string][]byte{}
 	provider := module.provider(host)
 	detail, _, err := provider.Detail(context.Background(), "START-690|v:3nOVnD")
 	if err != nil {
 		t.Fatalf("detail err=%v urls=%v", err, host.urls)
 	}
-	if len(detail.Images) != 20 ||
-		detail.Images[0] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-1.jpg" ||
-		detail.Images[19] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-20.jpg" {
-		t.Fatalf("official images = %v", detail.Images)
+	// fix23：劇照背景後補（avmedia），詳情先出。
+	media := javbusFix23Avmedia(t, provider, "START-690")
+	images, _ := media["images"].([]any)
+	if len(images) != 20 ||
+		images[0] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-1.jpg" ||
+		images[19] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-20.jpg" {
+		t.Fatalf("official images = %v", media["images"])
 	}
 	if detail.TrailerURL != "" {
 		t.Fatalf("geo-blocked trailer must not show, got %q", detail.TrailerURL)
@@ -118,7 +122,7 @@ func TestJavBusFix11OfficialStillsAndTrailerGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail2 err=%v urls=%v", err, host2.urls)
 	}
-	if !strings.Contains(detail2.TrailerURL, "tencc3001.dmm.co.jp/pv/") {
+	if detail2.TrailerURL != "" { // fix23 DMM 預告唔用，JavTrailers/MGS 探測唔到唔出掣
 		t.Fatalf("official trailer = %q", detail2.TrailerURL)
 	}
 }

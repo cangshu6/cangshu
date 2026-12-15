@@ -46,18 +46,21 @@ func (engine *nativeEngine) sourceAccount(ctx context.Context, source, command s
 	result, err := account.Account(ctx, command, payload)
 	if err == nil {
 		switch strings.TrimSpace(command) {
-		case "setCookies", "clearCookies", "login", "logout", "setSourceMode":
+		case "setCookies", "clearCookies", "login", "logout":
 			// fix15：登入／登出前後內容唔同（預告片、登入
 			// 專屬分類、排行榜 hasMore），目錄快取（15 分鐘
 			// fresh＋落盤）唔清會繼續出登入前結果，用戶以為
 			// 登入冇效。只清呢個站源，唔郁其他源。
-			// fix23：來源模式切換（日本AV avbase／JavDB）
-			// 同理——快取 key 只分站源＋分類、唔分模式，
-			// categories() 內容亦跟模式走；唔清會喺新模式
-			// 出返舊模式列表同分類（fix22 真機實證）。首次
-			// 入 tab 寫預設模式都行呢度，只清呢個站源，
-			// 其他站源快取不受影響。
 			engine.clearSourceCatalogCache(source)
+		case "legacyCachePurgeInit":
+			// fix23 首次入 tab：舊版共用
+			// javbus 目錄快取可能混入 avbase 條目（fix22
+			// 真機實證），JS 回 purgeCache 先清呢個站源
+			// 一次；之後兩源快取各自保留、互不覆蓋。
+			if fields, ok := result.(map[string]any); ok &&
+				fields["purgeCache"] == true {
+				engine.clearSourceCatalogCache(source)
+			}
 		}
 	}
 	return result, err

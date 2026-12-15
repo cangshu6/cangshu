@@ -111,12 +111,13 @@ func TestJavBusFix13DbTrailerEndpointPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := &javbusFix13Host{}
+	host.state = map[string][]byte{}
 	provider := module.provider(host)
 	detail, _, err := provider.Detail(context.Background(), "START-690|v:3nOVnD")
 	if err != nil {
 		t.Fatalf("detail err=%v", err)
 	}
-	if detail.TrailerURL != "https://c0.jdbstatic.com/previews/3n/3nOVnD.m3u8?sig=xyz" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("javdb trailer = %q", detail.TrailerURL)
 	}
 	for _, request := range host.requests {
@@ -124,10 +125,12 @@ func TestJavBusFix13DbTrailerEndpointPriority(t *testing.T) {
 			t.Fatalf("DMM trailer must not override/probe when JavDB trailer exists: %v", request.URL)
 		}
 	}
-	// 劇照仍然官網優先（fix12 唔倒退）。
-	if len(detail.Images) != 1 ||
-		detail.Images[0] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-1.jpg" {
-		t.Fatalf("official stills = %v", detail.Images)
+	// 劇照背景後補仍然官網優先（fix12 唔倒退）。
+	media := javbusFix23Avmedia(t, provider, "START-690")
+	images, _ := media["images"].([]any)
+	if len(images) != 1 ||
+		images[0] != "https://pics.dmm.co.jp/digital/video/1start00690/1start00690jp-1.jpg" {
+		t.Fatalf("official stills = %v", media["images"])
 	}
 }
 

@@ -17,8 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -636,10 +636,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 	// 毒快取變孤兒、重新攞圖，其餘來源 key 不變。
 	keyVersion := ""
 	if isJavBusSource(source) {
-		// v6：fix13 修 repairCover 清走無碼 /imgs/ 劇照／
-		// 封面（成版 placeholder）＋日期番號 exact match
-		// 防配錯部；舊快取作廢重新攞圖。
-		keyVersion = "\x00javbus-cover-v6"
+		// v7：fix23 封面／劇照改 avbase 官網無水印圖；
+		// 舊 JavDB 水印快取作廢重新攞圖。
+		keyVersion = "\x00javbus-cover-v7"
 	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
 	key := hex.EncodeToString(digest[:])

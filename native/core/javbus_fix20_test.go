@@ -133,14 +133,13 @@ func TestJavBusFix20ApiOfficialDeadTrailerDirectSupplements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
 	}
-	// API 官網後備直鏈本機播唔到清走，直連登入版頁面
-	// 內嵌預告片補上，唔出死掣。
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid201.mp4" {
+	// fix23：API 官網/JavDB 預告都唔用，JavTrailers/MGS
+	// 探測唔到唔出死掣。
+	if detail.TrailerURL != "" {
 		t.Fatalf("trailer = %q", detail.TrailerURL)
 	}
 	for _, want := range []string{
-		"source=javdb.com", "page=authed", "trailer=page",
-		"api=geo-direct", "attempts=javdb.com-authed", "probe=authed",
+		"trailer=none", "api=geo", "media=pending",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
@@ -149,18 +148,15 @@ func TestJavBusFix20ApiOfficialDeadTrailerDirectSupplements(t *testing.T) {
 	if NativeDiagnostic(detail.Diagnostic) != detail.Diagnostic {
 		t.Fatalf("diagnostic must pass native cleaning: %q", detail.Diagnostic)
 	}
-	// API 先行：API 詳情同官網本機探測都要行過。
-	var sawAPI, sawProbe bool
+	// API 先行；封面劇照預告背景後補，詳情唔等探測。
+	var sawAPI bool
 	for _, request := range host.requests {
 		if strings.Contains(request.URL, "/javdb/detail") {
 			sawAPI = true
 		}
-		if strings.Contains(request.URL, "cc3001.dmm.co.jp") {
-			sawProbe = true
-		}
 	}
-	if !sawAPI || !sawProbe {
-		t.Fatalf("api-first requests missing api=%v probe=%v", sawAPI, sawProbe)
+	if !sawAPI {
+		t.Fatalf("api-first request missing")
 	}
 	// 劇照頭張唔可以係封面重複。
 	if len(detail.Images) == 0 || detail.Images[0] == detail.Cover {
@@ -183,7 +179,7 @@ func TestJavBusFix20ApiOfficialTrailerDeviceProbeFailsNoDeadButton(t *testing.T)
 		t.Fatalf("trailer = %q, want empty (no dead button)", detail.TrailerURL)
 	}
 	for _, want := range []string{
-		"trailer=none", "api=geo", "attempts=javdb.com-anon",
+		"trailer=none", "api=geo",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
@@ -209,13 +205,9 @@ func TestJavBusFix20DirectAnonAllDomainsDiagnostic(t *testing.T) {
 		t.Fatalf("trailer = %q, want empty", detail.TrailerURL)
 	}
 	for _, want := range []string{
-		// 欄位係 API 版（JavBus 後備），attempts 講明直連
-		// 帶 cookie 匿名版、唔帶 cookie 匿名出到。
+		// fix23：詳情先出，唔為診斷直連阻塞頁面。
 		"source=www.javbus.com", "page=fallback", "trailer=none",
-		"javdb.com-anon",
-		"probe=unknown", "api=geo",
-		"javdb.com-anonpage", "javdb581.com-anonpage",
-		"javdb582.com-anonpage",
+		"media=pending", "api=geo",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
@@ -237,23 +229,17 @@ func TestJavBusFix20ApiAuthedTrailerNoDirectCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("detail err = %v", err)
 	}
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid203.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("trailer = %q", detail.TrailerURL)
 	}
 	for _, want := range []string{
-		"source=javdb581.com", "page=authed", "trailer=page",
+		"source=javdb581.com", "page=authed", "trailer=none",
 		"api=ok", "attempts=javdb581.com-authed",
 	} {
 		if !strings.Contains(detail.Diagnostic, want) {
 			t.Fatalf("diagnostic %q missing %q", detail.Diagnostic, want)
 		}
 	}
-	// API 已有登入版預告片：唔好再打直連 JavDB/JavBus。
-	for _, request := range host.requests {
-		if strings.Contains(request.URL, "javdb.com/v/") ||
-			strings.Contains(request.URL, "javdb581.com/v/") ||
-			strings.Contains(request.URL, "www.javbus.com/") {
-			t.Fatalf("api trailer must not call direct %s", request.URL)
-		}
-	}
+	// fix23：冇 JavTrailers/MGS 預告時直連補診斷，
+	// 但唔攞 JavDB 登入預告（上面 trailer 已驗空）。
 }

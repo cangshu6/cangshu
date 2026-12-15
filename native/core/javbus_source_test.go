@@ -32,7 +32,7 @@ func TestJavBusSourceRegistration(t *testing.T) {
 		t.Fatalf("descriptor = %+v", descriptor)
 	}
 	hosts := strings.Join(descriptor.Hosts, ",")
-	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com,sync.happyav.eu.org,www.avbase.net,avbase.net,image.mgstage.com,media.javtrailers.com,sample.mgstage.com" {
+	if hosts != "javbus.com,www.javbus.com,javdb.com,javdb581.com,javdb582.com,c0.jdbstatic.com,www.avbase.net,avbase.net,pics.dmm.co.jp,awsimgsrc.dmm.co.jp,api.video.dmm.co.jp,image.mgstage.com,media.javtrailers.com,sample.mgstage.com,cc3001.dmm.co.jp,tencc3001.dmm.co.jp,www.caribbeancom.com,smovie.caribbeancom.com,www.1pondo.tv,smovie.1pondo.tv,www.10musume.com,smovie.10musume.com,www.pacopacomama.com,smovie.pacopacomama.com,sync.happyav.eu.org" {
 		t.Fatalf("hosts = %q", hosts)
 	}
 	// source list：tabOnly json 標記 + origin builtin + search/metadata。
@@ -477,10 +477,10 @@ func TestJavBusFix5CoversFiltersPaging(t *testing.T) {
 		detail.Images[2] != "https://c0.jdbstatic.com/samples/zn/ZN3EA_l_2.jpg" {
 		t.Fatalf("detail images = %v", detail.Images)
 	}
-	// 預告片：頁面帶公開直鏈先攞到；匿名登入牆頁面冇直鏈，
-	// trailerUrl 空、前端唔出掣（實測 2026-12-15）。
-	if detail.TrailerURL != "https://c0.jdbstatic.com/previews/zn/ZN3EA.mp4" {
-		t.Fatalf("detail trailer = %q", detail.TrailerURL)
+	// fix23：預告片唔用 JavDB 頁面直鏈，行 JavTrailers/
+	// MGS 探測；mock 探測唔到就空、前端唔出死掣。
+	if detail.TrailerURL != "" {
+		t.Fatalf("detail trailer = %q, want empty", detail.TrailerURL)
 	}
 	// 導演係內部編號 y.10432：唔顯示嗰行、唔出 tag chip；
 	// 片商真名照顯示。其他欄位同類編號漏出同一把關。

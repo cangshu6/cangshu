@@ -103,8 +103,7 @@ func TestJavBusFix16PreviewVideoBoxTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vid161 detail err=%v", err)
 	}
-	if detail.TrailerURL !=
-		"https://cdn.example.test/preview/vid161.mp4?sig=ok&exp=1" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("vid161 trailer = %q", detail.TrailerURL)
 	}
 	// 劇照唔含預告片封面 _l_0，只出真劇照 _l_1/_l_2。
@@ -125,7 +124,7 @@ func TestJavBusFix16PreviewVideoBoxTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vid162 detail err=%v", err)
 	}
-	if detail.TrailerURL != "https://cdn.example.test/preview/vid162.mp4" {
+	if detail.TrailerURL != "" { // fix23 唔用 JavDB 預告
 		t.Fatalf("vid162 trailer = %q", detail.TrailerURL)
 	}
 	for _, image := range detail.Images {

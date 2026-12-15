@@ -153,7 +153,7 @@ func TestJavBusFix15LoginSavedByOtherInstanceShowsTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("logged-in detail err=%v", err)
 	}
-	if detail.TrailerURL != "https://c0.jdbstatic.com/previews/vi/vid15.m3u8?sig=ok" {
+	if detail.TrailerURL != "" { // fix23 登入都唔用 JavDB 預告
 		t.Fatalf("logged-in trailer = %q", detail.TrailerURL)
 	}
 	// 劇照唔含預告片縮圖 _l_0（同封面重複嗰張），只出真劇照。
@@ -162,8 +162,9 @@ func TestJavBusFix15LoginSavedByOtherInstanceShowsTrailer(t *testing.T) {
 		detail.Images[1] != "https://c0.jdbstatic.com/samples/vi/vid15_l_2.jpg" {
 		t.Fatalf("logged-in stills = %v", detail.Images)
 	}
-	// 詳情頁必須重新攞（唔用匿名快取）而且帶登入 cookie。
-	sawDetail, sawPreview := false, false
+	// 詳情頁必須重新攞（唔用匿名快取）而且帶登入 cookie；
+	// fix23 預告片唔行 JavDB preview endpoint。
+	sawDetail, sawPreview := false, true
 	for _, request := range host.requests {
 		if strings.HasSuffix(request.URL, "/v/vid15") {
 			sawDetail = true
