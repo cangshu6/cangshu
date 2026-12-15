@@ -3613,8 +3613,12 @@ function avFetchPropsLite(path) {
   var status = Number(res && res.status) || 0;
   var body = str(res && res.body);
   if (status === 404) return null;
+  // 正常 avbase 頁尾都有 challenge-platform script，唔可以
+  // 見到就當被擋（實測 200 正常頁誤判）；有 __NEXT_DATA__
+  // 就係正常頁，冇先用挑戰標記判斷。
   if (status !== 200 ||
-      /Just a moment|cf-challenge|challenge-platform/i.test(body)) {
+      (body.indexOf("__NEXT_DATA__") < 0 &&
+       /Just a moment|cf-challenge|challenge-platform/i.test(body))) {
     var blocked = new Error("avbase media blocked " + status);
     blocked.avBlocked = true;
     throw blocked;

@@ -25,9 +25,13 @@ func javbusFix23Page(props map[string]any) []byte {
 	raw, _ := json.Marshal(map[string]any{
 		"props": map[string]any{"pageProps": props},
 	})
+	// 正常 avbase 頁尾有 challenge-platform script（實測
+	// 2026-12-15），唔可以誤判被擋。
 	return []byte(`<html><head><script id="__NEXT_DATA__" ` +
 		`type="application/json">` + string(raw) +
-		`</script></head><body></body></html>`)
+		`</script></head><body><script src="/cdn-cgi/` +
+		`challenge-platform/scripts/jsd/main.js"></script>` +
+		`</body></html>`)
 }
 
 func javbusFix23Work(prefix, workID, productID, source, cover string) map[string]any {
