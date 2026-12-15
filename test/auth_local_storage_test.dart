@@ -91,4 +91,43 @@ void main() {
       expect(decodeLocalStorageCapture(42, ['token']), isEmpty);
     });
   });
+
+  group('fix17 cookie 擷取合併', () {
+    test('擷取 URL 次序：當前頁優先最高，根路徑唔覆蓋', () {
+      expect(
+        cookieCaptureUrls('https://javdb.com/login', 'https://javdb.com/'),
+        ['https://javdb.com/login', 'https://javdb.com/'],
+      );
+      expect(
+        cookieCaptureUrls(
+          'https://javdb.com/login',
+          'https://javdb.com/users/me',
+        ),
+        [
+          'https://javdb.com/login',
+          'https://javdb.com/',
+          'https://javdb.com/users/me',
+        ],
+      );
+      expect(cookieCaptureUrls('https://javdb.com/login', null), [
+        'https://javdb.com/',
+        'https://javdb.com/login',
+      ]);
+    });
+
+    test('合併：jar 嘅 HttpOnly session 覆蓋 document.cookie', () {
+      // document.cookie 攞唔到 HttpOnly session，只有
+      // locale；jar 嗰份有 session，同名以 jar 為準。
+      expect(
+        mergeCookieHeaders([
+          'locale=zh; _jdb_session=anon',
+          'locale=zh-TW',
+          '_jdb_session=logged-in; cf_clearance=abc=def',
+        ]),
+        'locale=zh-TW; _jdb_session=logged-in; cf_clearance=abc=def',
+      );
+      expect(mergeCookieHeaders(['', 'bad', '=x', 'a=1']), 'a=1');
+      expect(mergeCookieHeaders(const []), '');
+    });
+  });
 }

@@ -1432,6 +1432,60 @@ function dbAbsorbCookies(base, cookieHeader, requestAuthed) {
   }
 }
 
+// fix17：頁面本身係登入版定匿名版。用戶真機 fix16 登入後
+// 詳情冇預告片、劇照頭兩張重複封面——即攞到嘅係匿名版
+// 詳情（cookie 擷取唔全／鏡像唔認主域 cookie／匿名快取）。
+// 舊版只認登入牆頁（標題登入／openAuthModal），有碼詳情
+// 匿名版係正常 200 頁面，照收照快取，永遠冇預告片。
+// 判讀：有登出連結＝登入版；預告片格 href=/login（或
+// signin 標記）＝匿名版；有登入連結冇登出連結＝匿名版；
+// 兩樣都冇＝未知（唔誤殺版式變動）。
+function dbPageAuthState(body) {
+  var html = str(body);
+  if (/href="\/logout(?:[?#"]|$)/.test(html)) return "authed";
+  if (/data-auth-open="signin"/.test(html)) return "anon";
+  var anchorRe = /<a\b[^>]*href="[^"]*\/login(?:[?#][^"]*)?"[^>]*>([\s\S]*?)<\/a>/gi;
+  var hit;
+  var hasLoginLink = false;
+  while ((hit = anchorRe.exec(html)) !== null) {
+    hasLoginLink = true;
+    if (/(?:預告片|预告片)/.test(hit[1])) return "anon";
+  }
+  if (hasLoginLink) return "anon";
+  return "unknown";
+}
+
+// fix17 保存驗證：setCookies 後即刻用保存嘅 cookie 探測
+// 首頁，明確匿名就拒絕保存（擷取唔全，例如 HttpOnly
+// session cookie 冇攞到），唔好假報「已登入」等用戶開
+// 詳情先發現冇預告片。網絡／限流／未知一律放行，唔阻
+// 保存；探測只睇登入／登出標記，唔記 cookie。
+function dbProbeSavedAuth(cookie, ua) {
+  try {
+    var res = host.fetch({
+      url: "https://javdb.com/",
+      headers: {
+        "User-Agent": ua || USER_AGENT,
+        "Accept-Language": "zh-TW,zh;q=0.9",
+        Referer: "https://javdb.com/",
+        Cookie: cookie
+      },
+      timeoutMs: 10000,
+      limit: 2 * 1024 * 1024,
+      anyStatus: true
+    });
+    if (Number(res && res.status) !== 200) return "unknown";
+    var body = str(res.body);
+    if (/正在處理的請求較多|正在处理的请求较多|too many requests|rate limit/i
+        .test(body)) {
+      return "unknown";
+    }
+    return dbPageAuthState(body);
+  } catch (error) {
+    return "unknown";
+  }
+}
+
 // 登入是否真係失效：撞登入牆唔等於過期（403 限流都係牆），
 // 要探測首頁導航——登入咗有登出連結、冇「登入」連結；
 // 匿名兩樣調轉。探測唔到（網絡／限流）唔標過期，寧願
@@ -1457,9 +1511,7 @@ function dbProbeExpired() {
     });
     if (Number(res && res.status) !== 200) return;
     var body = str(res.body);
-    var loggedOut = /href="\/login"/.test(body) &&
-      !/href="\/logout"/.test(body);
-    if (loggedOut) {
+    if (dbPageAuthState(body) === "anon") {
       auth.expired = true;
       dbSaveAuth();
       dbClearCaches();
@@ -1474,10 +1526,18 @@ function account(command, payload) {
     if (!cookie) {
       throw new Error("未取得登录状态，请在页面登录后再保存");
     }
+    // fix17：保存前驗證 cookie 真係登入狀態。擷取唔全
+    // （HttpOnly session 冇攞到）嗰陣首頁會係匿名版，
+    // 直接報錯叫用戶登入後再保存，唔好存低匿名 cookie
+    // 假報已登入。探測唔到（網絡／限流）照保存。
+    var probeUa = str(payload && payload.ua).trim();
+    if (dbProbeSavedAuth(cookie, probeUa) === "anon") {
+      throw new Error("未取得登录状态，请在页面登录后再保存");
+    }
     dbAuthLoaded = true;
     dbAuth = {
       cookie: cookie,
-      ua: str(payload && payload.ua).trim(),
+      ua: probeUa,
       savedAt: Date.now(),
       expired: false
     };
@@ -1556,6 +1616,15 @@ function fetchDBOnce(base, path) {
   if (body.indexOf("openAuthModal") >= 0 || /<title>\s*登入/.test(body)) {
     return { kind: "loginwall" };
   }
+  // fix17：帶登入 cookie 但回匿名版頁面（cookie 擷取唔全
+  // ／鏡像唔認主域 session）唔可以當成功收同快取——有碼
+  // 詳情匿名版冇預告片、劇照頭張係封面，收咗就係用戶
+  // fix16 症狀。回 anonpage，fetchDB 試埋其他域名，全部
+  // 匿名先探測係咪真過期。
+  var requestAuthed = !!(auth && auth.cookie && !auth.expired);
+  if (requestAuthed && dbPageAuthState(body) === "anon") {
+    return { kind: "anonpage", base: base };
+  }
   // fix13：預告片 endpoint 要 same-origin session cookie
   // （網頁 JS fetch(dataset.url,{credentials:"same-origin",
   // headers:{"X-CSRF-Token":...}})，實測 app.js
@@ -1571,12 +1640,12 @@ function fetchDBOnce(base, path) {
       }).filter(Boolean).join("; ");
     }
   }
-  dbAbsorbCookies(base, cookie, !!(auth && auth.cookie && !auth.expired));
+  dbAbsorbCookies(base, cookie, requestAuthed);
   return {
     kind: "ok",
     base: base,
     cookie: cookie,
-    authed: !!(auth && auth.cookie && !auth.expired),
+    authed: requestAuthed,
     body: body
       .replace(/<a\b[^>]*href="magnet:[^"]*"[^>]*>[\s\S]*?<\/a>/gi, "")
       .replace(/magnet:\?[^\s"'<>]+/gi, "")
@@ -1592,8 +1661,13 @@ var dbLastSession = { base: "https://javdb.com", cookie: "", authed: false };
 function fetchDB(path, tryOnce) {
   // 先同步登入狀態：其他 instance 剛登入／登出時，轉換偵測
   // 會清走匿名頁面快取，唔好喺清之前就回舊快取（fix15）。
-  dbLoadAuth();
-  var key = "db:" + path;
+  var authNow = dbLoadAuth();
+  // fix17：快取 key 分登入狀態（savedAt 唔同即唔同登入
+  // session）。匿名版頁面唔可以俾登入後請求用，登入版
+  // 亦唔可以俾登出後用；stale 後備同樣只認同一 key。
+  var key = "db:" + (authNow && authNow.cookie && !authNow.expired
+    ? "a" + authNow.savedAt
+    : "anon") + ":" + path;
   var cached = pageCache[key];
   var now = Date.now();
   if (cached && now - cached.at < CACHE_FRESH_MS) {
@@ -1669,6 +1743,15 @@ function fetchDB(path, tryOnce) {
         if (lastError && lastError.kind === "loginwall") continue;
         return null;
       }
+      if (result.kind === "anonpage") {
+        // 呢個域名唔認保存嘅 cookie（多數鏡像）：試埋其他
+        // 域名，主域認到就出登入版。唔覆蓋已記錄嘅限流，
+        // 限流先係主因嗰陣錯誤訊息唔好變登入問題。
+        if (!lastError || lastError.kind !== "ratelimit") {
+          lastError = result;
+        }
+        continue;
+      }
       if (result.kind === "loginwall") {
         // 主域名間歇登入牆（搜尋尤其常見）：先試鏡像，
         // 兩邊都係登入牆先 throw。舊版一撞牆就放棄，
@@ -1684,10 +1767,25 @@ function fetchDB(path, tryOnce) {
     // 三域名共 9 個請求）只會加深限制、拖慢詳情；一輪三
     // 域名都牆就即刻交俾呼叫方行後備。
     if (lastError && (lastError.kind === "loginwall" ||
-        lastError.kind === "ratelimit")) break;
+        lastError.kind === "ratelimit" ||
+        lastError.kind === "anonpage")) break;
     if (attempt < delays.length && host.sleep) host.sleep(delays[attempt]);
   }
   if (cached && now - cached.at < CACHE_STALE_MS) return cached.body;
+  if (lastError && lastError.kind === "anonpage") {
+    // 全部域名都回匿名版：探測保存嘅登入係咪真失效。
+    // 真失效標過期（UI 會叫重新登入，唔再假報已登入）；
+    // 探測唔到／仲登入到就當站方限制，唔清登入狀態。
+    if (dbLoggedIn() && Date.now() >= dbRateLimitUntil) dbProbeExpired();
+    // 已標過期就唔入冷卻：下一次請求唔帶 cookie 行匿名
+    // 公開路即刻用得，唔好俾冷卻擋 20 秒。
+    if (!dbAuthExpired()) dbWallUntil[wallKey] = Date.now() + 20 * 1000;
+    var anonError = new Error(dbAuthExpired()
+      ? "JavDB 登录已过期，请重新登录后再试"
+      : "JavDB 暂时限制读取这部作品（网站登录限制或请求太频繁），请稍后再试");
+    anonError.loginwall = true;
+    throw anonError;
+  }
   if (lastError && lastError.kind === "loginwall") {
     // 保存咗登入都撞牆：探測係咪真過期（限流唔標過期）。
     // 限流冷卻期間唔探測過期，唔好再加請求。
@@ -2271,8 +2369,14 @@ function parseDBDetail(html) {
   while ((anchorHit = anchorRe.exec(html)) !== null) {
     var anchorTag = anchorHit[0].slice(0, anchorHit[0].indexOf(">") + 1);
     var anchorHref = attrOf(anchorTag, "href");
+    // fix17：預告片格形態唔止兩種 href——signin 標記、
+    // preview class、格內預告片字樣都認，唔好漏剔令
+    // 封面縮圖入劇照頭張。
     var isPreviewTile = anchorHref === "#preview-video-box" ||
-      (/\/login(?:[?#]|$)/.test(anchorHref) &&
+      /data-auth-open="signin"/.test(anchorTag) ||
+      /preview/.test(attrOf(anchorTag, "class")) ||
+      ((/\/login(?:[?#]|$)/.test(anchorHref) ||
+        /signin/.test(anchorHref)) &&
         /(?:預告片|预告片)/.test(anchorHit[1]));
     if (!isPreviewTile) continue;
     previewTileIndex = anchorHit.index;
@@ -2418,7 +2522,10 @@ function parseDBDetail(html) {
     var tileTag = tileHit[0].slice(0, tileHit[0].indexOf(">") + 1);
     var tileHref = attrOf(tileTag, "href");
     if (tileHref === "#preview-video-box" ||
-        /\/login(?:[?#]|$)/.test(tileHref)) {
+        /\/login(?:[?#]|$)/.test(tileHref) ||
+        /data-auth-open="signin"/.test(tileTag) ||
+        /preview/.test(attrOf(tileTag, "class")) ||
+        /(?:預告片|预告片)/.test(tileHit[0])) {
       continue;
     }
     if (/jdbstatic\.com\/samples\//.test(tileHit[0])) {

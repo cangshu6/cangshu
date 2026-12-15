@@ -161,34 +161,51 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
       // 嗰個（HttpOnly session cookie 要靠 WebView cookie
       // jar 攞，document.cookie 攞唔到）。登入頁、當前頁、
       // 站點根三處合併，同名以當前頁優先去重。
-      final cookieUrls = <String>[_authUrl];
+      String? currentUrl;
       try {
         final current = await controller.getUrl();
         if (current != null && current.toString().isNotEmpty) {
-          cookieUrls.add(current.toString());
+          currentUrl = current.toString();
         }
       } catch (_) {}
-      final authUri = Uri.tryParse(_authUrl);
-      if (authUri != null && authUri.host.isNotEmpty) {
-        cookieUrls.add('${authUri.scheme}://${authUri.host}/');
-      }
-      final byName = <String, String>{};
-      for (final url in cookieUrls) {
+      // fix17：合併次序同優先序對齊（當前頁最高，見
+      // cookieCaptureUrls）；getCookies 必須帶
+      // webViewController——Windows WebView2 嘅 partition
+      // cookie、iOS/macOS session-only cookie 只喺嗰個
+      // WebView 嘅 jar 度攞到，唔帶 controller 有機會攞
+      // 唔到 HttpOnly session cookie，保存咗都係匿名。
+      // document.cookie 放最低優先做後備（攞唔到
+      // HttpOnly），jar 逐 URL 覆蓋上去。
+      final headers = <String>[];
+      try {
+        final raw = await controller.evaluateJavascript(
+          source: 'document.cookie',
+        );
+        var text = raw == null ? '' : raw.toString().trim();
+        if (text.startsWith('"') && text.endsWith('"') && text.length > 2) {
+          text = text.substring(1, text.length - 1);
+        }
+        if (text.isNotEmpty) headers.add(text);
+      } catch (_) {}
+      for (final url in cookieCaptureUrls(_authUrl, currentUrl)) {
         try {
           final cookies = await CookieManager.instance().getCookies(
             url: WebUri(url),
+            webViewController: controller,
           );
+          final pairs = <String>[];
           for (final cookie in cookies) {
             final name = cookie.name.trim();
             if (name.isEmpty) continue;
-            byName[name] = cookie.value;
+            pairs.add('$name=${cookie.value}');
           }
+          if (pairs.isNotEmpty) headers.add(pairs.join('; '));
         } catch (_) {}
       }
-      final pairs = [
-        for (final entry in byName.entries) '${entry.key}=${entry.value}',
-      ];
-      final cookieHeader = pairs.join('; ');
+      final cookieHeader = mergeCookieHeaders(headers);
+      final pairs = cookieHeader.isEmpty
+          ? const <String>[]
+          : cookieHeader.split('; ');
       final hasCfClearance = cookieHeader.contains('cf_clearance=');
       // 自动保存要求拿到已知验证 Cookie（cf_clearance 或 cdndefend 的
       // cdndefend_js_cookie）；手动保存则照样保存当前 Cookie 与
@@ -308,7 +325,16 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
       }
       LibraryLogin.invalidate(widget.source);
       AppScope.of(context).store?.clearAuthStatus(widget.source);
-      await CookieManager.instance().deleteCookies(url: WebUri(_authUrl));
+      // fix17：清除同擷取一樣帶 controller，唔好清唔走
+      // WebView jar 入面嘅 session cookie，下次保存又擷取返。
+      for (final url in cookieCaptureUrls(_authUrl, null)) {
+        try {
+          await CookieManager.instance().deleteCookies(
+            url: WebUri(url),
+            webViewController: _controller,
+          );
+        } catch (_) {}
+      }
       _poll?.cancel();
       if (mounted) {
         setState(() {

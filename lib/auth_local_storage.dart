@@ -57,3 +57,51 @@ Map<String, String> decodeLocalStorageCapture(
   });
   return out;
 }
+
+/// Cookie 擷取 URL 清單（fix17）：由低至高優先序——登入頁
+/// 根路徑、登入頁、當前頁根路徑、當前頁。合併時後者同名
+/// 覆蓋前者，當前頁（登入後跳去嗰頁）優先。舊版次序係
+/// 登入頁、當前頁、根路徑，根路徑最後覆蓋，同註解講嘅
+/// 「當前頁優先」相反；path-scoped 同名 cookie 會俾根路徑
+/// 嗰份蓋走。去重保留最後出現位置嘅優先序。
+List<String> cookieCaptureUrls(String authUrl, String? currentUrl) {
+  String? rootOf(String? url) {
+    final uri = Uri.tryParse(url ?? '');
+    if (uri == null || uri.host.isEmpty) return null;
+    return '${uri.scheme}://${uri.host}/';
+  }
+
+  final ordered = <String>[
+    if (rootOf(authUrl) != null) rootOf(authUrl)!,
+    if (authUrl.isNotEmpty) authUrl,
+    if (rootOf(currentUrl) != null) rootOf(currentUrl)!,
+    if (currentUrl != null && currentUrl.isNotEmpty) currentUrl,
+  ];
+  final seen = <String>{};
+  final out = <String>[];
+  for (final url in ordered.reversed) {
+    if (seen.add(url)) out.add(url);
+  }
+  return out.reversed.toList();
+}
+
+/// 合併多份 Cookie header（fix17）：後者同名覆蓋前者，
+/// 次序穩定，值可含 '='；空名／冇 '=' 嘅段丟棄。擷取時
+/// document.cookie（攞唔到 HttpOnly）放最低優先，WebView
+/// cookie jar（攞到 HttpOnly session）逐 URL 覆蓋上去，
+/// 完整 session 先唔會俾非 HttpOnly 嗰份蓋走。
+String mergeCookieHeaders(List<String> headers) {
+  final order = <String>[];
+  final values = <String, String>{};
+  for (final header in headers) {
+    for (final pair in header.split(';')) {
+      final at = pair.indexOf('=');
+      if (at <= 0) continue;
+      final name = pair.substring(0, at).trim();
+      if (name.isEmpty) continue;
+      if (!values.containsKey(name)) order.add(name);
+      values[name] = pair.substring(at + 1).trim();
+    }
+  }
+  return [for (final name in order) '$name=${values[name]}'].join('; ');
+}
