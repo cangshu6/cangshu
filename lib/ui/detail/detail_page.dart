@@ -2089,7 +2089,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 簡體原文，經 zh() 跟 app 繁簡設定轉換。
   String _swapTooltip(DramaDetails details) {
     if (_isShortDrama(details)) return zh('同名剧集');
-    return zh('同番号版本');
+    return zh('搜寻模组现有');
   }
 
   /// ⇄ icon 係咪顯示：短劇頁只喺同名查詢完成、而且確實有其他

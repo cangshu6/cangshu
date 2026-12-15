@@ -1194,7 +1194,7 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
             Builder(
               builder: (buttonContext) => IconButton(
                 icon: const Icon(Icons.swap_horiz_rounded),
-                tooltip: zh('同番号版本'),
+                tooltip: zh('搜寻模组现有'),
                 onPressed: () => _openVersions(buttonContext, code),
               ),
             ),
@@ -1708,7 +1708,7 @@ class _VersionsPopupRoute extends PopupRoute<void> {
   @override
   bool get barrierDismissible => true;
   @override
-  String? get barrierLabel => zh('关闭同番号版本选单');
+  String? get barrierLabel => zh('关闭搜寻模组现有选单');
   @override
   Duration get transitionDuration => const Duration(milliseconds: 120);
 
@@ -1915,7 +1915,7 @@ class _CodeVersionsSheetState extends State<_CodeVersionsSheet> {
                       },
                     ),
                   if (_results.isEmpty && !_searching)
-                    ListTile(title: Text(zh('未找到同番号版本'))),
+                    ListTile(title: Text(zh('未找到搜寻模组现有'))),
                   if (_searching)
                     Padding(
                       padding: const EdgeInsets.symmetric(
