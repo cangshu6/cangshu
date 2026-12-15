@@ -1394,11 +1394,38 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
         if (mounted) _preloadStills(drama);
       });
     }
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(zhContent(code.isEmpty ? drama.title : code)),
-        actions: [
-          // fix25：日本AV 詳情收藏作品，同女優追蹤一樣
+    // fix25 第 14 樣：詳情頁眼仔模糊開關，設定持久保存
+    // （blurAdultCoversTabs[javbus]，跟同步走），所有
+    // 日本AV 詳情頁封面＋劇照一齊生效，唔係淨係呢部。
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) => AdultCoverBlurScope(
+        enabled: widget.store.blurAdultCoversFor(javbusSourceId),
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(zhContent(code.isEmpty ? drama.title : code)),
+            actions: [
+              IconButton(
+                icon: Icon(
+                  widget.store.blurAdultCoversFor(javbusSourceId)
+                      ? Icons.visibility_off_rounded
+                      : Icons.visibility_rounded,
+                ),
+                tooltip: zh(
+                  widget.store.blurAdultCoversFor(javbusSourceId)
+                      ? '显示限制级封面'
+                      : '模糊限制级封面',
+                ),
+                onPressed: () => unawaited(
+                  widget.store
+                      .setBlurAdultCoversFor(
+                        javbusSourceId,
+                        !widget.store.blurAdultCoversFor(javbusSourceId),
+                      )
+                      .catchError((Object _) {}),
+                ),
+              ),
+              // fix25：日本AV 詳情收藏作品，同女優追蹤一樣
           // 入 favorites/tracking 同步。
           ListenableBuilder(
             listenable: widget.store,
@@ -1650,6 +1677,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                 ],
               ],
             ),
+        ),
+      ),
     );
   }
 
