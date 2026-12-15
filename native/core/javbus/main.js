@@ -664,7 +664,8 @@ function catalogPageDirect(page, category) {
         return {
           items: dbItems,
           hasMore: !dbTarget.single && dbItems.length > 0 &&
-            dbHasNext(dbHtml, current)
+            (dbHasNext(dbHtml, current) ||
+              (!dbTarget.rankSingle && dbFullPage(dbItems)))
         };
       }
       // JavDB 回空（可能改版/擋），跌返 JavBus。
@@ -696,7 +697,11 @@ function catalogPageDirect(page, category) {
   }
   requireContent(html, 'id="waterfall"');
   var items = target.actresses ? parseActressList(html) : parseMovieList(html);
-  return { items: items, hasMore: !target.single && items.length > 0 && hasNext(html) };
+  return {
+    items: items,
+    hasMore: !target.single && items.length > 0 &&
+      (hasNext(html) || dbFullPage(items))
+  };
 }
 
 function searchDirect(page, query) {
@@ -715,7 +720,8 @@ function searchDirect(page, query) {
       if (dbItems.length > 0 || current > 1) {
         return {
           items: dbItems,
-          hasMore: dbItems.length > 0 && dbHasNext(dbHtml, current)
+          hasMore: dbItems.length > 0 &&
+            (dbHasNext(dbHtml, current) || dbFullPage(dbItems))
         };
       }
     }
@@ -729,7 +735,10 @@ function searchDirect(page, query) {
   }
   requireContent(html, 'id="waterfall"');
   var items = parseMovieList(html);
-  return { items: items, hasMore: items.length > 0 && hasNext(html) };
+  return {
+    items: items,
+    hasMore: items.length > 0 && (hasNext(html) || dbFullPage(items))
+  };
 }
 
 function detailDirect(sourceId) {
@@ -2156,15 +2165,53 @@ function dbHasNext(html, page) {
   // ?vft=2&page=2，搜尋/tag 列表係 &amp; 分隔：
   // /search?f=all&amp;page=2&amp;q=...（實測 2026-12-14，
   // 之前唔認 &amp;，點 tag 後只顯示一頁碌唔到下一頁）。
+  // fix21：有碼／無碼／女優列表一齊得一頁（之前正常），
+  // 分頁判斷唔可以只認一種 href 形態——單引號 href、
+  // page 參數後面跟 #fragment／其他分隔、尾頁連結
+  // page=M（M>N+1）、下一頁文字連結全部認。認唔到都唔
+  // 等於冇下一頁，catalogPageDirect 仲有滿頁兜底。
   var re = new RegExp(
-    'href="[^"]*(?:[?&]|&amp;)page=' + (page + 1) + '(?:&amp;|&|")'
+    "href\\s*=\\s*[\"'][^\"']*(?:[?&]|&amp;)page=" +
+      (page + 1) + "(?:&amp;|[&#\"']|$)", "i"
   );
   if (re.test(html)) return true;
+  // 尾頁／跳頁連結：pagination 區入面有 page=M 且 M 大過
+  // 目前頁，即係仲有下一頁。
+  var pageLinkRe = /href\s*=\s*["'][^"']*(?:[?&]|&amp;)page=(\d+)(?:&amp;|[&#"']|$)/gi;
+  var pageLink;
+  var paginationAt = html.search(/pagination/i);
+  while ((pageLink = pageLinkRe.exec(html)) !== null) {
+    if (Number(pageLink[1]) > page &&
+        (paginationAt < 0 || pageLink.index > paginationAt - 200)) {
+      return true;
+    }
+  }
   // fix15：排行榜分頁可能只出 rel="next" 連結（href 參數
   // 次序／形態唔同），認埋佢，唔好 hasMore 誤判 false
-  // 令排行榜碌唔到下一頁。
-  return /<a\b[^>]*rel="next"[^>]*href="[^"]+"/i.test(html) ||
-    /<a\b[^>]*href="[^"]+"[^>]*rel="next"/i.test(html);
+  // 令排行榜碌唔到下一頁。fix21 認埋單引號。
+  if (/<a\b[^>]*rel\s*=\s*["']next["'][^>]*href\s*=\s*["'][^"']+["']/i.test(html) ||
+      /<a\b[^>]*href\s*=\s*["'][^"']+["'][^>]*rel\s*=\s*["']next["']/i.test(html)) {
+    return true;
+  }
+  // 下一頁文字連結（href 唔係 #／javascript: 死連結）。
+  var nextTextRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  var nextHit;
+  while ((nextHit = nextTextRe.exec(html)) !== null) {
+    if (!/(?:下一頁|下一页|Next)/.test(nextHit[2])) continue;
+    var nextHref = attrOf(nextHit[1], "href");
+    if (nextHref && nextHref !== "#" &&
+        !/^javascript:/i.test(nextHref)) return true;
+  }
+  return false;
+}
+
+// fix21 滿頁兜底：JavDB 列表一頁幾十項（有碼／無碼／
+// 女優／排行榜／搜尋都係），攞到滿頁（>=20 項）但分頁
+// 連結認唔到嗰陣，hasMore 唔可以判 false 令列表得一頁；
+// 照出下一頁請求，真係尾頁嗰陣下一頁回空／重複，Dart
+// 空頁即停＋重複 streak 兜底，唔會無限碌。
+function dbFullPage(items) {
+  return Array.isArray(items) && items.length >= 20;
 }
 
 // category -> JavDB path；null = JavDB 唔支援（無碼/類別要登入），
@@ -2322,7 +2369,13 @@ function dbCatalogPath(page, category) {
     if (page > 1) {
       rankPath += (rankPath.indexOf("?") >= 0 ? "&" : "?") + "page=" + page;
     }
-    return { path: rankPath, actresses: false };
+    // fix21 真請求實測（鏡像匿名）：日榜 60 項單頁、冇
+    // 分頁連結，page=2 回同一頁——排行榜唔行滿頁兜底，
+    // 只認分頁連結；TOP250／熱播可能真分頁，照兜底。
+    return {
+      path: rankPath, actresses: false,
+      rankSingle: rankId !== "top" && rankId !== "playback"
+    };
   }
   // 有碼 filter（實測）：含字幕 vft=2、含短評 vft=3、發布日期
   // 排序 vst=1，可組合（vft=2&vst=1）；可播放／磁鏈相關唔做。
@@ -2560,6 +2613,60 @@ function parseDBDetail(html) {
     }
     return /^https?:\/\/[^\s"']+$/i.test(value) ? value : "";
   };
+  // fix21：用戶 Edge Network 實證登入版預告片係 JavDB 自存
+  // HLS（host h1.hnhr01.com、路徑 /preview_videos/.../
+  // *.mp4/seg-...ts?sign=...&t=...、HLS player chunk），
+  // 唔係 <video src="...mp4">。playlist URL 可能喺容器
+  // data-* 屬性、容器內 script/JSON、或者頁尾 player 初始化
+  // script，舊 parser 只抽 video/source src/data-src 就漏。
+  // streamUrlIn 喺任意 fragment（屬性/script/JSON 原文）抽
+  // 可播直鏈：.m3u8 playlist 優先，其次 preview_videos
+  // 路徑（非 .ts 分段／非圖片）、.mp4（唔可以係
+  // *.mp4/seg-...ts 嘅前半截）。JSON 逃逸（\/、\u0026）、
+  // &amp;、protocol-relative、相對路徑都還原。只抽頁面
+  // 真有嘅 URL，唔由 .ts 分段估 playlist 形態。
+  var unescapeStreamText = function (text) {
+    return str(text)
+      .replace(/\\u([0-9a-fA-F]{4})/g, function (_, hex) {
+        return String.fromCharCode(parseInt(hex, 16));
+      })
+      .replace(/\\\//g, "/")
+      .replace(/&#x([0-9a-fA-F]+);/g, function (_, hex) {
+        return String.fromCharCode(parseInt(hex, 16));
+      })
+      .replace(/&#(\d+);/g, function (_, dec) {
+        return String.fromCharCode(Number(dec));
+      })
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"');
+  };
+  var streamUrlIn = function (fragment) {
+    var text = unescapeStreamText(fragment);
+    var re = /(?:https?:)?\/\/[^\s"'<>\\]+|\/[A-Za-z0-9._~%\/-]*preview_videos\/[^\s"'<>\\]*/gi;
+    var best = "";
+    var bestRank = 99;
+    var hit;
+    while ((hit = re.exec(text)) !== null) {
+      var url = hit[0].replace(/[),.;\]}]+$/, "");
+      var path = url.split("?")[0];
+      var isPlaylist = /\.m3u8$/i.test(path);
+      var isMp4 = /\.mp4$/i.test(path);
+      var isPreviewPath = /\/preview_videos\//i.test(path) &&
+        !/\.(?:ts|jpe?g|png|webp|gif)$/i.test(path);
+      if (!isPlaylist && !isMp4 && !isPreviewPath) continue;
+      var normalized = normalizeTrailerSrc(url);
+      if (!normalized) continue;
+      var rank = isPlaylist && isPreviewPath ? 0
+        : isPlaylist ? 1
+        : isPreviewPath ? 2 : 3;
+      if (rank === 0) return normalized;
+      if (rank < bestRank) {
+        bestRank = rank;
+        best = normalized;
+      }
+    }
+    return best;
+  };
   var trailerSrcIn = function (fragment) {
     var tagRe = /<(?:video|source)\b[^>]*>/gi;
     var tag;
@@ -2567,6 +2674,15 @@ function parseDBDetail(html) {
       var src = normalizeTrailerSrc(
         attrOf(tag[0], "src") || attrOf(tag[0], "data-src"));
       if (src) return src;
+      // HLS player 形態：video/source 帶 data-url／data-hls
+      // 等屬性放 playlist，src 本身可能空或者 blob:。
+      var dataAttrs = ["data-url", "data-hls", "data-stream",
+        "data-stream-url", "data-video-url", "data-preview-url",
+        "data-source"];
+      for (var ai = 0; ai < dataAttrs.length; ai++) {
+        var dataSrc = streamUrlIn(attrOf(tag[0], dataAttrs[ai]));
+        if (dataSrc) return dataSrc;
+      }
     }
     return "";
   };
@@ -2610,6 +2726,10 @@ function parseDBDetail(html) {
         trailer = boxSrc;
       }
     }
+    // fix21：容器內任意元素 data-* 屬性／script／JSON 入面
+    // 嘅 HLS playlist 都抽（HLS player 形態 video 可能冇
+    // src，playlist 喺 data 屬性或者初始化 script）。
+    if (!trailer) trailer = streamUrlIn(previewBoxHtml);
     var boxVideoTag = /<video\b[^>]*>/i.exec(previewBoxHtml);
     if (boxVideoTag) {
       previewThumb = attrOf(boxVideoTag[0], "poster") || previewThumb;
@@ -2659,6 +2779,7 @@ function parseDBDetail(html) {
         trailer = tileSrc;
       }
     }
+    if (!trailer) trailer = streamUrlIn(anchorTag);
     var tileImg = /<img\b[^>]*>/i.exec(anchorHit[1]);
     if (tileImg) {
       previewThumb = attrOf(tileImg[0], "src") ||
@@ -2690,6 +2811,10 @@ function parseDBDetail(html) {
       if (/^https?:\/\/[^\"]+\.(?:mp4|m3u8)/i.test(pvSrc)) {
         trailer = pvSrc;
       }
+      if (!trailer) {
+        trailer = streamUrlIn(pvAttrs) ||
+          (previewVideoMatch[2] ? streamUrlIn(previewVideoMatch[2]) : "");
+      }
     }
     previewThumb = attrOf(pvAttrs, "poster") || previewThumb;
   }
@@ -2719,6 +2844,13 @@ function parseDBDetail(html) {
         break;
       }
     }
+  }
+  if (!trailer) {
+    // fix21：player 初始化 script 可能喺容器外（頁尾），
+    // playlist URL 喺 script/JSON 原文。全頁掃 .m3u8／
+    // preview_videos 直鏈（詳情頁只有預告片 player 會出
+    // 呢類 URL）；.ts 分段唔抽、唔估 playlist。
+    trailer = streamUrlIn(html);
   }
   // 劇照：samples/<xx>/<vid>_<l|s>_<n>.jpg。版式要寬容：
   // 用戶實測 10 套有 8 套冇劇照，解析唔可以只認一種形態——
@@ -2917,18 +3049,27 @@ function resolveDbTrailer(parsed, videoId) {
       stream = str(
         data && (data.url || data.preview_url || data.previewUrl ||
           data.stream_url || data.streamUrl || data.video_url ||
-          data.videoUrl || data.src ||
+          data.videoUrl || data.src || data.hls || data.hls_url ||
+          data.hlsUrl || data.playlist || data.m3u8 ||
           (nested && (nested.url || nested.preview_url ||
-            nested.stream_url || nested.src)))
+            nested.stream_url || nested.src || nested.hls ||
+            nested.hls_url || nested.playlist)))
       );
     } catch (parseError) {
       // 非 JSON 回應（純文字 URL／HTML source）後備抽直鏈。
       var plain = /https:\/\/[^\s"'<>]+\.(?:mp4|m3u8)(?:\?[^\s"'<>]*)?/i
-        .exec(str(res.body));
+        .exec(str(res.body).replace(/\\\//g, "/"));
       stream = plain ? plain[0] : "";
     }
-    stream = stream.replace(/&amp;/g, "&");
+    stream = stream.replace(/\\\//g, "/").replace(/&amp;/g, "&");
     if (/^https:\/\/[^\s"]+\.(?:mp4|m3u8)(?:\?[^\s"]*)?$/i.test(stream)) {
+      return stream;
+    }
+    // fix21：JavDB 自存 HLS host 唔係 jdbstatic（實證
+    // h1.hnhr01.com/preview_videos/...），playlist 冇副檔
+    // 名嗰陣認 preview_videos 路徑（唔認 .ts 分段）。
+    if (/^https:\/\/[^\s"]+\/preview_videos\/[^\s"]*$/i.test(stream) &&
+        !/\.ts(?:\?|$)/i.test(stream)) {
       return stream;
     }
     // 簽名直鏈可能冇副檔名：只認 JavDB 自家 CDN 嘅
@@ -3434,7 +3575,17 @@ function catalogPage(page, category) {
       if (data.items.length === 0 && dbLoginRequiredCategory(category)) {
         throw new Error("javdb api empty login category");
       }
-      return { items: data.items, hasMore: data.hasMore === true };
+      // fix21：API 回滿頁但 hasMore false（中間層舊版／
+      // 分頁連結認唔到）唔可以令列表得一頁，滿頁照出
+      // 下一頁；searchstar 單頁分類除外。
+      return {
+        items: data.items,
+        hasMore: data.hasMore === true ||
+          (!/^searchstar:/.test(str(category)) &&
+            !/^rank:(daily|weekly|monthly|fanza|(uncensored|fc2)-(daily|weekly|monthly))$/
+              .test(str(category).split("|")[0]) &&
+            dbFullPage(data.items))
+      };
     }
   } catch (error) {
     // 跌返直連（API 唔通唔成版死）。
@@ -3450,7 +3601,10 @@ function search(page, query) {
     });
     if (data && Array.isArray(data.items) &&
         (data.items.length > 0 || page > 1)) {
-      return { items: data.items, hasMore: data.hasMore === true };
+      return {
+        items: data.items,
+        hasMore: data.hasMore === true || dbFullPage(data.items)
+      };
     }
     if (data && Array.isArray(data.items) && !str(query).trim()) {
       return { items: [], hasMore: false };

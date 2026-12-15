@@ -387,13 +387,19 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 			result.Page = max(1, state.Page)
 			descriptor, _ := registeredDescriptor(source)
 			if !descriptor.ContinuousFeed && state.Page > 1 {
-				result.HasMore = state.HasMore
+				// fix21：唔可以俾舊 state.HasMore 覆蓋新攞到
+				// 嘅 hasMore——舊值一旦誤判 false（分頁連結
+				// 認唔到），之後每次刷新第一頁都俾毒住，
+				// 列表永遠得一頁。新舊任一話有下一頁就出
+				// 下一頁請求，尾頁回空／重複由前端停載。
+				result.HasMore = result.HasMore || state.HasMore
 			}
 		}
 	} else {
 		items = mergeNativeCatalog(previous, result.Items)
 		if result.Page < state.Page {
-			result.Page, result.HasMore = state.Page, state.HasMore
+			result.Page = state.Page
+			result.HasMore = result.HasMore || state.HasMore
 		}
 	}
 	engine.catalogs[source] = items
