@@ -133,6 +133,10 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 				return "https://www.10musume.com/"
 			case strings.HasSuffix(host, "pacopacomama.com"):
 				return "https://www.pacopacomama.com/"
+			case strings.HasSuffix(host, "mgstage.com"):
+				return "https://www.mgstage.com/"
+			case strings.HasSuffix(host, "avbase.net"):
+				return "https://www.avbase.net/"
 			}
 		}
 		return "https://javdb.com/"

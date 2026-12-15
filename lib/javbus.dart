@@ -1993,14 +1993,18 @@ List<String> javbusDiagnosticLines(String diagnostic) {
     'authed' => '登录版',
     'anon' => '匿名版（未登录状态）',
     'fallback' => '后备来源页面',
+    'public' => '公开页面（免登录）',
     _ => '未能确认',
   };
   final trailer = switch (fields['trailer']) {
     'page' => '已取得（页面内嵌）',
     'official' => '已取得（官网后备）',
     'endpoint' => '已取得（站方接口）',
+    'javtrailers' => '已取得（JavTrailers 镜像）',
+    'mgs' => '已取得（MGS 官网样片）',
     _ => '未取得',
   };
+  final isAvbase = fields['mode'] == 'avbase';
   final tile = switch (fields['tile']) {
     'authed' => '登录版预告片格',
     'anon' => '匿名版预告片格（指向登录）',
@@ -2067,13 +2071,15 @@ List<String> javbusDiagnosticLines(String diagnostic) {
   final expired = fields['expired'] == '1';
   return [
     zh('诊断信息（截图反馈时请包含这一区）'),
-    zh('详情来源：${fields['source'] ?? '未知'}'),
+    zh('详情来源：${fields['source'] ?? '未知'}${isAvbase ? '（avbase 版）' : ''}'),
     zh('页面状态：$page'),
     zh('预告片直链：$trailer'),
-    zh('预告片格：$tile'),
-    zh('预告片容器：${fields['box'] == '1' ? '有' : '没有'}'),
-    zh('已保存 Cookie：$cookies 个${expired ? '（已标记过期）' : ''}'),
-    zh('浏览器 UA：${fields['ua'] == '1' ? '已保存' : '未保存'}'),
+    if (!isAvbase) ...[
+      zh('预告片格：$tile'),
+      zh('预告片容器：${fields['box'] == '1' ? '有' : '没有'}'),
+      zh('已保存 Cookie：$cookies 个${expired ? '（已标记过期）' : ''}'),
+      zh('浏览器 UA：${fields['ua'] == '1' ? '已保存' : '未保存'}'),
+    ],
     zh('详情缓存：${fields['cache'] == '1' ? '命中缓存' : '实时取得'}'),
     if (api.isNotEmpty) zh('数据通道：$api'),
     if (probe.isNotEmpty) zh('保存探测：$probe'),

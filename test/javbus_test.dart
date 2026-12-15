@@ -542,6 +542,22 @@ void main() {
     expect(attempts.join('\n'), contains('Cookie 未生效'));
     expect(attempts.join('\n'), contains('403'));
     expect(attempts.join('\n'), contains('未能確認'));
+    // fix22 avbase 版診斷：來源標明 avbase、公開頁面、
+    // JavTrailers／MGS 預告片來源，唔出 Cookie 行。
+    final avbase = javbusDiagnosticLines(
+      'source=www.avbase.net;page=public;trailer=javtrailers;'
+      'tile=none;box=0;cookies=0;expired=0;ua=0;cache=0;'
+      'fail=none;probe=none;attempts=none;mode=avbase;stills=12',
+    );
+    expect(avbase.join('\n'), contains('avbase'));
+    expect(avbase.join('\n'), contains('JavTrailers'));
+    expect(avbase.join('\n'), isNot(contains('Cookie')));
+    final mgs = javbusDiagnosticLines(
+      'source=www.avbase.net;page=public;trailer=mgs;tile=none;'
+      'box=0;cookies=0;expired=0;ua=0;cache=1;fail=none;'
+      'mode=avbase;stills=0',
+    );
+    expect(mgs.join('\n'), contains('MGS'));
     // 空／認唔到嘅 token 唔顯示診斷區。
     expect(javbusDiagnosticLines(''), isEmpty);
     expect(javbusDiagnosticLines('garbage'), isEmpty);

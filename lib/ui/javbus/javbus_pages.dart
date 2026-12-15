@@ -674,6 +674,11 @@ class _JavbusPageState extends State<JavbusPage> {
   // 死 chip；過期同未登入一樣收起，登入掣提示重新登入。
   bool? _loggedIn;
   var _loginExpired = false;
+  // fix22 來源模式：avbase 試用版（首次入 tab 預設寫入核心
+  // state）／javdb 舊版（保留可切回，唔刪 code）。null 未查
+  // 完之前唔載列表，避免模式未定就打錯源。
+  String? _sourceMode;
+  bool get _isAvbase => _sourceMode == 'avbase';
   final _search = TextEditingController();
   final _gridKey = GlobalKey<_PagedGridState>();
 
@@ -710,17 +715,38 @@ class _JavbusPageState extends State<JavbusPage> {
     var expired = false;
     await syncJavbusApiToken(context, widget.store);
     if (!mounted) return;
+    final repository = AppScope.of(context).repository;
     try {
-      final result = await AppScope.of(
-        context,
-      ).repository.sourceAccount(javbusSourceId, '', const {});
+      final result = await repository.sourceAccount(
+        javbusSourceId,
+        '',
+        const {},
+      );
       if (result['loggedIn'] is bool) {
         loggedIn = result['loggedIn'] == true;
       }
       expired = result['expired'] == true;
+      var mode = result['sourceMode'] is String
+          ? (result['sourceMode'] as String).trim()
+          : '';
+      if (mode != 'avbase' && mode != 'javdb') {
+        // 首次入 tab（未設定）：試用預設 avbase，寫入核心
+        // state 持久化；用戶之後切回 JavDB 會保留選擇。
+        mode = 'avbase';
+        try {
+          await repository.sourceAccount(javbusSourceId, 'setSourceMode', {
+            'mode': mode,
+          });
+        } catch (_) {}
+        if (!mounted) return;
+      }
+      _sourceMode = mode;
       if (expired) loggedIn = false;
     } catch (_) {}
     if (!mounted) return;
+    // 狀態查唔到都唔好卡死列表：用 avbase 試用預設顯示，
+    // 核心未寫入模式時列表仍行 JavDB 舊路，唔會死頁。
+    _sourceMode ??= 'avbase';
     setState(() {
       _loggedIn = loggedIn;
       _loginExpired = expired;
@@ -764,6 +790,27 @@ class _JavbusPageState extends State<JavbusPage> {
         unawaited(_refreshLoginStatus());
       }),
     );
+  }
+
+  /// 切換來源模式（avbase 試用／JavDB 舊版）：寫入核心
+  /// state 持久化，重置分類選擇，列表按新模式重載。
+  Future<void> _switchSourceMode(String mode) async {
+    if (_sourceMode == mode) return;
+    try {
+      await AppScope.of(context).repository.sourceAccount(
+        javbusSourceId,
+        'setSourceMode',
+        {'mode': mode},
+      );
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _sourceMode = mode;
+      _section = 0;
+      _kind = JavbusListKind.censored;
+      _actressKind = JavbusListKind.censored;
+      _picks = {};
+    });
   }
 
   @override
@@ -842,7 +889,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   // JavDB 登入（fix14）：同模組瀏覽器登入同一頁。
                   // 綠色模式／未贊助成個 tab 唔顯示，入口自然跟住
                   // 隱藏（呢度 gate 過先入到嚟）。
-                  if (WebViewBridge.supported)
+                  if (!_isAvbase && WebViewBridge.supported)
                     BarButton(
                       icon: _isLoggedIn
                           ? Icons.person_rounded
@@ -922,6 +969,21 @@ class _JavbusPageState extends State<JavbusPage> {
                 ),
                 child: searchField,
               ),
+            // fix22 來源切換：avbase 試用版／JavDB 舊版保留
+            // 可切回。avbase 模式冇無碼／FC2／排行榜（用戶
+            // 講明唔要），女優區顯示追蹤清單＋搜尋入口。
+            _chipRow([
+              for (final (mode, label) in [
+                ('avbase', 'avbase'),
+                ('javdb', 'JavDB'),
+              ])
+                _chip(
+                  key: ValueKey('javbus-source-$mode'),
+                  label: label,
+                  selected: _sourceMode == mode,
+                  onTap: () => unawaited(_switchSourceMode(mode)),
+                ),
+            ]),
             Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: form == FormFactor.phone ? 0 : _inset(context),
@@ -930,13 +992,13 @@ class _JavbusPageState extends State<JavbusPage> {
                 options: [
                   ChoiceOption(0, zh('番号')),
                   ChoiceOption(1, zh('女优')),
-                  ChoiceOption(2, zh('排行榜')),
+                  if (!_isAvbase) ChoiceOption(2, zh('排行榜')),
                 ],
-                selected: _section,
+                selected: _isAvbase && _section == 2 ? 0 : _section,
                 onSelected: (value) => setState(() => _section = value),
               ),
             ),
-            if (_section == 0) ...[
+            if (_section == 0 && !_isAvbase) ...[
               _chipRow([
                 for (final (kind, label) in [
                   (JavbusListKind.censored, '有码'),
@@ -970,7 +1032,7 @@ class _JavbusPageState extends State<JavbusPage> {
                 ),
               ),
             ],
-            if (_section == 1)
+            if (_section == 1 && !_isAvbase)
               _chipRow([
                 for (final (kind, label) in [
                   (JavbusListKind.censored, '有码'),
@@ -983,7 +1045,7 @@ class _JavbusPageState extends State<JavbusPage> {
                     onTap: () => setState(() => _actressKind = kind),
                   ),
               ]),
-            if (_section == 2)
+            if (_section == 2 && !_isAvbase)
               _chipRow([
                 for (final (id, label) in javbusRankOptionsFor(loggedIn: _isLoggedIn))
                   _chip(
@@ -994,12 +1056,45 @@ class _JavbusPageState extends State<JavbusPage> {
                   ),
               ]),
             Expanded(
-              child: switch (_section) {
+              child: _sourceMode == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : _isAvbase && _section == 1
+                  // avbase 冇女優索引頁：顯示追蹤清單，新女優
+                  // 經頂部搜尋（女優名）加入追蹤。
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            _inset(context),
+                            0,
+                            _inset(context),
+                            4,
+                          ),
+                          child: Text(
+                            zh('追踪中的女优；搜索女优名可查看并追踪'),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                        Expanded(
+                          child: JavbusFollowList(
+                            store: widget.store,
+                            inset: _inset(context),
+                          ),
+                        ),
+                      ],
+                    )
+                  : switch (_section) {
                 1 => _PagedGrid(
                   key: _gridKey,
                   store: widget.store,
                   actresses: true,
-                  identity: 'actresses-${_actressKind.name}-${_isLoggedIn ? 'in' : 'out'}',
+                  identity: 'actresses-${_actressKind.name}-${_isLoggedIn ? 'in' : 'out'}-$_sourceMode',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,
@@ -1017,7 +1112,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   key: _gridKey,
                   store: widget.store,
                   actresses: false,
-                  identity: '$_rank-${_isLoggedIn ? 'in' : 'out'}',
+                  identity: '$_rank-${_isLoggedIn ? 'in' : 'out'}-$_sourceMode',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,
@@ -1037,7 +1132,7 @@ class _JavbusPageState extends State<JavbusPage> {
                   actresses: false,
                   sortByDate: _picks['sort'] == 'date',
                   identity:
-                      '${javbusCatalogCategory(_kind, picks: _picks)}-${_isLoggedIn ? 'in' : 'out'}',
+                      '${javbusCatalogCategory(_kind, picks: _picks)}-${_isLoggedIn ? 'in' : 'out'}-$_sourceMode',
                   coverAspect: widget.store.coverCardAspectFor(
                     javbusSourceId,
                     _aspectKey,
@@ -1550,6 +1645,10 @@ String _trailerReferer(String url) {
     return 'https://www.caribbeancom.com/';
   }
   if (host.endsWith('1pondo.tv')) return 'https://www.1pondo.tv/';
+  if (host.endsWith('mgstage.com')) return 'https://www.mgstage.com/';
+  if (host.endsWith('javtrailers.com')) {
+    return 'https://www.javtrailers.com/';
+  }
   return 'https://javdb.com/';
 }
 
@@ -2042,7 +2141,9 @@ class _ActressAvatarState extends State<_ActressAvatar> {
   }
 
   void _load() {
-    if (widget.avatar.isNotEmpty || widget.name.trim().isEmpty) return;
+    // fix22：gfriends／AVDB 映射頭像優先過站源圖（avbase
+    // DMM actjpgs 細圖／JavDB avatar），解析唔到先用站源圖。
+    if (widget.name.trim().isEmpty) return;
     castAvatarResolver(widget.store)
         .resolve(
           actressDisplayName(widget.name),
@@ -2059,7 +2160,7 @@ class _ActressAvatarState extends State<_ActressAvatar> {
 
   @override
   Widget build(BuildContext context) {
-    final avatar = widget.avatar.isNotEmpty ? widget.avatar : _resolved;
+    final avatar = _resolved.isNotEmpty ? _resolved : widget.avatar;
     if (avatar.isEmpty) {
       final colors = Theme.of(context).colorScheme;
       final name = actressDisplayName(widget.name);

@@ -559,6 +559,13 @@ function parseStar(html, starId) {
 
 // ---------- contract ----------
 function categories() {
+  if (avIsAvbaseMode()) {
+    // avbase 模式：只出番號＋女優（無碼／FC2／排行榜唔做）。
+    return [
+      { id: "censored", name: "番號" },
+      { id: "actresses", name: "女優" }
+    ];
+  }
   var rows = [
     { id: "censored", name: "有碼" },
     { id: "uncensored", name: "無碼" }
@@ -3564,6 +3571,11 @@ function apiCall(path, body) {
 }
 
 function catalogPage(page, category) {
+  if (avIsAvbaseMode()) {
+    var avPage = avCatalogPage(page, category);
+    if (avPage) return avPage;
+    // avbase 唔支援嘅分類跌返 JavDB 版（保留 fallback）。
+  }
   try {
     var data = apiCall("/javdb/catalog", {
       page: page > 0 ? Math.floor(page) : 1,
@@ -3594,6 +3606,7 @@ function catalogPage(page, category) {
 }
 
 function search(page, query) {
+  if (avIsAvbaseMode()) return avSearch(page, query);
   try {
     var data = apiCall("/javdb/search", {
       page: page > 0 ? Math.floor(page) : 1,
@@ -3633,6 +3646,21 @@ function diagWith(diagnostic, key, value) {
 }
 
 function detail(sourceId) {
+  var sidText = str(sourceId).trim();
+  if (/^actress:av-/.test(sidText) || sidText.indexOf("|av:") >= 0) {
+    return avDetail(sidText);
+  }
+  if (avIsAvbaseMode() && sidText &&
+      sidText.indexOf("actress:") !== 0 &&
+      sidText.indexOf("|v:") < 0) {
+    try {
+      return avDetail(sidText);
+    } catch (error) {
+      // avbase 搵唔到先跌返 JavDB 版詳情（保留 fallback）；
+      // 限流／網絡錯誤照拋，唔靜默換源扮 avbase 成功。
+      if (!error || error.avbaseKind !== "missing") throw error;
+    }
+  }
   // fix20 搬機（取代上一輪 fix20 直連優先）：中間層搬去
   // Oracle 第二部機經鏡像 581/582 代攞（主域喺嗰邊 451
   // 地區封鎖、鏡像 200），伺服器出口唔再受限，詳情改返
@@ -3742,6 +3770,10 @@ function detail(sourceId) {
 
 function account(command, payload) {
   var cmd = str(command).trim();
+  if (cmd === "setSourceMode") {
+    return { ok: true, sourceMode: avSetSourceMode(
+      str(payload && payload.mode).trim()) };
+  }
   if (cmd === "setApiToken") {
     if (host.isMiddleware) return { ok: false };
     var token = str(payload && payload.token).trim();
@@ -3786,10 +3818,12 @@ function account(command, payload) {
   }
   // status：本機＋伺服器合併（另一部裝置保存嘅登入都認）。
   var status = accountDirect(command, payload);
+  status.sourceMode = avSourceMode();
   try {
     var remoteStatus = apiCall("/javdb/account", {
       command: "", payload: {}
     });
+    status.sourceMode = avSourceMode();
     if (remoteStatus) {
       status.apiLoggedIn = remoteStatus.loggedIn === true;
       status.apiExpired = remoteStatus.expired === true;
@@ -3802,3 +3836,709 @@ function account(command, payload) {
   return status;
 }
 
+// Peach genre_taxonomy 日中對照（加工版，見 avbase 段頭註釋）。
+var AV_GENRE_ZH = {"1v1性交": "双人性爱", "2回射精": "射精", "2穴挿入": "双洞齐插", "3P・4P": "多P", "COSPLAY服飾": "角色扮演", "Fカップ": "巨乳", "Hカップ": "巨乳", "M女": "调教", "M字開腿": "M字开腿", "M男": "女性主导", "VR専用": "VR", "Wフェラ": "口交", "W姦": "多P", "Y字バランス": "身体柔软", "おしっこ": "放尿", "おもちゃ": "性玩具", "お姉さん": "御姐", "お嬢様": "千金小姐", "お嬢様・令嬢": "千金小姐", "お尻": "美臀", "お掃除": "掃除口交", "お掃除フェラ": "掃除口交", "お漏らし": "放尿", "お風呂": "浴室", "かわいい": "可爱", "かわいい系": "可爱", "くぱぁ": "局部特写", "くびれ": "细腰", "ごっくん": "吞精", "ご奉仕フェラ": "口交", "そっくりさん": "明星脸", "ちっぱい": "贫乳", "のぞき": "偷拍偷窥", "ぱいぱん": "白虎", "ふたなり": "扶她", "ぶっかけ": "顏射", "ぽちゃ": "微胖", "ぽっちゃり": "丰满", "むっちり": "丰满", "めがね": "眼镜", "ややぽちゃ": "微胖", "ややポチャ": "微胖", "わき": "腋", "アイドル": "偶像艺人", "アイドル・芸能人": "偶像艺人", "アクメ・オーガズム": "高潮", "アジア女優": "外国人", "アスリート": "运动", "アップ": "局部特写", "アナル": "屁眼", "アナルしっぽ": "性玩具", "アナルシリーズ": "屁眼", "アナルセックス": "肛交", "アナルファック": "肛交", "アナルプラグ": "性玩具", "アナル中出し": "肛交", "アナル舐め": "毒龙", "アナル責め": "屁眼", "アニコス": "角色扮演", "アニメ声": "动漫音", "アヘ顔": "阿黑颜", "イタズラ": "痴汉", "イメージビデオ": "写真映像", "イラマチオ": "深喉", "インストラクター": "教练", "ウェディングドレス": "婚纱", "ウエディングドレス": "婚纱", "エステ": "按摩", "エナメル": "皮衣皮裙", "エロボディ": "色气身材", "エロ乳房": "色气乳房", "エロ乳首": "色气乳头", "オイル": "油压", "オナサポ": "淫语", "オナニー": "自慰", "オナホ": "性玩具", "オナホコキ": "性玩具", "オナホール": "性玩具", "オフィス": "办公室", "オモチャ": "性玩具", "カーセックス": "车震", "ガリボイン": "瘦巨乳", "ガン突き": "打桩", "キス": "接吻", "キス・接吻": "接吻", "キャバ嬢・風俗嬢": "陪酒女郎", "キャビンアテンダント": "空姐", "キャリアウーマン": "秘书OL", "ギャプ萌え": "反差", "ギャル": "辣妹", "ギャル系": "辣妹", "ギリモザ": "薄码", "クビレ": "细腰", "クンニ": "舔陰", "クンニリングス": "舔陰", "グラドル": "偶像艺人", "グラビア": "写真映像", "グラマラス": "丰满", "グラマー": "丰满", "グロマン": "深色阴部", "コス": "角色扮演", "コスチューム": "角色扮演", "コスプレ": "角色扮演", "コスプレ一般": "角色扮演", "コックリング": "性玩具", "コルセット": "情趣内衣", "コンパニオン": "陪酒女郎", "ゴムフェラ": "口交", "サキュバス": "角色扮演", "ザーメン搾り取": "搾精", "ザーメン注入": "中出", "ザーメン発射": "射精", "シックスナイン": "69", "シャワー": "浴室", "ショタ": "正太", "ショートカット": "短发", "ショートヘア": "短发", "スカトロ": "排便", "スクール水着": "泳装", "スケベな淫乱淑女": "痴女", "スジマン": "美穴", "スチュワーデス": "空姐", "ストッキング": "丝袜", "スポーツ": "运动", "スレンダー": "苗条", "スーツ": "OL制服", "セーラー": "制服", "セーラー服": "制服", "ソフトSM": "调教", "ソープ": "风俗店", "タイツ": "丝袜", "タトゥー": "纹身", "ダイナマイトボディ": "火辣身材", "ダイナマイトボディー": "火辣身材", "チカン": "痴汉", "チャイナドレス": "旗袍汉服", "チンポ舐め": "口交", "ツインテー": "双马尾", "ツインテール": "双马尾", "ツンデレ": "傲娇", "デ●尻": "巨臀", "ディルド": "性玩具", "ディープスロート": "深喉", "デカチン": "巨根", "デカチン・巨根": "巨根", "デカビラ": "大阴唇", "デカ乳輪": "大乳晕", "デカ乳首": "大乳头", "デジモ": "有码", "デビュー作品": "初拍", "デリヘル": "风俗店", "ドキュメンタリー": "纪录片", "ドラッグ": "药物", "ドラマ": "剧情", "ナンパ": "搭讪", "ナース": "护士", "ナース・看護婦": "护士", "ニューハーフ": "跨性别", "ニーソックス": "丝袜", "ノーハンド": "口交", "ノーハンドフェラ": "口交", "ハイヒール": "高跟", "ハメ撮り": "主观视角", "ハード系": "痴女", "ハーフ": "混血", "ハーレム": "多人", "バイブ": "性玩具", "バキュームフェラ": "口交", "バック": "后入", "バニー": "兔女郎", "バニーガール": "兔女郎", "パイズリ": "乳交", "パイパン": "白虎", "パフィーニップル": "凸乳晕", "パンスト": "丝袜", "パンスト・タイツ": "丝袜", "パンチラ": "走光", "ビキニ": "泳装", "ビジネススーツ": "OL制服", "ビラマン": "大阴唇", "ピストン": "打桩", "ピンクローター": "性玩具", "フィスト": "拳交", "フィストファック": "拳交", "フェラ": "口交", "フェラチオ": "口交", "フェラポーズ": "口交", "フェラ抜き": "口交", "フェラ撮影会": "口交", "フェラ顔": "口交", "ブルマ": "体操服", "ブロンド": "金发", "ヘルス・ソープ": "风俗店", "ベスト・総集編": "合集", "ペニスポンプ": "性玩具", "ホテル": "酒店", "ボンテージ": "皮衣皮裙", "ポルチオ": "敏感体质", "マッサージ": "按摩", "ミニスカ": "迷你裙", "ミニマム": "娇小", "ミニ系": "娇小", "メイド": "女仆", "メガネ": "眼镜", "メンエス": "按摩", "メンズエステ": "按摩", "モ無し": "无码", "ランジェリー": "情趣内衣", "レイプ": "强制剧情", "レオタード": "体操服", "レズ": "百合", "レズキス": "百合", "レズビアン": "百合", "レースクィーン": "赛车女郎", "レースクイーン": "赛车女郎", "ロケット乳": "火箭乳", "ロリ": "萝莉", "ローション": "油压", "ローション・オイル": "油压", "ローター": "性玩具", "ローター責め": "性玩具", "三十路": "熟女", "下着": "情趣内衣", "不倫": "出轨", "不穿內褲": "无内裤", "不穿胸罩": "无胸罩", "中出": "中出", "中出し": "中出", "主婦": "人妻", "主観": "主观视角", "主觀視角": "主观视角", "乱交": "多人", "乳交": "乳交", "乳液": "油压", "亀頭責め": "龟头责", "亂倫": "近亲", "二穴同入": "双洞齐插", "二穴同插": "双洞齐插", "五十路": "熟女", "交互フェラ": "口交", "人妻": "人妻", "人妻・主婦": "人妻", "仁王立ち": "口交", "仁王立ちフェラ": "口交", "他人棒": "绿帽NTR", "伴侶": "伴侣", "低身長": "娇小", "体操服": "体操服", "体操着": "体操服", "体操着・ブルマ": "体操服", "体験告白": "剧情", "修女": "修女", "假陽具": "性玩具", "偶像": "偶像艺人", "偷窺": "偷拍偷窥", "偽乳": "隆胸", "偽乳(豊胸乳)": "隆胸", "催眠": "催眠剧情", "兔女郎": "兔女郎", "入浴": "浴室", "內衣": "情趣内衣", "兩女一男": "多P", "兩男一女": "多P", "兩男兩女": "多P", "公主": "公主角色", "公共場所": "公共场所", "其他學生": "学生", "冒險": "冒险剧情", "凌辱": "调教", "処女": "处女设定", "出軌": "出轨", "初撮り": "初拍", "初撮り娘": "初拍", "初裏": "初次无码", "制服": "制服", "制服外套": "制服外套", "刺青": "纹身", "刺青紋身": "纹身", "剃毛": "白虎", "剛毛": "多毛", "勃起乳首": "勃起乳头", "包茎フェラ": "口交", "半外半中出し": "中出", "南國度假地": "热带度假", "即ハメ": "直接进入", "原作改編": "原作改编", "友誼": "友情", "口交": "口交", "口内射精": "口爆", "口内発射": "口爆", "口淫": "口交", "口爆": "口爆", "口球": "口球", "可愛い": "可爱", "可愛いサンタ": "角色扮演", "可愛い声": "娃娃音", "可愛い系": "可爱", "名器": "名器", "吞精": "吞精", "和服": "和服浴衣", "和服・浴衣": "和服浴衣", "四十路": "熟女", "垂れ乳": "下垂乳", "垂れ長乳": "长垂乳", "変態": "变态", "多P": "多人", "多毛": "多毛", "大人のおもちゃ": "性玩具", "大噴射": "射精", "大学生": "学生", "大小姐": "千金小姐", "大屁股": "巨臀", "大量射精": "射精", "大量発射": "射精", "大量精子": "射精", "大量顔射": "顏射", "天然美巨乳": "巨乳", "天然陰毛": "多毛", "太太": "人妻", "夫妻交換": "换妻换夫", "奥様": "人妻", "女上位": "騎乘位", "女上司": "同事上司", "女傭": "女仆", "女優ベスト・総集編": "合集", "女優按摩棒": "性玩具", "女兒": "女儿角色", "女同性戀": "百合", "女同接吻": "百合", "女大學生": "学生", "女子大生": "学生", "女子校生": "学生", "女子高生製服": "制服", "女学生": "学生", "女學生": "学生", "女忍者": "女忍者", "女戰士": "女战士", "女捜査官": "女搜查官", "女教師": "教师", "女王": "女性主导", "女王様": "女性主导", "女装・男の娘": "伪娘", "女醫生": "女医生", "奴隸": "调教", "妄想剧情": "妄想剧情", "妊娠": "孕妇", "妊婦": "孕妇", "妊婦・出産": "孕妇", "妓女": "风俗女郎", "妹妹": "妹妹角色", "姉・妹": "姐妹", "姐姐": "御姐", "姐弟": "姐弟", "婚紗禮服": "婚纱", "媚薬": "药物", "媽媽的朋友": "母亲的朋友", "子宮頸": "宫颈", "孕婦": "孕妇", "学園もの": "教室学校", "学校": "教室学校", "学生": "学生", "学生服": "制服", "學校作品": "教室学校", "學校泳裝": "泳装", "家庭教師": "家庭教师", "家教": "家庭教师", "寝取られ": "绿帽NTR", "寝取り": "绿帽NTR", "寝取り・寝取られ": "绿帽NTR", "寝取り・寝取られ・NTR": "绿帽NTR", "寡婦": "寡妇角色", "寫真": "写真映像", "導尿": "导尿", "小便": "放尿", "小柄": "娇小", "尖がりオッパイ": "尖乳", "尻": "美臀", "尻フェチ": "美臀", "尻毛": "多毛", "尿失禁": "放尿", "局部アップ": "局部特写", "局部特寫": "局部特写", "屋外": "户外", "展場女孩": "展会女郎", "左右口交": "口交", "巨ちん": "巨根", "巨乳": "巨乳", "巨乳爆乳": "巨乳", "巨乳輪": "大乳晕", "巨大乳輪": "大乳晕", "巨大阴茎": "巨根", "巨大陰莖": "巨根", "巨尻": "巨臀", "巨根": "巨根", "已婚婦女": "人妻", "平胸": "贫乳", "幼なじみ": "青梅竹马", "幼妻": "人妻", "強姦": "强制剧情", "後入": "后入", "後背位": "后入", "御宅族": "宅女宅男", "復古": "复古风格", "微乳": "贫乳", "微熟女": "微熟女", "心理驚悚": "心理惊悚", "性奴": "调教", "性教育": "性教育", "性轉換·女體化": "性转·女体化", "性風俗": "风俗店", "性騷擾": "性骚扰剧情", "恋愛": "女友", "恋腿癖": "恋腿", "恐怖": "恐怖剧情", "情侶": "情侣", "惡作劇": "恶作剧", "惡搞": "恶搞", "懷舊": "怀旧风格", "懸疑": "悬疑剧情", "戀乳癖": "恋乳", "戀愛": "女友", "戀腿癖": "恋腿", "戏剧": "剧情", "戲劇": "剧情", "戶外": "户外", "手コキ": "手交", "手マン": "手交", "手指插入": "手交", "手枷": "捆绑", "手淫": "自慰", "打屁股": "调教", "打手槍": "自慰", "拉拉隊": "啦啦队员", "拘束": "捆绑", "拳交": "拳交", "指マン": "手交", "按摩": "按摩", "按摩棒": "性玩具", "挟射": "乳交", "捆綁": "捆绑", "捲髮": "卷发", "掃除": "掃除口交", "排便": "排便", "探花": "探花", "接吻": "接吻", "插入異物": "性玩具", "搔癢": "挠痒", "搭訕": "搭讪", "搾り取": "搾精", "播音員": "播音员", "放尿": "放尿", "放尿・お漏らし": "放尿", "敏感": "敏感体质", "敏感乳首": "敏感乳头", "教室": "教室学校", "教師": "教师", "數位馬賽克": "有码", "旅行": "旅行", "旗袍": "旗袍汉服", "早漏": "射精", "明星臉": "明星脸", "曬黑": "晒黑肤色", "服務生": "服务员", "未処理マ○毛": "多毛", "束縛": "捆绑", "校服": "制服", "格鬥家": "格斗选手", "業餘": "素人", "模特兒": "模特", "正太控": "正太控", "正常位": "传教士", "歷史劇": "历史剧", "殘忍畫面": "残虐表现", "母乳": "母乳", "母親": "母亲角色", "比基尼": "泳装", "水手服": "制服", "水着": "泳装", "汗": "汗湿", "汗だく": "汗湿", "汽車性愛": "车震", "泡泡襪": "泡泡袜", "泥酔": "醉酒", "泳裝": "泳装", "洗澡": "浴室", "流出": "泄密流出", "流汗": "汗湿", "浣腸": "排便", "浪叫": "呻吟", "浮気": "出轨", "浴衣": "和服浴衣", "海": "户外", "淋浴沐浴": "浴室", "淫乱": "痴女", "淫乱・ハード系": "痴女", "淫蕩手淫": "自慰", "淫語": "淫语", "深喉": "深喉", "混血美女": "混血", "清楚": "清纯", "清楚系": "清纯", "清純": "清纯", "清純系": "清纯", "温泉": "温泉", "温泉・旅行": "温泉", "溫泉": "温泉", "滑稽模仿": "恶搞", "漁網褲襪": "丝袜", "漂亮屁股": "美臀", "潮吹": "潮吹", "潮吹き": "潮吹", "潮吹き娘": "潮吹", "激しいフェラ": "口交", "激カワ": "可爱", "濃厚中出し": "中出", "濕身": "湿身", "濕透": "湿身", "濫交": "多人", "灌腸": "排便", "無": "无码", "無修正": "无码", "無套內射": "中出", "無毛": "白虎", "無理矢理": "强制剧情", "熟女": "熟女", "熟女/人妻": "熟女", "爆乳": "巨乳", "爛醉如泥的": "醉酒", "牛メイド": "女仆", "特濃ザーメン": "射精", "猫ランジェリー": "情趣内衣", "猫耳": "猫耳", "獵豔": "搭讪", "玉舐め": "口交", "玩具": "性玩具", "瑜伽·健身": "瑜伽·健身", "生": "中出", "生SEX": "中出", "生セックス": "中出", "生ハメ": "中出", "生ハメ撮り": "主观视角", "生中出し": "中出", "生姦": "中出", "生挿入": "中出", "男同性戀": "男同", "異物挿入": "性玩具", "病院・クリニック": "医院", "痴女": "痴女", "痴漢": "痴汉", "瘦小身型": "娇小", "白い肌": "白皙", "白人": "白人出演", "白人女優": "外国人", "白天出軌": "出轨", "白天出轨": "出轨", "白眼失神": "翻白眼·失神", "白虎": "白虎", "盗撮": "偷拍偷窥", "盗撮・のぞき": "偷拍偷窥", "監禁": "强制剧情", "看護婦": "护士", "看護婦・ナース": "护士", "看護師": "护士", "眼鏡": "眼镜", "眼鏡娘": "眼镜", "着エロ": "写真映像", "着物": "和服浴衣", "着物・浴衣": "和服浴衣", "着衣パイズリ": "乳交", "短裙": "短裙", "短髪": "短发", "短髮": "短发", "科幻": "科幻剧情", "秘書": "秘书OL", "空中小姐": "空姐", "空姐": "空姐", "立即口交": "口交", "立即騎乘": "騎乘位", "站立後入": "后入", "站立性交": "站立性爱", "童年朋友": "青梅竹马", "童貞": "处男", "競泳水着": "泳装", "第一人稱攝影": "主观视角", "第一人稱視角(POV)": "主观视角", "筋肉": "腹肌", "精子を大噴射": "射精", "精子を搾り": "搾精", "精子を搾り取": "搾精", "精子を搾り取って": "搾精", "精液搾り": "搾精", "精選綜合": "合集", "精飲": "吞精", "糞便": "排便", "紀錄片": "纪录片", "約會": "约会", "純欲": "纯欲", "素人": "素人", "素人作品": "素人", "細身": "苗条", "絕頂高潮": "高潮", "給女性觀眾": "女性向", "絲襪": "丝袜", "絲襪、過膝襪": "丝袜", "經歷告白": "经历讲述", "綜藝": "综艺", "網タイツ": "丝袜", "緊縛": "捆绑", "緊身衣": "紧身衣", "総集編": "合集", "縛り": "捆绑", "縛り・緊縛": "捆绑", "美マン": "美穴", "美乳": "美乳", "美乳輪": "美乳晕", "美乳首": "美乳头", "美人": "高颜值", "美人名女優": "高颜值", "美人輪": "美乳晕", "美女": "高颜值", "美容院": "按摩", "美少女": "高颜值", "美少女系": "高颜值", "美尻": "美臀", "美巨乳": "巨乳", "美巨尻": "美巨臀", "美熟女": "美熟女", "美爆乳": "巨乳", "美白": "白皙", "美穴": "美穴", "美肌": "美肌", "美肌・美白": "美肌", "美脚": "美腿", "美腳": "美腿", "美臀": "美臀", "美貧乳": "贫乳", "美顔": "高颜值", "美魔女": "美魔女", "羞恥": "羞耻", "義母": "母子设定", "老太婆": "老年女性角色", "老年男性": "老年男性角色", "肉肉女": "丰满", "肌肉": "肌肉体型", "肛交": "肛交", "肛門・肛交": "屁眼", "背後插入": "后入", "背部騎乘位": "騎乘位", "胖女人": "肥胖体型", "脚フェチ": "恋足", "脫衣": "脱衣", "腋コキ": "腋", "腋見せフェチ": "腋", "腰が柔らかい": "身体柔软", "腹筋": "腹肌", "膣内射精": "中出", "自慰": "自慰", "舌上射精": "口爆", "舌上発射": "口爆", "舔陰": "舔陰", "色白": "白皙", "花嫁": "新娘", "芸能人": "偶像艺人", "苗條": "苗条", "若妻": "人妻", "若妻・幼妻": "人妻", "荡妇": "痴女", "蒙面・面罩": "蒙面", "蕩婦": "痴女", "薄馬賽克": "薄码", "藝人": "偶像艺人", "藥物": "药物", "蘿莉": "萝莉", "蘿莉塔": "洛丽塔", "蘿莉角色扮演": "萝莉角色扮演", "處女": "处女设定", "處男": "处男", "蠻橫嬌羞": "傲娇", "裏筋": "口交", "裏筋舐め": "口交", "裸體圍裙": "裸体围裙", "製服": "制服", "角色扮演": "角色扮演", "角色扮演者": "角色扮演", "觸手": "触手", "調教": "调教", "講師": "讲师", "護士": "护士", "變性人": "跨性别", "變性者": "跨性别", "豊胸": "隆胸", "豊胸乳": "隆胸", "貓耳女": "猫耳", "貧乳": "贫乳", "貧乳・微乳": "贫乳", "賽車女郎": "赛车女郎", "超乳": "巨乳", "足": "恋足", "足の裏": "恋足", "足コキ": "足交", "足フェチ": "恋足", "足交": "足交", "足指": "恋足", "足裏": "恋足", "跳舞": "舞蹈", "跳蛋": "性玩具", "車内": "车内", "車掌小姐": "女乘务员", "軟体": "身体柔软", "輔助自慰": "自慰辅助", "輪姦": "多人", "辣妹": "辣妹", "辱め": "调教", "近親": "近亲", "近親相姦": "近亲", "迷你裙": "迷你裙", "迷你裙警察": "短裙女警", "逆ナン": "逆搭讪", "逆ナンパ": "逆搭讪", "連褲襪": "丝袜", "運動": "运动", "運動短褲": "运动短裤", "運動裝": "运动服", "過膝襪": "丝袜", "部下・同僚": "同事上司", "部活・マネージャー": "学生", "配信専用素人": "素人", "酔っ払い": "醉酒", "野外": "户外", "野外・露出": "户外露出", "野外露出": "户外露出", "金玉舐め": "口交", "金發": "金发", "金髪": "金发", "金髪・ブロンド": "金发", "長乳首": "长乳头", "長身": "高个", "陥没チクビ": "凹陷乳头", "陥没乳首": "凹陷乳头", "陰毛あり": "多毛", "隠し撮り": "偷拍偷窥", "雙性人": "扶她", "雪白皮膚": "白皙", "電マ": "性玩具", "電車痴漢": "痴汉", "露出": "户外露出", "靴子": "靴子", "音声": "ASMR", "音声作品": "ASMR", "顏射": "顏射", "顏面騎乘": "颜面骑乘", "顔出し": "露脸", "顔射": "顏射", "顔面騎乗": "颜面骑乘", "風俗": "风俗店", "風俗嬢": "风俗女郎", "風呂": "浴室", "食糞": "排便", "飲み会・合コン": "酒会联谊", "飲尿": "饮尿", "飲精": "吞精", "養女": "养女角色", "首次亮相": "初拍", "首絞め": "调教", "馬乗り": "騎乘位", "馬乗りパイズリ": "乳交", "馬乗りフェラ": "口交", "駅弁": "火车便当", "駅弁ファック": "火车便当", "騎乗位": "騎乘位", "騎乘位": "騎乘位", "體育Cosplay": "角色扮演", "高中女生": "学生", "高挑": "高个", "高挑身材": "高个", "高跟鞋": "高跟", "高身長": "高个", "高身長グラマラス": "高个", "高速騎乗位": "騎乘位", "鬼畜": "调教", "黑人演員": "黑人", "黒ギャル": "辣妹", "黒パンスト": "丝袜", "黒乳首": "深色乳头", "黒人": "黑人", "黒人男優": "黑人", "黒髪": "黑发", "鼻鉤": "鼻钩", "龜甲捆綁": "捆绑"};
+var AV_GENRE_EXCLUDE = {};
+["16小時以上作品", "16時間以上作品", "2018暢銷Top100", "2回戦", "4K撮影", "4小時以上作品", "4時間以上作品", "AV女優", "Blu-ray（ブルーレイ）", "DVD已售罄", "MGSだけのおまけ映像付き", "MGS限定特典映像", "Wピース", "あいちゃん", "えろい", "おしゃれ", "おっぱい", "ご奉仕", "ご奉仕プレイ", "しょうなちゃん", "その他", "その他フェチ", "むすめガチャ", "イキまくり", "エッチ", "エロ過ぎ", "オリジナル", "オリジナル動画", "カラコン", "クリスマス", "グリグリ", "コンビネーション", "ゴム", "サランラップ", "サンプル動画", "ジーンズ", "スマホ対応", "セクシー", "セックス", "セール", "チンポ検査", "テ〇ファ", "テカテカ", "トイレ", "ドスケベ", "ヌード", "ハイビジョン", "ハメ", "ピース", "フェチ", "フルハイビジョン(FHD)", "ブリーフ", "プリクラ", "ベッド", "ボディコン", "モデル", "ロングヘアー", "不〇火舞", "亞洲", "亞洲女演員", "人氣標題", "介紹影片", "企画", "企畫", "個人撮影", "個撮", "全裸", "共演", "其他", "其他戀物癖", "写真集", "凄い", "勝負", "单体作品", "単体作品", "各種職業", "同人ソフト オリジナル", "單體作品", "國外進口", "奧斯曼株式會社", "女主角", "女優", "妄想族", "子宮イキ", "完全着衣", "店員", "店長推薦", "店長推薦作品", "引っ越し", "征服感満載", "従順", "性交", "恥ずかしい", "愛好，文化", "感謝祭", "成人電影", "我慢できない", "投稿", "指一本", "擬似", "新居", "早漏改善", "最新影片", "有名人", "期間限定セール", "未公開", "本編なし", "極上", "極楽天国", "正常", "気持ちいい", "無碼流出", "無碼破解", "無編集", "特典映像あり", "独占", "独占配信", "猫ちゃん", "獨占影片", "獨立製作", "着替え", "着衣", "着衣のSEX", "知名女優", "短パン", "精品收藏", "經典", "縞しま", "聖夜に一発", "職業色々", "股間に穴", "腹イキ", "西洋片", "試着室", "買い物", "超VIP", "超有名S級女優", "超気持ちいい", "週排名第一的作品", "配信専用", "重印版", "長編", "限定", "韓國", "高画質"].forEach(function (name) { AV_GENRE_EXCLUDE[name] = true; });
+
+// ---------- avbase 版（fix22 試用，JavDB 版保留可切回） ----------
+// 背景實證：avbase 詳情／女優／tag／片商匿名可讀，封面劇照
+// 係官網圖（pics.dmm.co.jp／image.mgstage.com）冇 JavDB
+// 水印；標題全日文保留；無碼／FC2／排行榜用戶講明唔要，
+// avbase 模式唔出。分頁 ?page=N（1 起計、每頁 30），
+// __NEXT_DATA__ props.pageProps 有 works／total／page，
+// 解析 JSON 唔刮 HTML。搜尋番號準確（唔分大小楷）、女優
+// 正名準、別名靠女優頁 actors[] 對照、唔存在番號 total=0。
+// 未快取約 0.4-0.6 秒／頁，有限流／防刮（datacenter 出口
+// 會 403 Cloudflare challenge）：順序請求＋間隔節流＋
+// 快取＋timeout 重試退避，唔平行爆打。列表混入分割版／
+// VR／合集／BEST／MGS 前綴／素人怪形態，清洗過濾後先出，
+// 番號清洗後先俾模組搜尋 ⇄「搜尋模組現有」。
+// tag 中文：Peach genre_taxonomy.py 日中對照加工（中文
+// 用詞改返 App 現有詞彙），按 genre 日文名查表出中文，
+// 前端經 zh() 繁簡跟轉；對唔到唔估，保留日文原文照出
+// 可撳 tag；非內容 genre（畫質／發行／促銷類，Peach
+// NON_CONTENT_GENRES）明確排除唔出。標題日文保留。
+// 女優頁 /talents/<名字>：別名／生日／身高／三圍／作品
+// 總數＋列表；頭像前端保留 gfriends／AVDB 映射優先；
+// 追蹤靠作品列表 slug diff（總數＋最新作日期輔助）。
+// 預告片：JavTrailers 鏡像砌鏈探測 206 先出掣；MGS
+// sample.mgstage.com 海外直連播到但查鏈要日本機，經
+// sync 接口 /avbase/trailer（已贊助鑑權、細流量）查，
+// App 直連播唔經細機串流；官網 sample_movie_url 探測
+// 後備。探測唔到唔出死掣。直連唔行自家 API 做列表詳情。
+var AVBASE_BASE = "https://www.avbase.net";
+var avModeCache = null;
+var avPropsCache = {};
+var avPropsCacheOrder = [];
+var avLastRequestAt = 0;
+var avCooldownUntil = 0;
+
+function avSourceMode() {
+  if (avModeCache !== null) return avModeCache;
+  var mode = "";
+  try {
+    mode = str(host.loadState ? host.loadState("sourceMode") : "").trim();
+  } catch (error) {}
+  // 未設定回空：前端首次入 tab 會寫入 avbase（試用預設），
+  // 用戶切回 JavDB 後持久化；舊測試／未入 tab 嘅路徑維持
+  // JavDB 行為，唔刪唔改 JavDB 版 code。
+  avModeCache = mode === "avbase" || mode === "javdb" ? mode : "";
+  return avModeCache;
+}
+
+function avSetSourceMode(mode) {
+  var next = mode === "javdb" ? "javdb" : "avbase";
+  avModeCache = next;
+  try {
+    if (host.saveState) host.saveState("sourceMode", next);
+  } catch (error) {}
+  return next;
+}
+
+function avIsAvbaseMode() {
+  return avSourceMode() === "avbase";
+}
+
+// avbase 請求：順序＋間隔節流（>=700ms）＋快取 15 分鐘＋
+// 403／429／5xx／網絡退避重試（1.5s、4s），challenge 頁
+// 入冷卻 60 秒唔連打。404 回 null（女優／作品唔存在係
+// 正常空結果）。錯誤訊息書面語分明限流／網絡／內容。
+function avFetchProps(path) {
+  var now = Date.now();
+  var cached = avPropsCache[path];
+  if (cached && now - cached.at < 15 * 60 * 1000) {
+    cached.hit = true;
+    return cached.props;
+  }
+  if (now < avCooldownUntil) {
+    var cooling = new Error(
+      "avbase 暂时限制读取（请求太频繁），请稍后再试，或切换回 JavDB");
+    cooling.avbaseKind = "ratelimit";
+    throw cooling;
+  }
+  var delays = [0, 1500, 4000];
+  var lastKind = "network";
+  for (var attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt] && host.sleep) host.sleep(delays[attempt]);
+    var wait = 700 - (Date.now() - avLastRequestAt);
+    if (wait > 0 && host.sleep) host.sleep(wait);
+    avLastRequestAt = Date.now();
+    var res = null;
+    try {
+      res = host.fetch({
+        url: AVBASE_BASE + path,
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Accept-Language": "ja,en;q=0.8",
+          Referer: AVBASE_BASE + "/"
+        },
+        timeoutMs: 15000,
+        limit: 8 * 1024 * 1024,
+        anyStatus: true
+      });
+    } catch (error) {
+      var status = error && error.status ? Number(error.status) : 0;
+      if (!status) {
+        var matched = /HTTP (\d{3})/.exec(
+          str((error && error.message) || error));
+        status = matched ? Number(matched[1]) : 0;
+      }
+      if (status === 404) return null;
+      lastKind = status === 403 || status === 429 ? "ratelimit" : "network";
+      continue;
+    }
+    var code = Number(res && res.status) || 0;
+    var body = str(res && res.body);
+    if (code === 404) return null;
+    if (code === 403 || code === 429 || code >= 500 ||
+        /Just a moment|cf-challenge|challenge-platform/i.test(body)) {
+      lastKind = code >= 500 ? "network" : "ratelimit";
+      continue;
+    }
+    if (code !== 200) {
+      lastKind = "network";
+      continue;
+    }
+    var match = /<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/
+      .exec(body);
+    if (!match) {
+      lastKind = "content";
+      continue;
+    }
+    var props = null;
+    try {
+      var data = JSON.parse(match[1]);
+      props = data && data.props && data.props.pageProps;
+    } catch (error) {}
+    if (!props || typeof props !== "object") {
+      lastKind = "content";
+      continue;
+    }
+    avPropsCache[path] = { at: Date.now(), props: props, hit: false };
+    avPropsCacheOrder.push(path);
+    while (avPropsCacheOrder.length > 60) {
+      delete avPropsCache[avPropsCacheOrder.shift()];
+    }
+    return props;
+  }
+  if (lastKind === "ratelimit") {
+    avCooldownUntil = Date.now() + 60 * 1000;
+    var limited = new Error(
+      "avbase 暂时限制读取（网站防刮或请求太频繁），请稍后再试，或切换回 JavDB");
+    limited.avbaseKind = "ratelimit";
+    throw limited;
+  }
+  var failure = new Error(lastKind === "content"
+    ? "avbase 页面内容无法识别，请稍后再试，或切换回 JavDB"
+    : "avbase 网络请求失败，请稍后再试，或切换回 JavDB");
+  failure.avbaseKind = lastKind;
+  throw failure;
+}
+
+function avCacheHit(path) {
+  var cached = avPropsCache[path];
+  return !!(cached && cached.hit);
+}
+
+// 番號清洗：去 MGS／素人數字前綴（259LUXU-1514 ->
+// LUXU-1514、118ABW-001 -> ABW-001）、統一大楷 dash 形態。
+// 清洗後先俾 ⇄ 模組搜尋，唔好帶怪前綴搜唔到。
+function avCleanCode(workId) {
+  var raw = str(workId).trim().toUpperCase();
+  var match = /([A-Z]{2,})-?(\d{2,})([A-Z]*)$/.exec(raw);
+  if (!match) return raw;
+  return match[1] + "-" + match[2] + match[3];
+}
+
+function avCodeKey(code) {
+  return str(code).toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// 列表清洗過濾：剔 VR／合集／BEST／分割版／總集編。
+// 預設単体作品：genre 有資料時非単体嘅合集類剔走；
+// 列表 works 多數冇 genres，靠標題／番號形態判斷。
+function avIsFilteredWork(work) {
+  var title = str(work && work.title);
+  var workId = str(work && work.work_id).toUpperCase();
+  if (/(^|[^A-Z])VR([^A-Z]|$)|VR専用|ベスト|総集編|BEST|合集|分割|10枚組|16時間以上|4時間以上/i
+      .test(title)) {
+    return true;
+  }
+  if (/-VR$|VR-\d|PART\d|分割/.test(workId)) return true;
+  var genres = Array.isArray(work && work.genres) ? work.genres : [];
+  for (var i = 0; i < genres.length; i++) {
+    var name = str(genres[i] && genres[i].name);
+    if (/VR|ベスト|総集編|合集|分割/.test(name)) return true;
+  }
+  return false;
+}
+
+function avOwnProducts(work) {
+  var products = (Array.isArray(work && work.products)
+    ? work.products : []).filter(function (product) {
+      return product && typeof product === "object";
+    });
+  var code = avCleanCode(work && work.work_id);
+  var key = avCodeKey(code);
+  var named = products.filter(function (product) {
+    var pid = avCodeKey(product.product_id);
+    return pid && key && (pid.indexOf(key) >= 0 ||
+      pid.replace(/^\d+/, "").indexOf(key) >= 0 ||
+      // DMM cid 形態：prefix + 零填充數字（midv00001）。
+      pid.replace(/0+(\d+)$/, "$1") === key.replace(/0+(\d+)$/, "$1"));
+  });
+  var pool = named.length ? named : products.filter(function (product) {
+    return str(product.title).trim() === str(work.title).trim();
+  });
+  if (!pool.length) pool = products;
+  var order = { fanza: 0, mgstage: 1, duga: 2 };
+  return pool.slice().sort(function (a, b) {
+    var ra = order[str(a.source)] === undefined ? 9 : order[str(a.source)];
+    var rb = order[str(b.source)] === undefined ? 9 : order[str(b.source)];
+    return ra - rb;
+  });
+}
+
+function avDate(value) {
+  var text = str(value).trim();
+  var iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (iso) return iso[1] + "-" + iso[2] + "-" + iso[3];
+  var months = { Jan: "01", Feb: "02", Mar: "03", Apr: "04",
+    May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09",
+    Oct: "10", Nov: "11", Dec: "12" };
+  var match = /^[A-Za-z]{3} ([A-Za-z]{3}) (\d{1,2}) (\d{4})/.exec(text);
+  if (match && months[match[1]]) {
+    var day = match[2].length < 2 ? "0" + match[2] : match[2];
+    return match[3] + "-" + months[match[1]] + "-" + day;
+  }
+  return "";
+}
+
+function avWorkItem(work) {
+  var code = avCleanCode(work.work_id);
+  var products = avOwnProducts(work);
+  var cover = "";
+  for (var i = 0; i < products.length; i++) {
+    if (str(products[i].image_url).indexOf("https://") === 0) {
+      cover = str(products[i].image_url);
+      break;
+    }
+  }
+  var actors = (Array.isArray(work.actors) ? work.actors : [])
+    .map(function (actor) { return str(actor && actor.name).trim(); })
+    .filter(Boolean);
+  var key = (str(work.prefix).trim()
+    ? str(work.prefix).trim() + ":" : "") + str(work.work_id).trim();
+  return {
+    id: host.dramaId(code),
+    source: host.source,
+    sourceId: code + "|av:" + key,
+    title: str(work.title).trim() || code,
+    name: str(work.title).trim() || code,
+    cover: cover,
+    onlineDate: avDate(work.min_date) ||
+      (products.length ? avDate(products[0].date) : ""),
+    tags: [],
+    remark: code,
+    badge: code,
+    description: actors.join("、"),
+    desc: actors.join("、"),
+    intro: actors.join("、"),
+    folder: false
+  };
+}
+
+function avWorksPage(props, page) {
+  var works = Array.isArray(props && props.works) ? props.works : [];
+  var items = [];
+  var seen = {};
+  works.forEach(function (work) {
+    if (!work || !str(work.work_id).trim()) return;
+    if (avIsFilteredWork(work)) return;
+    var item = avWorkItem(work);
+    if (seen[item.sourceId]) return;
+    seen[item.sourceId] = true;
+    items.push(item);
+  });
+  var total = Number(props && props.total);
+  var hasMore = isFinite(total) && total > 0
+    ? page * 30 < total
+    : works.length >= 30;
+  return { items: items, hasMore: hasMore && works.length > 0 };
+}
+
+function avActressItem(name, aliases, total) {
+  var id = "av-" + b64url(name);
+  return {
+    id: host.dramaId("actress:" + id),
+    source: host.source,
+    sourceId: "actress:" + id,
+    title: name,
+    name: name,
+    // 頭像留空俾前端 gfriends／AVDB 映射優先填，唔用
+    // avbase 嘅 DMM actjpgs 細圖頂替。
+    cover: "",
+    onlineDate: "",
+    remark: aliases && aliases.length > 1
+      ? aliases.filter(function (alias) { return alias !== name; })
+          .join("、")
+      : "",
+    description: total ? "作品 " + total + " 部" : "",
+    desc: total ? "作品 " + total + " 部" : "",
+    intro: total ? "作品 " + total + " 部" : "",
+    folder: false
+  };
+}
+
+function avTalentProps(name) {
+  return avFetchProps("/talents/" + encodeURIComponent(name));
+}
+
+function avTalentNames(props) {
+  var talent = props && props.talent;
+  if (!talent || typeof talent !== "object") return [];
+  var names = [];
+  var push = function (value) {
+    var name = str(value).trim();
+    if (name && names.indexOf(name) < 0) names.push(name);
+  };
+  (Array.isArray(talent.actors) ? talent.actors : []).forEach(
+    function (actor) { push(actor && actor.name); });
+  if (talent.primary) push(talent.primary.name);
+  return names;
+}
+
+function avCatalogPage(page, category) {
+  var current = page > 0 ? Math.floor(page) : 1;
+  var cat = str(category).trim();
+  var base = cat.split("|")[0];
+  if (base === "censored" || base === "all" || !base) {
+    var recent = avFetchProps(
+      "/works/recent" + (current > 1 ? "?page=" + current : ""));
+    if (!recent) return { items: [], hasMore: false };
+    return avWorksPage(recent, current);
+  }
+  if (base === "actresses" || base === "actresses-uncensored") {
+    // avbase 冇女優索引頁：前端 avbase 模式女優區顯示
+    // 追蹤清單＋搜尋入口，呢度回空唔打假路由。
+    return { items: [], hasMore: false };
+  }
+  if (base.indexOf("searchstar:") === 0) {
+    var query = base.slice("searchstar:".length).trim();
+    if (!query || current > 1) return { items: [], hasMore: false };
+    var props = avTalentProps(query);
+    if (!props || !props.talent) return { items: [], hasMore: false };
+    var names = avTalentNames(props);
+    // 別名對照：搜尋名必須係女優頁 actors[]／primary
+    // 之一（正名或別名），唔係就當搵唔到，唔誤跳同名人。
+    if (names.indexOf(query) < 0) return { items: [], hasMore: false };
+    var primary = props.talent.primary &&
+        str(props.talent.primary.name).trim()
+      ? str(props.talent.primary.name).trim() : names[0];
+    return {
+      items: [avActressItem(primary, names, Number(props.total) || 0)],
+      hasMore: false
+    };
+  }
+  var star = /^star:av-([A-Za-z0-9_-]+)$/.exec(base);
+  if (star) {
+    var talentName = b64urlDecode(star[1]);
+    var talentProps = avFetchProps(
+      "/talents/" + encodeURIComponent(talentName) +
+      (current > 1 ? "?page=" + current : ""));
+    if (!talentProps) return { items: [], hasMore: false };
+    return avWorksPage(talentProps, current);
+  }
+  var ref = /^(genre|studio|label|series):av-(.+)$/.exec(base);
+  if (ref) {
+    var kind = ref[1];
+    var rest = ref[2];
+    var paths = [];
+    if (kind === "genre") {
+      var genreMatch = /^(\d+)_([A-Za-z0-9_-]+)$/.exec(rest);
+      if (genreMatch) {
+        paths.push("/genres/" + genreMatch[1]);
+        paths.push("/genres/" +
+          encodeURIComponent(b64urlDecode(genreMatch[2])));
+      } else {
+        paths.push("/genres/" + encodeURIComponent(b64urlDecode(rest)));
+      }
+    } else {
+      var route = { studio: "makers", label: "labels",
+        series: "series" }[kind];
+      paths.push("/" + route + "/" +
+        encodeURIComponent(b64urlDecode(rest)));
+    }
+    for (var i = 0; i < paths.length; i++) {
+      var refProps = avFetchProps(paths[i] +
+        (current > 1 ? "?page=" + current : ""));
+      if (refProps && Array.isArray(refProps.works)) {
+        return avWorksPage(refProps, current);
+      }
+    }
+    return { items: [], hasMore: false };
+  }
+  // 其他分類（無碼／FC2／排行榜／JavDB id）avbase 模式
+  // 唔支援：跌返 JavDB 版 catalog（保留 fallback）。
+  return null;
+}
+
+function avSearch(page, query) {
+  var current = page > 0 ? Math.floor(page) : 1;
+  var q = str(query).trim();
+  if (!q) return { items: [], hasMore: false };
+  var props = avFetchProps("/works?q=" + encodeURIComponent(q) +
+    (current > 1 ? "&page=" + current : ""));
+  if (!props) return { items: [], hasMore: false };
+  return avWorksPage(props, current);
+}
+
+// 預告片三路：JavTrailers 砌鏈 -> MGS sync 查鏈 -> 官網
+// sample_movie_url；逐路 range 探測 200／206 先出掣。
+function avTrailer(work, code) {
+  var products = avOwnProducts(work);
+  var cids = [];
+  products.forEach(function (product) {
+    var pid = str(product.product_id).trim().toLowerCase();
+    if (/^[a-z0-9]+$/.test(pid) && cids.indexOf(pid) < 0) cids.push(pid);
+  });
+  var candidates = dmmCidCandidates(code) || [];
+  candidates.slice(0, 3).forEach(function (candidate) {
+    if (cids.indexOf(candidate.cid) < 0) cids.push(candidate.cid);
+  });
+  for (var i = 0; i < cids.length && i < 5; i++) {
+    var cid = cids[i];
+    var url = "https://media.javtrailers.com/hlsvideo/freepv/" +
+      cid.charAt(0) + "/" + cid.slice(0, 3) + "/" + cid +
+      "/playlist.m3u8";
+    if (probeTrailer(url)) {
+      return { url: url, kind: "javtrailers" };
+    }
+  }
+  var isMgs = products.some(function (product) {
+    return str(product.source) === "mgstage";
+  });
+  if (isMgs) {
+    try {
+      var data = apiCall("/avbase/trailer", { code: code });
+      var mgsUrl = data && str(data.trailerUrl).trim();
+      if (mgsUrl && probeTrailer(mgsUrl)) {
+        return { url: mgsUrl, kind: "mgs" };
+      }
+    } catch (error) {}
+  }
+  for (var j = 0; j < products.length; j++) {
+    var sample = str(products[j].sample_movie_url).trim();
+    if (sample && probeTrailer(sample)) {
+      return { url: sample, kind: "official" };
+    }
+  }
+  return { url: "", kind: "none" };
+}
+
+function avGenreTag(genre) {
+  var name = str(genre && genre.name).trim();
+  if (!name) return "";
+  if (AV_GENRE_EXCLUDE[name]) return "";
+  if (/VR|ベスト|総集編|合集|分割|単体作品/.test(name)) return "";
+  var chinese = AV_GENRE_ZH[name] || name;
+  var id = genre && genre.id !== undefined && genre.id !== null
+    ? str(genre.id) : "";
+  var refId = id ? "av-" + id + "_" + b64url(name) : "";
+  return "genre|" + refId + "|" + chinese;
+}
+
+function avDetailWork(sourceId) {
+  var sid = str(sourceId).trim();
+  var codePart = sid.split("|")[0];
+  var code = avCleanCode(codePart);
+  var key = "";
+  var avAt = sid.indexOf("|av:");
+  if (avAt >= 0) key = sid.slice(avAt + 4);
+  var props = null;
+  var path = "";
+  if (key) {
+    path = "/works/" + encodeURIComponent(key).replace(/%3A/gi, ":");
+    props = avFetchProps(path);
+  }
+  var work = props && props.work;
+  if (!work || typeof work !== "object") {
+    // 冇 prefix key／詳情頁 404：搜尋番號精確配對後備。
+    var searchProps = avFetchProps(
+      "/works?q=" + encodeURIComponent(code));
+    var works = searchProps && Array.isArray(searchProps.works)
+      ? searchProps.works : [];
+    var exact = works.filter(function (row) {
+      return avCodeKey(avCleanCode(row && row.work_id)) ===
+        avCodeKey(code);
+    });
+    work = exact[0] || null;
+    path = "/works?q=" + encodeURIComponent(code);
+    if (work && (str(work.prefix).trim() || str(work.work_id).trim())) {
+      // 搜尋結果 works 冇 genres：再入詳情頁攞齊欄位，
+      // 失敗就用搜尋嗰份，唔阻詳情顯示。
+      try {
+        var detailKey = (str(work.prefix).trim()
+          ? str(work.prefix).trim() + ":" : "") +
+          str(work.work_id).trim();
+        var detailPath = "/works/" +
+          encodeURIComponent(detailKey).replace(/%3A/gi, ":");
+        var detailProps = avFetchProps(detailPath);
+        if (detailProps && detailProps.work) {
+          work = detailProps.work;
+          path = detailPath;
+        }
+      } catch (error) {}
+    }
+  }
+  return { work: work, code: code, path: path };
+}
+
+function avDetail(sourceId) {
+  var sid = str(sourceId).trim();
+  var actress = /^actress:av-([A-Za-z0-9_-]+)$/.exec(sid);
+  if (actress) return avActressDetail(b64urlDecode(actress[1]));
+  var found = avDetailWork(sid);
+  var work = found.work;
+  if (!work) {
+    var missing = new Error("找不到这部作品，请稍后再试");
+    missing.avbaseKind = "missing";
+    throw missing;
+  }
+  var code = avCleanCode(work.work_id) || found.code;
+  var products = avOwnProducts(work);
+  var first = products[0] || {};
+  var iteminfo = first.iteminfo || {};
+  var cover = "";
+  var images = [];
+  products.forEach(function (product) {
+    if (!cover && str(product.image_url).indexOf("https://") === 0) {
+      cover = str(product.image_url);
+    }
+    (Array.isArray(product.sample_image_urls)
+      ? product.sample_image_urls : []).forEach(function (sample) {
+        var url = str(sample && (sample.l || sample.s)).trim();
+        if (url && url !== cover && images.indexOf(url) < 0) {
+          images.push(url);
+        }
+      });
+  });
+  var maker = str(first.maker && first.maker.name).trim();
+  var label = str(first.label && first.label.name).trim();
+  var series = str(first.series && first.series.name).trim();
+  var director = str(iteminfo.director).trim();
+  var releaseDate = avDate(work.min_date) || avDate(first.date);
+  var volume = str(iteminfo.volume).trim();
+  var lines = [];
+  var pushLine = function (labelText, value) {
+    if (value) lines.push(labelText + ": " + value);
+  };
+  pushLine("識別碼", code);
+  pushLine("發行日期", releaseDate);
+  pushLine("長度", volume ? volume + " 分鐘" : "");
+  pushLine("製作商", maker);
+  pushLine("發行商", label);
+  pushLine("系列", series);
+  pushLine("導演", director);
+  var tags = [];
+  (Array.isArray(work.genres) ? work.genres : []).forEach(
+    function (genre) {
+      var tag = avGenreTag(genre);
+      if (tag && tags.indexOf(tag) < 0) tags.push(tag);
+    });
+  if (maker) tags.push("studio|av-" + b64url(maker) + "|" + maker);
+  if (label) tags.push("label|av-" + b64url(label) + "|" + label);
+  if (series) tags.push("series|av-" + b64url(series) + "|" + series);
+  if (director) tags.push("director||" + director);
+  var castRows = [];
+  var castSeen = {};
+  var pushCast = function (actor) {
+    var name = str(actor && actor.name).trim();
+    if (!name || castSeen[name]) return;
+    castSeen[name] = true;
+    castRows.push({
+      name: name,
+      avatar: str(actor && actor.image_url).trim(),
+      actor: "av-" + b64url(name)
+    });
+  };
+  (Array.isArray(work.casts) ? work.casts : []).forEach(
+    function (row) { pushCast(row && row.actor); });
+  (Array.isArray(work.actors) ? work.actors : []).forEach(pushCast);
+  var trailer = avTrailer(work, code);
+  var key = (str(work.prefix).trim()
+    ? str(work.prefix).trim() + ":" : "") + str(work.work_id).trim();
+  var diagnostic = [
+    "source=www.avbase.net",
+    "page=public",
+    "trailer=" + trailer.kind,
+    "tile=none",
+    "box=0",
+    "cookies=0",
+    "expired=0",
+    "ua=0",
+    "cache=" + (avCacheHit(found.path) ? "1" : "0"),
+    "fail=none",
+    "probe=none",
+    "attempts=none",
+    "mode=avbase",
+    "stills=" + images.length
+  ].join(";");
+  var description = lines.join("\n");
+  return {
+    drama: {
+      id: host.dramaId(code),
+      source: host.source,
+      diagnostic: diagnostic,
+      sourceId: code + "|av:" + key,
+      title: str(work.title).trim() || code,
+      name: str(work.title).trim() || code,
+      cover: cover,
+      trailerUrl: trailer.url,
+      images: images,
+      onlineDate: releaseDate,
+      tags: tags,
+      remark: code,
+      badge: code,
+      description: description,
+      desc: description,
+      intro: description,
+      cast: castRows,
+      totalEpisode: 0
+    },
+    cast: castRows,
+    chapters: []
+  };
+}
+
+function avActressDetail(name) {
+  var props = avTalentProps(name);
+  if (!props || !props.talent) {
+    throw new Error("找不到这位女优");
+  }
+  var talent = props.talent;
+  var names = avTalentNames(props);
+  var primary = talent.primary && str(talent.primary.name).trim()
+    ? str(talent.primary.name).trim() : (names[0] || name);
+  var meta = talent.meta && typeof talent.meta === "object"
+    ? talent.meta : {};
+  var basic = meta.basic_info && typeof meta.basic_info === "object"
+    ? meta.basic_info : {};
+  var lines = [];
+  var pushLine = function (labelText, value) {
+    var text = str(value).trim();
+    if (text && text !== "0") lines.push(labelText + ": " + text);
+  };
+  var aliases = names.filter(function (alias) {
+    return alias !== primary;
+  });
+  pushLine("別名", aliases.join("、"));
+  pushLine("生日", basic.birthday);
+  pushLine("身高", basic.height ? str(basic.height).trim() + "cm" : "");
+  var bust = str(basic.bust).trim();
+  var waist = str(basic.waist).trim();
+  var hip = str(basic.hip).trim();
+  if (bust || waist || hip) {
+    pushLine("三圍", "B" + bust + " W" + waist + " H" + hip +
+      (str(basic.cup).trim() ? "（" + str(basic.cup).trim() + "）" : ""));
+  }
+  pushLine("罩杯", basic.cup);
+  pushLine("血型", basic.blood_type);
+  pushLine("出生地", basic.prefectures);
+  pushLine("愛好", basic.hobby);
+  var total = Number(props.total) || 0;
+  if (total) pushLine("作品總數", total + " 部");
+  var works = Array.isArray(props.works) ? props.works : [];
+  var latest = works.length ? avDate(works[0].min_date) : "";
+  if (latest) pushLine("最新作日期", latest);
+  var description = lines.join("\n");
+  var id = "av-" + b64url(primary);
+  return {
+    drama: {
+      id: host.dramaId("actress:" + id),
+      source: host.source,
+      diagnostic: "source=www.avbase.net;page=public;trailer=none;" +
+        "tile=none;box=0;cookies=0;expired=0;ua=0;cache=0;" +
+        "fail=none;probe=none;attempts=none;mode=avbase;stills=0",
+      sourceId: "actress:" + id,
+      title: names.join(", ") || primary,
+      name: names.join(", ") || primary,
+      // 頭像留空俾前端 gfriends／AVDB 映射優先。
+      cover: "",
+      trailerUrl: "",
+      images: [],
+      onlineDate: latest,
+      tags: [],
+      remark: "",
+      badge: "",
+      description: description,
+      desc: description,
+      intro: description,
+      cast: [],
+      totalEpisode: total
+    },
+    cast: [],
+    chapters: []
+  };
+}
