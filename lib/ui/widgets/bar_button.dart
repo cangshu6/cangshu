@@ -23,24 +23,34 @@ class BarButton extends StatelessWidget {
     final iconSize = television ? 20.0 : 19.0;
     return FocusRing(
       radius: 999,
-      child: DecoratedBox(
-        decoration: glassCellDecoration(
-          context,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: IconButton(
-            tooltip: tooltip,
-            onPressed: onPressed,
-            padding: EdgeInsets.zero,
-            icon: Icon(icon, size: iconSize),
-            style: IconButton.styleFrom(
-              fixedSize: Size.square(size),
-              minimumSize: Size.square(size),
-              foregroundColor: onPressed == null
-                  ? colors.onSurfaceVariant.withValues(alpha: 0.38)
-                  : colors.onSurface,
+      child: Center(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: SizedBox.square(
+          dimension: size,
+          child: DecoratedBox(
+            decoration: glassCellDecoration(
+              context,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: IconButton(
+                tooltip: tooltip,
+                onPressed: onPressed,
+                padding: EdgeInsets.zero,
+                icon: Icon(icon, size: iconSize),
+                style: IconButton.styleFrom(
+                  fixedSize: Size.square(size),
+                  minimumSize: Size.square(size),
+                  foregroundColor: onPressed == null
+                      ? colors.onSurfaceVariant.withValues(alpha: 0.38)
+                      : colors.onSurface,
+                  maximumSize: Size.square(size),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
             ),
           ),
         ),

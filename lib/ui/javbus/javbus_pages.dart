@@ -386,8 +386,9 @@ class _PagedGridState extends State<_PagedGrid> {
         return;
       }
       try {
-        final result = await AppScope.of(context).repository
-            .sourceAccount(javbusSourceId, 'avmedia', {'code': code});
+        final result = await AppScope.of(
+          context,
+        ).repository.sourceAccount(javbusSourceId, 'avmedia', {'code': code});
         if (!mounted ||
             generation != _enrichGeneration ||
             identity != widget.identity) {
@@ -532,11 +533,9 @@ class _PagedGridState extends State<_PagedGrid> {
             mainAxisExtent: tile + 64,
           );
         } else {
-          final base = dramaGridDelegate(
-            context,
-            width,
-            coverAspect: widget.coverAspect,
-          ) as SliverGridDelegateWithFixedCrossAxisCount;
+          final base =
+              dramaGridDelegate(context, width, coverAspect: widget.coverAspect)
+                  as SliverGridDelegateWithFixedCrossAxisCount;
           final tile = dramaTileWidth(
             context,
             width,
@@ -840,8 +839,9 @@ class _JavbusSourcePageState extends State<_JavbusSourcePage> {
     var loggedIn = widget.store.loginSavedAt(javbusSourceId) != null;
     var expired = false;
     try {
-      final result = await AppScope.of(context).repository
-          .sourceAccount(javbusSourceId, '', const {});
+      final result = await AppScope.of(
+        context,
+      ).repository.sourceAccount(javbusSourceId, '', const {});
       if (result['loggedIn'] is bool) {
         loggedIn = result['loggedIn'] == true;
       }
@@ -1307,8 +1307,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
       try {
         await syncJavbusApiToken(context, widget.store, javbusSourceId);
         if (!mounted) return;
-        final detail = await AppScope.of(context).repository
-            .detail(widget.drama);
+        final detail = await AppScope.of(
+          context,
+        ).repository.detail(widget.drama);
         if (mounted) setState(() => _detail = detail);
         unawaited(_backfillMedia(detail.drama));
         // 劇照空多數係連續開詳情觸發限流跌後備：背景隔
@@ -1318,8 +1319,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
             Future<void>.delayed(const Duration(seconds: 5), () async {
               if (!mounted) return;
               try {
-                final retry = await AppScope.of(context).repository
-                    .detail(widget.drama);
+                final retry = await AppScope.of(
+                  context,
+                ).repository.detail(widget.drama);
                 if (mounted && retry.drama.images.isNotEmpty) {
                   setState(() => _detail = retry);
                 }
@@ -1363,8 +1365,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
       return;
     }
     try {
-      final result = await AppScope.of(context).repository
-          .sourceAccount(javbusSourceId, 'avmedia', {'code': code});
+      final result = await AppScope.of(
+        context,
+      ).repository.sourceAccount(javbusSourceId, 'avmedia', {'code': code});
       // identity guard：連續開詳情，舊請求結果唔寫入新頁。
       if (!mounted || widget.drama.id != dramaId) return;
       final cover = '${result['cover'] ?? ''}';
@@ -1516,9 +1519,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                                 textAlign: TextAlign.center,
                                 style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
                                     ),
                               ),
                               const SizedBox(height: 12),
@@ -1557,8 +1560,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                       const SizedBox(height: 14),
                       Text(
                         zh('剧照'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       SizedBox(
@@ -1597,8 +1601,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                     const SizedBox(height: 14),
                     Text(
                       zhContent(drama.title),
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     for (final row in parseJavbusDescription(drama.description))
@@ -1614,9 +1619,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                                   child: Text(
                                     zhContent(row.label),
                                     style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
                                     ),
                                   ),
                                 ),
@@ -1629,8 +1634,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                       const SizedBox(height: 16),
                       Text(
                         zh('演员'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       Wrap(
@@ -1677,9 +1683,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                                       maxLines: 2,
                                       textAlign: TextAlign.center,
                                       overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
                                     ),
                                   ],
                                 ),
@@ -1719,8 +1725,9 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
         const SizedBox(height: 14),
         Text(
           zh(labels[kind] ?? kind),
-          style: Theme.of(context).textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -1729,6 +1736,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
           children: [
             for (final ref in refs.where((row) => row.kind == kind))
               ActionChip(
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
                 label: Text(zhContent(ref.name)),
                 onPressed: ref.category == null
                     ? null
@@ -1871,8 +1880,9 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     } else {
       unawaited(AppDevice.releaseOrientation());
       unawaited(
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
-            .catchError((Object _) {}),
+        SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.edgeToEdge,
+        ).catchError((Object _) {}),
       );
     }
     final player = _player;
@@ -1890,12 +1900,14 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     }
     if (target) {
       await AppDevice.setPlayerOrientation(PlayerOrientation.landscape);
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
-          .catchError((Object _) {});
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.immersiveSticky,
+      ).catchError((Object _) {});
     } else {
       await AppDevice.releaseOrientation();
-      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
-          .catchError((Object _) {});
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.edgeToEdge,
+      ).catchError((Object _) {});
     }
   }
 
@@ -2973,8 +2985,9 @@ class _JavbusActressPageState extends State<JavbusActressPage> {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: Text(
                   zh('作品'),
-                  style: Theme.of(context).textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
               Expanded(

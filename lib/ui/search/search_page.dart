@@ -148,9 +148,7 @@ class _SearchPageState extends State<SearchPage> {
         ..showSnackBar(
           SnackBar(
             persist: false,
-            content: Text(
-              zh(added ? '已收藏标签「$query」' : '已取消收藏标签「$query」'),
-            ),
+            content: Text(zh(added ? '已收藏标签「$query」' : '已取消收藏标签「$query」')),
           ),
         );
     } catch (failure) {
@@ -637,8 +635,7 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(child: field),
                   _aspectToggle(),
                   _displayToggle(),
-                  if (_submitted.isNotEmpty && _single)
-                    _favoriteTagAction(),
+                  if (_submitted.isNotEmpty && _single) _favoriteTagAction(),
                 ],
               ),
             ),
@@ -818,6 +815,8 @@ class _SearchPageState extends State<SearchPage> {
                 for (var group = 0; group < _groupTitles.length; group++)
                   if (groups[group]?.isNotEmpty ?? false)
                     FilterChip(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
                       label: Text(zh(_groupTitles[group])),
                       selected: groups[group]!.every(
                         (site) => _picked.contains(site.id),
@@ -864,6 +863,7 @@ class _SearchPageState extends State<SearchPage> {
                   children: [
                     for (final site in groups[group]!)
                       FilterChip(
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         label: Text(site.displayName),
                         visualDensity: VisualDensity.compact,
                         selected: _picked.contains(site.id),
@@ -918,7 +918,12 @@ class _SearchPageState extends State<SearchPage> {
         child: CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, television ? 16 : 8, inset, 0),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                television ? 16 : 8,
+                inset,
+                0,
+              ),
               sliver: DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
                 // 同系列多季合併成一張卡（模組申報 seriesId 時）；
@@ -933,8 +938,7 @@ class _SearchPageState extends State<SearchPage> {
                 onOpen: (_, drama) => _open(drama),
                 onMore: (drama) => quickFollow(context, widget.store, drama),
                 subtitleOf: (drama) =>
-                    widget.store.searchMergeSeasons &&
-                        drama.seriesSeasons > 1
+                    widget.store.searchMergeSeasons && drama.seriesSeasons > 1
                     ? zh('共${drama.seriesSeasons}季')
                     : null,
               ),
@@ -980,9 +984,7 @@ class _SearchPageState extends State<SearchPage> {
         return StatusView(
           key: const ValueKey('all-empty'),
           title: '没有找到「$_submitted」',
-          message: progress.warning.isNotEmpty
-              ? progress.warning
-              : '换个关键词试试',
+          message: progress.warning.isNotEmpty ? progress.warning : '换个关键词试试',
           icon: Icons.search_off_rounded,
         );
       }
@@ -1162,9 +1164,7 @@ class _SearchPageState extends State<SearchPage> {
         for (final item in widget.store.favoriteTags)
           if (!_single || item.source == _source.id) item,
       ];
-      return FadeSwitcher(
-        child: _recentContent(context, recent, savedTags),
-      );
+      return FadeSwitcher(child: _recentContent(context, recent, savedTags));
     },
   );
 
@@ -1209,6 +1209,8 @@ class _SearchPageState extends State<SearchPage> {
                     onSecondaryTap: () =>
                         _toggleFavoriteTag(item.source, item.tag),
                     child: ActionChip(
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
                       avatar: Icon(
                         Icons.star_rounded,
                         size: 16,
@@ -1261,6 +1263,8 @@ class _SearchPageState extends State<SearchPage> {
                       onLongPress: () => _forget(query),
                       onSecondaryTap: () => _forget(query),
                       child: ActionChip(
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
                         avatar: const Icon(Icons.history_rounded, size: 16),
                         label: Text(query),
                         onPressed: () => _submit(query),

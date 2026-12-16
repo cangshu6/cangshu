@@ -166,9 +166,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     if (picked case final season?) {
       if (_session.switchingSeason) return;
       if (!await _session.playSeason(season) && mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('${zhContent(season.label)}${zh('切换失败，请稍后重试')}')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${zhContent(season.label)}${zh('切换失败，请稍后重试')}'),
+          ),
+        );
       }
     } else {
       await _openEpisodes();
@@ -227,6 +229,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             children: [
               for (final choice in choices)
                 ChoiceChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
                   label: Text(zh(choice.label)),
                   selected: choice.selected,
                   showCheckmark: false,

@@ -87,7 +87,9 @@ class MinePage extends StatelessWidget {
         available: available,
         showInBar: store.tabBarShown(tab),
       )) {
-        entries.add(_Entry(icon: icon, title: title, onTap: onTap, badge: badge));
+        entries.add(
+          _Entry(icon: icon, title: title, onTap: onTap, badge: badge),
+        );
       }
     }
 
@@ -110,8 +112,7 @@ class MinePage extends StatelessWidget {
       available: true,
       icon: Icons.live_tv_outlined,
       title: '直播',
-      onTap: () =>
-          openPage<void>(context, (_) => LiveTabPage(store: store)),
+      onTap: () => openPage<void>(context, (_) => LiveTabPage(store: store)),
     );
     add(
       StowableTab.follow,
@@ -120,37 +121,28 @@ class MinePage extends StatelessWidget {
       title: '追剧',
       badge:
           store.follows
-              .where(
-                (drama) => store.following(drama.id)?.hasUpdates ?? false,
-              )
+              .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
               .length +
           (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0),
       onTap: () => openPage<void>(
         context,
-        (_) => FollowPage(
-          store: store,
-          entryFocus: FocusNode(),
-          onExitUp: () {},
-        ),
+        (_) =>
+            FollowPage(store: store, entryFocus: FocusNode(), onExitUp: () {}),
       ),
     );
     add(
       StowableTab.tmdb,
       available: true,
       icon: Icons.movie_outlined,
-      title: '影视',
-      onTap: () => openPage<void>(
-        context,
-        (_) => TmdbPage(store: store),
-      ),
+      title: 'TMDB',
+      onTap: () => openPage<void>(context, (_) => TmdbPage(store: store)),
     );
     add(
       StowableTab.javbus,
       available: javbusGateOpen(store),
       icon: Icons.local_movies_outlined,
       title: '日本AV',
-      onTap: () =>
-          openPage<void>(context, (_) => JavbusPage(store: store)),
+      onTap: () => openPage<void>(context, (_) => JavbusPage(store: store)),
     );
     return entries;
   }
@@ -174,8 +166,7 @@ class MinePage extends StatelessWidget {
       _Entry(
         icon: Icons.key_outlined,
         title: zh('登录与验证'),
-        onTap: () =>
-            openPage<void>(context, (_) => AuthHubPage(store: store)),
+        onTap: () => openPage<void>(context, (_) => AuthHubPage(store: store)),
       ),
       _Entry(
         icon: Icons.settings_outlined,
@@ -211,8 +202,7 @@ class MinePage extends StatelessWidget {
       _Entry(
         icon: Icons.key_outlined,
         title: zh('登录与验证'),
-        onTap: () =>
-            openPage<void>(context, (_) => AuthHubPage(store: store)),
+        onTap: () => openPage<void>(context, (_) => AuthHubPage(store: store)),
       ),
       _Entry(
         icon: Icons.settings_outlined,
@@ -260,41 +250,44 @@ class MinePage extends StatelessWidget {
         spacing: 14,
         children: [
           Row(
-        spacing: 20,
-        children: [
-          Expanded(
-            child: _TelevisionEntry(
-              icon: Icons.sync_rounded,
-              primary: true,
-              focusNode: entryFocus,
-              title: '账号同步',
-              subtitle: '多设备同步追剧与进度',
-              onTap: () => openSyncAccount(context, store),
-            ),
-          ),
-          Expanded(
-            child: _TelevisionEntry(
-              icon: Icons.extension_outlined,
-              title: '模块',
-              subtitle: '安装与管理站源模块',
-              onTap: () => _openModules(context),
-            ),
-          ),
-          Expanded(
-            child: _TelevisionEntry(
-              icon: Icons.settings_outlined,
-              title: '设置',
-              subtitle: '外观、播放、站源与网络',
-              onTap: () => _openSettings(context),
-            ),
-          ),
-          ],
+            spacing: 20,
+            children: [
+              Expanded(
+                child: _TelevisionEntry(
+                  icon: Icons.sync_rounded,
+                  primary: true,
+                  focusNode: entryFocus,
+                  title: '账号同步',
+                  subtitle: '多设备同步追剧与进度',
+                  onTap: () => openSyncAccount(context, store),
+                ),
+              ),
+              Expanded(
+                child: _TelevisionEntry(
+                  icon: Icons.extension_outlined,
+                  title: '模块',
+                  subtitle: '安装与管理站源模块',
+                  onTap: () => _openModules(context),
+                ),
+              ),
+              Expanded(
+                child: _TelevisionEntry(
+                  icon: Icons.settings_outlined,
+                  title: '设置',
+                  subtitle: '外观、播放、站源与网络',
+                  onTap: () => _openSettings(context),
+                ),
+              ),
+            ],
           ),
           if (stowed.isNotEmpty)
-            Wrap(spacing: 12, runSpacing: 12, children: [
-              for (final entry in stowed)
-                SizedBox(width: 320, child: entry),
-            ]),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                for (final entry in stowed) SizedBox(width: 320, child: entry),
+              ],
+            ),
         ],
       ),
     );
@@ -328,56 +321,53 @@ class _SyncCard extends StatelessWidget {
     final engine = AppScope.of(context).syncEngine;
     final paired = engine?.paired ?? false;
     final card = InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              spacing: 14,
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.sync_rounded,
-                    size: 26,
-                    color: colors.onPrimaryContainer,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 2,
-                    children: [
-                      Text(
-                        zh('账号同步'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        zh(paired ? '已登入 · 轻点查看同步状态' : '未登入 · 轻点登入或建立帳號'),
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: colors.onSurfaceVariant,
-                ),
-              ],
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          spacing: 14,
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: colors.primaryContainer,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.sync_rounded,
+                size: 26,
+                color: colors.onPrimaryContainer,
+              ),
             ),
-          ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 2,
+                children: [
+                  Text(
+                    zh('账号同步'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    zh(paired ? '已登入 · 轻点查看同步状态' : '未登入 · 轻点登入或建立帳號'),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+          ],
+        ),
+      ),
     );
     return FocusRing(
       radius: 16,
@@ -429,8 +419,7 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
               ),
-              if (badge > 0)
-                Badge(label: Text(badge > 99 ? '99+' : '$badge')),
+              if (badge > 0) Badge(label: Text(badge > 99 ? '99+' : '$badge')),
               Icon(
                 Icons.chevron_right_rounded,
                 size: 20,
@@ -536,4 +525,3 @@ class _TelevisionEntry extends StatelessWidget {
     );
   }
 }
-

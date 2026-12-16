@@ -739,7 +739,7 @@ class _TmdbPageState extends State<TmdbPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               PageHeader(
-                title: '影视',
+                title: 'TMDB',
                 actions: [
                   _eyeButton(widget.store),
                   CoverAspectToggle(
@@ -766,7 +766,7 @@ class _TmdbPageState extends State<TmdbPage> {
                     ),
                   BarButton(
                     icon: Icons.search_rounded,
-                    tooltip: zh('在 影视 中搜索'),
+                    tooltip: zh('在 TMDB 中搜索'),
                     onPressed: () => openPage<void>(
                       context,
                       (_) => _TmdbSearchPage(store: widget.store),
@@ -961,7 +961,7 @@ class _NoKeyGuide extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const PageHeader(title: '影视'),
+            const PageHeader(title: 'TMDB'),
             Expanded(
               child: Center(
                 child: Padding(
@@ -972,7 +972,7 @@ class _NoKeyGuide extends StatelessWidget {
                       const Icon(Icons.movie_outlined, size: 56),
                       const SizedBox(height: 16),
                       Text(
-                        zh('设置 TMDB API Key 后即可使用影视排行榜与演员资料'),
+                        zh('设置 TMDB API Key 后即可使用 TMDB 排行榜与演员资料'),
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 8),
@@ -1148,7 +1148,7 @@ class _TmdbSearchPageState extends State<_TmdbSearchPage> {
             title: Padding(
               padding: const EdgeInsets.only(right: 16),
               child: SearchField(
-                hint: '搜索影视或演员',
+                hint: '搜索 TMDB 作品或演员',
                 controller: _query,
                 autofocus: true,
                 onSubmitted: _submit,
@@ -1619,6 +1619,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                         children: [
                           for (final genre in _detail!.genres)
                             ActionChip(
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
                               label: Text(zhContent(genre.name)),
                               onPressed: () => openPage<void>(
                                 context,

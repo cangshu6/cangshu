@@ -229,85 +229,89 @@ class GlassChip extends StatelessWidget {
           onTap: onTap,
           focusColor: Colors.transparent,
           borderRadius: BorderRadius.circular(999),
-          child: SizedBox(
-            height: height,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              curve: Curves.easeOut,
-              decoration: BoxDecoration(
-                gradient: gradient,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: borderColor, width: 0.9),
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: colors.primary.withValues(
-                            alpha: dark ? 0.24 : 0.14,
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: SizedBox(
+              height: height,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOut,
+                decoration: BoxDecoration(
+                  gradient: gradient,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: borderColor, width: 0.9),
+                  boxShadow: selected
+                      ? [
+                          BoxShadow(
+                            color: colors.primary.withValues(
+                              alpha: dark ? 0.24 : 0.14,
+                            ),
+                            blurRadius: 10,
+                            offset: const Offset(0, 2),
                           ),
-                          blurRadius: 10,
-                          offset: const Offset(0, 2),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Positioned(
-                    top: 0,
-                    left: 12,
-                    right: 12,
-                    height: 1,
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [
-                              highlight.withValues(alpha: 0),
-                              highlight,
-                              highlight.withValues(alpha: 0),
-                            ],
+                        ]
+                      : null,
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned(
+                      top: 0,
+                      left: 12,
+                      right: 12,
+                      height: 1,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                highlight.withValues(alpha: 0),
+                                highlight,
+                                highlight.withValues(alpha: 0),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: padding,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 5,
-                      children: [
-                        Text(
-                          zh(label),
-                          style: TextStyle(
-                            fontSize: fontSize,
-                            height: 1.15,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: selected
-                                ? colors.onPrimaryContainer
-                                : colors.onSurfaceVariant,
-                          ),
-                        ),
-                        if (badge case final badge?)
+                    Padding(
+                      padding: padding,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 5,
+                        children: [
                           Text(
-                            badge,
+                            zh(label),
                             style: TextStyle(
-                              fontSize: fontSize - 2,
+                              fontSize: fontSize,
                               height: 1.15,
-                              color:
-                                  (selected
-                                          ? colors.onPrimaryContainer
-                                          : colors.onSurfaceVariant)
-                                      .withValues(alpha: .72),
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: selected
+                                  ? colors.onPrimaryContainer
+                                  : colors.onSurfaceVariant,
                             ),
                           ),
-                      ],
+                          if (badge case final badge?)
+                            Text(
+                              badge,
+                              style: TextStyle(
+                                fontSize: fontSize - 2,
+                                height: 1.15,
+                                color:
+                                    (selected
+                                            ? colors.onPrimaryContainer
+                                            : colors.onSurfaceVariant)
+                                        .withValues(alpha: .72),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -415,11 +419,8 @@ class GlassMaterial extends StatelessWidget {
   final bool selected;
 
   @override
-  Widget build(BuildContext context) => GlassCard(
-    borderRadius: borderRadius,
-    selected: selected,
-    child: child,
-  );
+  Widget build(BuildContext context) =>
+      GlassCard(borderRadius: borderRadius, selected: selected, child: child);
 }
 
 class GlassAmbientBackdrop extends StatelessWidget {
@@ -494,7 +495,8 @@ Color glassCellColor(BuildContext context, {bool selected = false}) {
       : Colors.white.withValues(alpha: 0.54);
 }
 
-Color glassBorderColor(BuildContext context) => AppUiTokens.of(context).borderColor;
+Color glassBorderColor(BuildContext context) =>
+    AppUiTokens.of(context).borderColor;
 
 LinearGradient glassCellGradientOf(
   BuildContext context, {
@@ -558,14 +560,16 @@ ThemeData glassTheme(ThemeData base) {
       : Colors.white.withValues(alpha: 0.72);
   final dialogBg = (dark ? colors.surfaceContainerHigh : Colors.white)
       .withValues(alpha: dark ? 0.88 : 0.90);
-  final sheetBg = (dark ? colors.surfaceContainerLow : colors.surfaceContainerLowest)
-      .withValues(alpha: dark ? 0.90 : 0.92);
+  final sheetBg =
+      (dark ? colors.surfaceContainerLow : colors.surfaceContainerLowest)
+          .withValues(alpha: dark ? 0.90 : 0.92);
   final cardBg = (dark ? colors.surfaceContainerHighest : Colors.white)
       .withValues(alpha: dark ? 0.42 : 0.56);
   final appBarBg = (dark ? colors.surfaceContainerLow : colors.surface)
       .withValues(alpha: dark ? 0.82 : 0.84);
-  final snackBg = (dark ? colors.surfaceContainerHighest : colors.inverseSurface)
-      .withValues(alpha: dark ? 0.90 : 0.88);
+  final snackBg =
+      (dark ? colors.surfaceContainerHighest : colors.inverseSurface)
+          .withValues(alpha: dark ? 0.90 : 0.88);
   final fieldRadius = BorderRadius.circular(14);
   final tokens = AppUiTokens.fromBrightness(base.brightness);
   return base.copyWith(
@@ -614,7 +618,9 @@ ThemeData glassTheme(ThemeData base) {
     ),
     chipTheme: base.chipTheme.copyWith(
       backgroundColor: cardBg,
-      selectedColor: colors.primaryContainer.withValues(alpha: dark ? 0.78 : 0.86),
+      selectedColor: colors.primaryContainer.withValues(
+        alpha: dark ? 0.78 : 0.86,
+      ),
       side: BorderSide(color: border, width: 0.9),
       shape: const StadiumBorder(),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -694,21 +700,33 @@ class GlassCircleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return GlassSurface(
-      borderRadius: BorderRadius.circular(size / 2),
-      blurSigma: 18,
-      showShadow: false,
-      child: Material(
-        type: MaterialType.transparency,
-        child: IconButton(
-          tooltip: tooltip,
-          onPressed: onPressed,
-          padding: EdgeInsets.zero,
-          icon: Icon(icon, size: iconSize),
-          style: IconButton.styleFrom(
-            fixedSize: Size.square(size),
-            minimumSize: Size.square(size),
-            foregroundColor: foregroundColor ?? scheme.onSurface,
+    // AppBar leading/actions 槽會拉高（56），唔鎖正方形
+    // 就變橢圓；Center+SizedBox 鎖死圓形。
+    return Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: SizedBox.square(
+        dimension: size,
+        child: GlassSurface(
+          borderRadius: BorderRadius.circular(size / 2),
+          blurSigma: 18,
+          showShadow: false,
+          child: Material(
+            type: MaterialType.transparency,
+            child: IconButton(
+              tooltip: tooltip,
+              onPressed: onPressed,
+              padding: EdgeInsets.zero,
+              icon: Icon(icon, size: iconSize),
+              style: IconButton.styleFrom(
+                fixedSize: Size.square(size),
+                minimumSize: Size.square(size),
+                maximumSize: Size.square(size),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+                foregroundColor: foregroundColor ?? scheme.onSurface,
+              ),
+            ),
           ),
         ),
       ),

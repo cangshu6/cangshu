@@ -48,7 +48,7 @@ enum AppTab {
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
   // 日本AV：JavBus 內建源專用 tab，只贊助（試用唔計）＋
   // 非綠色模式先見，見 _tabs 把關。
-  tmdb('影视', Icons.movie_outlined, Icons.movie_rounded),
+  tmdb('TMDB', Icons.movie_outlined, Icons.movie_rounded),
   javbus('日本AV', Icons.local_movies_outlined, Icons.local_movies_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
@@ -157,7 +157,11 @@ class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
 /// 內容可模糊）；各分頁嘅捲動列表要將呢個值加到底部 padding，最後一項
 /// 先可以完整捲到列上方唔俾遮住。桌面／電視冇浮動列，值為 0。
 class ShellBottomInset extends InheritedWidget {
-  const ShellBottomInset({super.key, required this.inset, required super.child});
+  const ShellBottomInset({
+    super.key,
+    required this.inset,
+    required super.child,
+  });
 
   final double inset;
 
@@ -315,10 +319,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
             label: zh('去驗證'),
             onPressed: () {
               if (!mounted) return;
-              unawaited(openPage<void>(
-                context,
-                (_) => AuthHubPage(store: store),
-              ));
+              unawaited(
+                openPage<void>(context, (_) => AuthHubPage(store: store)),
+              );
             },
           ),
         ),
@@ -351,9 +354,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _onStoreChanged() {
     // 可見直播源清單變咗（裝/刪直播模組、切換成人內容開關）
     // 就重新探測，直播分頁即時跟返。
-    final liveKey = LiveSource.visibleAll(!widget.store.showAdultContent)
-        .map((source) => source.id)
-        .join(',');
+    final liveKey = LiveSource.visibleAll(
+      !widget.store.showAdultContent,
+    ).map((source) => source.id).join(',');
     if (liveKey != _liveSourcesKey) unawaited(_probeLive());
     final paired = widget.store.syncState.paired;
     // 影視庫清單快取更新（開 app/登入 fetch 完成）都要重建，
@@ -722,18 +725,18 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 tab: tab,
                 visible: tab == _tab,
                 child: Navigator(
-                key: _navigators[tab.index],
-                routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
-                routeDirectionalTraversalEdgeBehavior:
-                    TraversalEdgeBehavior.parentScope,
-                onGenerateInitialRoutes: (_, _) => [
-                  MaterialPageRoute<void>(
-                    builder: (_) => PrimaryScrollController(
-                      controller: _tabScrolls[tab.index],
-                      child: _root(tab),
+                  key: _navigators[tab.index],
+                  routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+                  routeDirectionalTraversalEdgeBehavior:
+                      TraversalEdgeBehavior.parentScope,
+                  onGenerateInitialRoutes: (_, _) => [
+                    MaterialPageRoute<void>(
+                      builder: (_) => PrimaryScrollController(
+                        controller: _tabScrolls[tab.index],
+                        child: _root(tab),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
                 ),
               ),
             ),
@@ -784,22 +787,22 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       child: Center(
                         heightFactor: 1,
                         child: FloatingTabBar(
-                        neon: widget.store.themeStyle == 'neon',
-                        selectedIndex: tabs.indexOf(_tab),
-                        onSelected: (index) => _tap(tabs[index]),
-                        onReorder: _reorderTabs,
-                        items: [
-                          for (final tab in tabs)
-                            FloatingTabItem(
-                              tabKey: ValueKey('nav-${tab.name}'),
-                              icon: _badged(tab, Icon(tab.icon)),
-                              selectedIcon: _badged(
-                                tab,
-                                Icon(tab.selectedIcon),
+                          neon: widget.store.themeStyle == 'neon',
+                          selectedIndex: tabs.indexOf(_tab),
+                          onSelected: (index) => _tap(tabs[index]),
+                          onReorder: _reorderTabs,
+                          items: [
+                            for (final tab in tabs)
+                              FloatingTabItem(
+                                tabKey: ValueKey('nav-${tab.name}'),
+                                icon: _badged(tab, Icon(tab.icon)),
+                                selectedIcon: _badged(
+                                  tab,
+                                  Icon(tab.selectedIcon),
+                                ),
+                                label: zh(tab.label),
                               ),
-                              label: zh(tab.label),
-                            ),
-                        ],
+                          ],
                         ),
                       ),
                     ),
@@ -1022,81 +1025,90 @@ class _SideBarState extends State<_SideBar> {
       child: Material(
         type: MaterialType.transparency,
         child: SafeArea(
-        right: false,
-        child: AnimatedContainer(
-          key: const ValueKey('side-bar'),
-          duration: animate
-              ? Motion.of(context, expanded ? Motion.long : Motion.medium)
-              : Duration.zero,
-          curve: expanded ? Motion.enter : Motion.exit,
-          width: metrics.width,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              metrics.inset,
-              metrics.top,
-              metrics.inset,
-              12,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: metrics.spacing,
-              children: [
-                Padding(
-                  padding: EdgeInsets.only(bottom: metrics.menuGap),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: 48,
-                      height: 42,
-                      child: onToggle == null
-                          ? null
-                          : Center(
-                              child: BarButton(
-                                icon: Icons.menu_rounded,
-                                tooltip: expanded ? zh('收起侧栏') : zh('展开侧栏'),
-                                onPressed: onToggle,
+          right: false,
+          child: AnimatedContainer(
+            key: const ValueKey('side-bar'),
+            duration: animate
+                ? Motion.of(context, expanded ? Motion.long : Motion.medium)
+                : Duration.zero,
+            curve: expanded ? Motion.enter : Motion.exit,
+            width: metrics.width,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                metrics.inset,
+                metrics.top,
+                metrics.inset,
+                12,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: metrics.spacing,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(bottom: metrics.menuGap),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                        width: 48,
+                        height: 42,
+                        child: onToggle == null
+                            ? null
+                            : Center(
+                                child: BarButton(
+                                  icon: Icons.menu_rounded,
+                                  tooltip: expanded ? zh('收起侧栏') : zh('展开侧栏'),
+                                  onPressed: onToggle,
+                                ),
                               ),
-                            ),
+                      ),
                     ),
                   ),
-                ),
-                for (var i = 0; i < widget.tabs.length; i++)
-                  if (widget.onReorder == null)
-                    _SideItem(
-                      tab: widget.tabs[i],
-                      selected: widget.tabs[i] == widget.selected,
-                      expanded: expanded,
-                      metrics: metrics,
-                      badged: widget.badged,
-                      onTap: () => widget.onSelect(widget.tabs[i]),
-                    )
-                  else
-                    DragTarget<int>(
-                      onAcceptWithDetails: (details) {
-                        if (details.data != i) {
-                          widget.onReorder!(details.data, i);
-                        }
-                      },
-                      builder: (context, candidates, _) =>
-                          LongPressDraggable<int>(
-                            data: i,
-                            axis: Axis.vertical,
-                            feedback: Material(
-                              type: MaterialType.transparency,
-                              child: SizedBox(
-                                width: metrics.width - metrics.inset * 2,
+                  for (var i = 0; i < widget.tabs.length; i++)
+                    if (widget.onReorder == null)
+                      _SideItem(
+                        tab: widget.tabs[i],
+                        selected: widget.tabs[i] == widget.selected,
+                        expanded: expanded,
+                        metrics: metrics,
+                        badged: widget.badged,
+                        onTap: () => widget.onSelect(widget.tabs[i]),
+                      )
+                    else
+                      DragTarget<int>(
+                        onAcceptWithDetails: (details) {
+                          if (details.data != i) {
+                            widget.onReorder!(details.data, i);
+                          }
+                        },
+                        builder: (context, candidates, _) =>
+                            LongPressDraggable<int>(
+                              data: i,
+                              axis: Axis.vertical,
+                              feedback: Material(
+                                type: MaterialType.transparency,
+                                child: SizedBox(
+                                  width: metrics.width - metrics.inset * 2,
+                                  child: _SideItem(
+                                    tab: widget.tabs[i],
+                                    selected: widget.tabs[i] == widget.selected,
+                                    expanded: expanded,
+                                    metrics: metrics,
+                                    badged: widget.badged,
+                                    onTap: () {},
+                                  ),
+                                ),
+                              ),
+                              childWhenDragging: Opacity(
+                                opacity: 0.35,
                                 child: _SideItem(
                                   tab: widget.tabs[i],
                                   selected: widget.tabs[i] == widget.selected,
                                   expanded: expanded,
                                   metrics: metrics,
                                   badged: widget.badged,
-                                  onTap: () {},
+                                  onTap: () => widget.onSelect(widget.tabs[i]),
                                 ),
                               ),
-                            ),
-                            childWhenDragging: Opacity(
-                              opacity: 0.35,
                               child: _SideItem(
                                 tab: widget.tabs[i],
                                 selected: widget.tabs[i] == widget.selected,
@@ -1106,20 +1118,11 @@ class _SideBarState extends State<_SideBar> {
                                 onTap: () => widget.onSelect(widget.tabs[i]),
                               ),
                             ),
-                            child: _SideItem(
-                              tab: widget.tabs[i],
-                              selected: widget.tabs[i] == widget.selected,
-                              expanded: expanded,
-                              metrics: metrics,
-                              badged: widget.badged,
-                              onTap: () => widget.onSelect(widget.tabs[i]),
-                            ),
-                          ),
-                    ),
-              ],
+                      ),
+                ],
+              ),
             ),
           ),
-        ),
         ),
       ),
     );
@@ -1261,9 +1264,7 @@ class _FollowUpdateBadge extends StatelessWidget {
     builder: (context, child) {
       final count =
           store.follows
-              .where(
-                (drama) => store.following(drama.id)?.hasUpdates ?? false,
-              )
+              .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
               .length +
           (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0);
       return Badge(

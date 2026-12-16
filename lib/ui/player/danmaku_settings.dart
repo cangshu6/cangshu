@@ -170,6 +170,8 @@ class DanmakuSettings extends StatelessWidget {
             children: [
               for (final (index, color) in danmakuColors.indexed)
                 ChoiceChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
                   avatar: CircleAvatar(backgroundColor: Color(color)),
                   label: Text(zh(_colorLabels[index])),
                   selected: preferences.danmakuColor == color,
@@ -215,6 +217,8 @@ class DanmakuSettings extends StatelessWidget {
             children: [
               for (final merge in DanmakuMerge.values)
                 ChoiceChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
                   label: Text(zh(merge.label)),
                   selected: preferences.danmakuMerge == merge,
                   showCheckmark: false,
@@ -237,6 +241,8 @@ class DanmakuSettings extends StatelessWidget {
             children: [
               for (final coverage in DanmakuCoverage.values)
                 ChoiceChip(
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.compact,
                   label: Text(zh(coverage.label)),
                   selected: preferences.danmakuCoverage == coverage,
                   showCheckmark: false,
@@ -385,6 +391,9 @@ class _WordsDialogState extends State<_WordsDialog> {
                     children: [
                       for (final word in _words)
                         InputChip(
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
                           label: Text(word),
                           onDeleted: () => setState(
                             () => _words = [

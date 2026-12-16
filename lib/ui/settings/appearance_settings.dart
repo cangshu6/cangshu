@@ -369,7 +369,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
             const Divider(indent: 16, endIndent: 16),
             SwitchTile(
-              title: '底部栏显示影视',
+              title: '底部栏显示 TMDB',
               subtitle: '关闭后收纳到「我的」页面入口',
               value: store.tabBarTmdb,
               onChanged: (value) => saveSetting(
