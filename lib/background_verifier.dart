@@ -134,11 +134,14 @@ class BackgroundVerifier extends ChangeNotifier {
             _repository,
             module.id,
             budget: _perSourceBudget,
-            // 登入型橋接模組：無挑戰一樣登記橋接，唔好補驗完
-            // 都恢復唔到（見 webview_bridge.dart 參數說明）。
+            // 登入型橋接模組、browserFetch＋verifiedAt 新鮮模組：
+            // 無挑戰一樣登記橋接，唔好補驗完都恢復唔到（見
+            // webview_bridge.dart 參數說明）。browserFetch 過期
+            // 補驗維持原行為，唔改走串行橋接。
             registerBridgeOnNoChallenge:
-                (module.effectiveAuth?.bridge ?? false) &&
-                _store.loginSavedAt(module.id) != null,
+                ((module.effectiveAuth?.bridge ?? false) &&
+                    _store.loginSavedAt(module.id) != null) ||
+                (module.browserFetch && _verifiedFresh(module.id)),
           );
         } catch (_) {
           outcome = HeadlessVerifyOutcome.timedOut;
@@ -177,6 +180,11 @@ class BackgroundVerifier extends ChangeNotifier {
     if (addedNeedsInteraction.isNotEmpty) onNeedsInteraction?.call();
   }
 
+  bool _verifiedFresh(String source) {
+    final at = _store.verifiedAt(source);
+    return at != null && DateTime.now().difference(at) <= staleAfter;
+  }
+
   /// 補驗隊列：只驗 403 入隊咗嘅模組（仲係未驗／超過 24 小時＋申報
   /// 咗 browserFetch／verifyUrl 嗰啲）。唔再掃全部已裝模組——嗰日
   /// 完全唔開嘅模組唔驗，驗證次數先會少。
@@ -194,12 +202,18 @@ class BackgroundVerifier extends ChangeNotifier {
       return at == null || now.difference(at) > staleAfter;
     }
 
-    // 已保存登入＋auth.bridge 但今個程序未登記橋接（重啟後）：
-    // verifiedAt 新鮮都要入隊恢復登記，唔可以淨係睇過期。
-    bool needsBridgeRestore(SourceModule module) =>
-        (module.effectiveAuth?.bridge ?? false) &&
-        _store.loginSavedAt(module.id) != null &&
-        !WebViewBridge.isRegistered(module.id);
+    // 今個程序未登記橋接（重啟後）但 verifiedAt 新鮮：已保存
+    // 登入＋auth.bridge、或者 browserFetch 型，都要入隊恢復
+    // 登記，唔可以淨係睇過期（browserFetch 型未登記跌直連
+    // 會俾站方 403，見 bridge_restore.dart）。
+    bool needsBridgeRestore(SourceModule module) {
+      if (WebViewBridge.isRegistered(module.id)) return false;
+      if ((module.effectiveAuth?.bridge ?? false) &&
+          _store.loginSavedAt(module.id) != null) {
+        return true;
+      }
+      return module.browserFetch && !stale(module);
+    }
 
     final queue = modules
         .where(

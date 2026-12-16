@@ -1117,9 +1117,10 @@ class NativeRepository extends AppRepository {
     final at = store.verifiedAt(source);
     final loginSaved = store.loginSavedAt(source) != null;
     final authBridge = site.effectiveAuth?.bridge ?? false;
-    // 決策見 bridge_restore.dart：已保存登入＋auth.bridge 模組
-    // 重啟後橋接登記冇咗，要靜默重新登記，唔可以俾 verifiedAt
-    // 新鮮跳過，亦唔受背景自動驗證開關影響。
+    // 決策見 bridge_restore.dart：已保存登入＋auth.bridge 模組、
+    // 同 browserFetch＋verifiedAt 新鮮模組，重啟後橋接登記冇咗
+    // 都要靜默重新登記，唔可以俾 verifiedAt 新鮮跳過，亦唔受
+    // 背景自動驗證開關影響。
     final action = bridgeEnsureAction(
       browserFetch: site.browserFetch,
       hasVerifyUrl: site.verifyUrl.isNotEmpty,
@@ -1139,7 +1140,13 @@ class NativeRepository extends AppRepository {
     final job = _verifyOnDemand(
       source,
       restoreOnly: action == BridgeEnsureAction.restore,
-      registerBridgeOnNoChallenge: authBridge && loginSaved,
+      // restore 路：無挑戰頁都要登記橋接——登入型靠登入 Cookie
+      // 渲染、browserFetch 型每頁靠橋接攞，唔登記恢復唔到。
+      // verify 路（未驗／過期）維持原行為：一般 CF 模組無挑戰
+      // 即直連可用，唔好改走串行橋接。
+      registerBridgeOnNoChallenge:
+          (authBridge && loginSaved) ||
+          (action == BridgeEnsureAction.restore && site.browserFetch),
     );
     _verifying[source] = job;
     try {

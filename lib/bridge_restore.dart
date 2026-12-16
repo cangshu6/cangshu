@@ -6,11 +6,16 @@
 /// setCookies 狀態），所以重開後只要靜默重新登記一次就恢復，
 /// 唔使用戶再入瀏覽器登入撳「保存」。
 ///
-/// - [BridgeEnsureAction.restore]：已保存登入＋申報 auth.bridge
-///   嘅模組，今個程序未登記過橋接——靜默無頭載入一次重新登記，
-///   唔彈任何 UI（未登入用戶唔會被騷擾，呢條路只喺保存過登入
-///   先行）。唔受「背景自動驗證」開關影響：呢個係用戶主動開
-///   模組嗰陣嘅按需恢復，唔係背景驗證。
+/// - [BridgeEnsureAction.restore]：兩種模組今個程序未登記過橋接
+///   ——靜默無頭載入一次重新登記，唔彈任何 UI，唔受「背景自動
+///   驗證」開關影響（用戶主動開模組嗰陣嘅按需恢復，唔係背景
+///   驗證）：(1) 已保存登入＋申報 auth.bridge 嘅登入型；
+///   (2) 申報 browserFetch 而 verifiedAt 仲新鮮嘅攞頁型——呢類
+///   模組每頁都靠橋接真瀏覽器攞，未登記就跌返 Go 直連，站方
+///   回 403 驗證頁（2026-12-16 櫻之空 skr 重開 App 中招：
+///   verifiedAt 跨重啟仲新鮮，舊邏輯當乜都唔使做，橋接永遠
+///   冇重新登記）。browserFetch 未驗過／驗證過期就行 verify
+///   原路，唔喺呢度改。
 /// - [BridgeEnsureAction.verify]：原有按需驗證（browserFetch／
 ///   verifyUrl 模組驗證過期先行，探到互動挑戰先彈驗證頁），
 ///   受背景自動驗證開關控制。
@@ -29,7 +34,11 @@ BridgeEnsureAction bridgeEnsureAction({
   final needsRestore = authBridge && loginSaved && !bridgeRegistered;
   // 驗證仲新鮮但橋接未登記（典型重啟後）：只靜默恢復登記，
   // 唔好因為 verifiedAt 未過期就跳過——橋接登記唔跨重啟，
-  // verifiedAt 跨，兩者唔可以互相代替。
+  // verifiedAt 跨，兩者唔可以互相代替。browserFetch 型同理：
+  // 佢冇登入保存呢回事，verifiedAt 新鮮＋未登記就要恢復。
+  if (browserFetch && verifiedFresh && !bridgeRegistered) {
+    return BridgeEnsureAction.restore;
+  }
   if (needsRestore && verifiedFresh) return BridgeEnsureAction.restore;
   final eligible = browserFetch || hasVerifyUrl || needsRestore;
   if (!eligible || verifiedFresh) return BridgeEnsureAction.none;
