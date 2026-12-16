@@ -60,6 +60,22 @@ func (d *Downloader) moduleOrigin(id string) string {
 	return ""
 }
 
+// moduleFiltersAllowed 篩選功能只支援商店/內置模組：origin
+// 明確係 store/builtin 先容許，空（冇 sidecar 記錄）同 local
+// 一律唔容許——本地模組漏咗 origin 唔可以漏出篩選
+// （2026-12-16 小鸭看看）。影視庫同日本AV係第一方源，
+// 來源當 builtin，照常可用。
+func (d *Downloader) moduleFiltersAllowed(id string) bool {
+	if isMacCmsSource(id) || isJavBusSource(id) {
+		return true
+	}
+	switch d.moduleOrigin(id) {
+	case moduleOriginStore, moduleOriginBuiltin:
+		return true
+	}
+	return false
+}
+
 var modulePackageToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type nativeModuleInfo struct {
@@ -241,11 +257,14 @@ func (engine *nativeEngine) installModule(token string, origin string) (map[stri
 	if err := d.writeModuleLocked(id, manifest, code); err != nil {
 		return nil, err
 	}
-	// 記錄安裝來源（同步同篩選功能只支援 store/builtin）。寫唔到
-	// sidecar 唔阻安裝：Dart 側有自己一份記錄，核心讀唔到會回
-	// 空字串俾 Dart 推斷。
-	if validModuleOrigin(origin) {
-		_ = os.WriteFile(filepath.Join(d.moduleRoot(), id, moduleOriginFile), []byte(origin), 0o600)
+	// 記錄安裝來源（同步同篩選功能只支援 store/builtin）。
+	// sidecar 必須寫到：寫唔到就報錯等用戶重試，唔好留低
+	// origin 空嘅模組漏出篩選。來源唔明當 local。
+	if !validModuleOrigin(origin) {
+		origin = moduleOriginLocal
+	}
+	if err := os.WriteFile(filepath.Join(d.moduleRoot(), id, moduleOriginFile), []byte(origin), 0o600); err != nil {
+		return nil, err
 	}
 	if err := d.markBundledRemoved(id, false); err != nil {
 		return nil, err

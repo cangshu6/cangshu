@@ -115,4 +115,22 @@ void main() {
     expect([for (final group in await catalog.filters(tab)) group.id], ['sort']);
     expect(repository.filterRequests, ['hongguo|short_play']);
   });
+
+  test('empty origin gets no filters when the store index is unavailable',
+      () async {
+    final repository = FakeRepository()
+      ..filterGroupList = const [
+        CatalogFilterGroup('sort', '排序', [
+          CatalogFilterOption('', '全部'),
+          CatalogFilterOption('hot', '最热'),
+        ]),
+      ];
+    final catalog = SourceCatalog(
+      repository,
+      const SourceSite('xiaoyakankan', '小鸭看看', '', available: true),
+    );
+    const tab = CatalogCategory('movie', '电影');
+    expect(await catalog.filters(tab), isEmpty);
+    expect(repository.filterRequests, isEmpty);
+  });
 }

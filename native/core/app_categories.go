@@ -37,7 +37,7 @@ func (engine *nativeEngine) nativeFilters(ctx context.Context, input nativeInput
 	}
 	// 篩選功能只支援商店/內置模組：本機側載模組唔問 filters，
 	// UI 自然唔會顯示篩選列。
-	if engine.downloader.moduleOrigin(source) == moduleOriginLocal {
+	if !engine.downloader.moduleFiltersAllowed(source) {
 		return []FilterGroup{}, nil
 	}
 	provider, ok := engine.downloader.provider(source)

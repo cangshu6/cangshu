@@ -42,8 +42,10 @@ class SourceCatalog {
 
   /// 篩選功能只支援商店/內置模組：本機側載（local）模組的
   /// filters 申報一律忽略（唔顯示篩選列、唔傳篩選選擇）。
-  /// 來源未記錄的舊安裝按商店索引推斷；索引攞唔到時照舊
-  /// 容許（離線唔好誤殺現有用戶），核心側另有同樣把關。
+  /// 來源未記錄的舊安裝按商店索引推斷：id 喺索引先容許；
+  /// 索引攞唔到就用舊快取，冇快取預設唔容許——本地模組
+  /// 漏咗 origin 記錄唔可以漏出篩選（2026-12-16 小鸭看看）。
+  /// 商店模組安裝時有 origin 記錄，離線照常；核心側同樣把關。
   Future<bool> _filtersAllowed() async {
     switch (source.origin) {
       case 'local':
@@ -63,7 +65,7 @@ class SourceCatalog {
         };
         _storeIdsAt = now;
       } catch (_) {
-        return true;
+        return _storeIds?.contains(source.id) ?? false;
       }
     }
     return _storeIds!.contains(source.id);
