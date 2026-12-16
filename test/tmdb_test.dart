@@ -163,4 +163,43 @@ void main() {
       expect(parseTmdbCrew(null), isEmpty);
     });
   });
+
+  group("parseTmdbSeasons/Episodes", () {
+    test("specials first, fields kept", () {
+      final seasons = parseTmdbSeasons([
+        {
+          "season_number": 1,
+          "name": "第 1 季",
+          "poster_path": "/s1.jpg",
+          "air_date": "2020-01-01",
+          "episode_count": 10,
+          "vote_average": 8.1,
+          "overview": "简介",
+        },
+        {"season_number": 0, "name": "", "episode_count": 2},
+        {"name": "坏行"},
+      ]);
+      expect(seasons.map((e) => e.number), [0, 1]);
+      expect(seasons.first.name, "特别篇");
+      expect(seasons.last.poster, "https://image.tmdb.org/t/p/w342/s1.jpg");
+      expect(seasons.last.year, "2020");
+      final episodes = parseTmdbEpisodes([
+        {
+          "episode_number": 2,
+          "name": "第二集",
+          "still_path": "/e2.jpg",
+          "air_date": "2020-01-08",
+          "runtime": 52,
+          "vote_average": 8.4,
+          "overview": "集简介",
+        },
+        {"episode_number": 1, "name": "第一集"},
+      ]);
+      expect(episodes.map((e) => e.number), [1, 2]);
+      expect(episodes.last.still, "https://image.tmdb.org/t/p/w500/e2.jpg");
+      expect(episodes.last.runtime, 52);
+      expect(parseTmdbSeasons(null), isEmpty);
+      expect(parseTmdbEpisodes(null), isEmpty);
+    });
+  });
 }

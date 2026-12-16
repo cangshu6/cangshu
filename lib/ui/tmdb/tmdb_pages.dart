@@ -1419,8 +1419,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
 
   Future<void> _load() async {
     try {
-      final detail = await _client(widget.store)
-          .detail(widget.item.mediaType, widget.item.id);
+      final detail = await _client(
+        widget.store,
+      ).detail(widget.item.mediaType, widget.item.id);
       if (mounted) setState(() => _detail = detail);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -1524,8 +1525,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                     const SizedBox(height: 14),
                     Text(
                       zhContent(item.title),
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     if (item.originalTitle.isNotEmpty &&
                         item.originalTitle != item.title)
@@ -1540,11 +1542,6 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       if (item.date.isNotEmpty) ('上映', item.date),
                       if ((_detail?.runtime ?? 0) > 0)
                         ('时长', '${_detail!.runtime} ${zh('分钟')}'),
-                      if ((_detail?.seasons ?? 0) > 0)
-                        (
-                          '季集',
-                          '${_detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}',
-                        ),
                       if (item.rating > 0)
                         (
                           '评分',
@@ -1561,9 +1558,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                               child: Text(
                                 zh(label),
                                 style: TextStyle(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
                                 ),
                               ),
                             ),
@@ -1571,12 +1568,49 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                           ],
                         ),
                       ),
+                    if ((_detail?.seasonList ?? const []).isNotEmpty)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => openPage<void>(
+                          context,
+                          (_) => TmdbSeasonsPage(
+                            store: widget.store,
+                            item: item,
+                            seasons: _detail!.seasonList,
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 84,
+                                child: Text(
+                                  zh('季集'),
+                                  style: TextStyle(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  '${_detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}',
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded, size: 20),
+                            ],
+                          ),
+                        ),
+                      ),
                     if ((_detail?.genres ?? const []).isNotEmpty) ...[
                       const SizedBox(height: 14),
                       Text(
                         zh('类型'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Wrap(
@@ -1603,8 +1637,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       const SizedBox(height: 14),
                       Text(
                         zh('简介'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 8),
                       Text(zhContent(item.overview)),
@@ -1638,8 +1673,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       const SizedBox(height: 16),
                       Text(
                         zh('相关作品'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       // 相關作品用返目錄格仔（shrinkWrap 入
@@ -1672,8 +1708,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         const SizedBox(height: 16),
         Text(
           title,
-          style: Theme.of(context).textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.w700),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -1717,9 +1754,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
                               ),
                         ),
                     ],
@@ -1802,6 +1839,245 @@ class _VersionsPopupRoute extends PopupRoute<void> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 所有季（含特別篇）：海報／年份／集數／評分／簡介，
+/// 撳入該季集數頁。
+class TmdbSeasonsPage extends StatelessWidget {
+  const TmdbSeasonsPage({
+    super.key,
+    required this.store,
+    required this.item,
+    required this.seasons,
+  });
+  final LocalStore store;
+  final TmdbItem item;
+  final List<TmdbSeason> seasons;
+
+  @override
+  Widget build(BuildContext context) {
+    return _TmdbBlurScope(
+      enabled: _blurOn(store),
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text('${zhContent(item.title)} · ${zh('季集')}'),
+          actions: [_eyeButton(store, bar: false)],
+        ),
+        body: ListView.separated(
+          padding: EdgeInsets.fromLTRB(
+            _inset(context),
+            12,
+            _inset(context),
+            24,
+          ),
+          itemCount: seasons.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            final season = seasons[index];
+            final meta = [
+              if (season.year.isNotEmpty) season.year,
+              '${season.episodeCount} ${zh('集')}',
+              if (season.rating > 0) 'TMDB ${season.rating.toStringAsFixed(1)}',
+            ].join(' · ');
+            return InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => openPage<void>(
+                context,
+                (_) => TmdbSeasonEpisodesPage(
+                  store: store,
+                  item: item,
+                  season: season,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 72,
+                    height: 108,
+                    child: _poster(
+                      context,
+                      season.poster.isEmpty ? item.poster : season.poster,
+                      zhContent(season.name),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          zhContent(season.name),
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          meta,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                        if (season.overview.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            zhContent(season.overview),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, size: 20),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// 一季所有集：劇照／集名／評分／日期／時長／簡介。
+class TmdbSeasonEpisodesPage extends StatefulWidget {
+  const TmdbSeasonEpisodesPage({
+    super.key,
+    required this.store,
+    required this.item,
+    required this.season,
+  });
+  final LocalStore store;
+  final TmdbItem item;
+  final TmdbSeason season;
+  @override
+  State<TmdbSeasonEpisodesPage> createState() => _TmdbSeasonEpisodesPageState();
+}
+
+class _TmdbSeasonEpisodesPageState extends State<TmdbSeasonEpisodesPage> {
+  List<TmdbEpisode>? _episodes;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final episodes = await _client(
+        widget.store,
+      ).seasonEpisodes(widget.item.id, widget.season.number);
+      if (mounted) setState(() => _episodes = episodes);
+    } catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final season = widget.season;
+    return _TmdbBlurScope(
+      enabled: _blurOn(widget.store),
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            '${zhContent(widget.item.title)} · ${zhContent(season.name)}',
+          ),
+          actions: [_eyeButton(widget.store, bar: false)],
+        ),
+        body: _error != null
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(zh('加载失败')),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _load, child: Text(zh('重试'))),
+                  ],
+                ),
+              )
+            : _episodes == null
+            ? const Center(child: CircularProgressIndicator())
+            : _episodes!.isEmpty
+            ? Center(child: Text(zh('暂无集数资料')))
+            : ListView.separated(
+                padding: EdgeInsets.fromLTRB(
+                  _inset(context),
+                  12,
+                  _inset(context),
+                  24,
+                ),
+                itemCount: _episodes!.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (context, index) {
+                  final episode = _episodes![index];
+                  final meta = [
+                    if (episode.rating > 0)
+                      'TMDB ${episode.rating.toStringAsFixed(1)}',
+                    if (episode.airDate.isNotEmpty) episode.airDate,
+                    if (episode.runtime > 0) '${episode.runtime} ${zh('分钟')}',
+                  ].join(' · ');
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 128,
+                        height: 72,
+                        child: _poster(
+                          context,
+                          episode.still,
+                          '${episode.number}',
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${episode.number}. ${zhContent(episode.name)}',
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            if (meta.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                meta,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                            if (episode.overview.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                zhContent(episode.overview),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+      ),
     );
   }
 }
@@ -1953,8 +2229,9 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                       child: Text(
                         zh('作品'),
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                     Expanded(

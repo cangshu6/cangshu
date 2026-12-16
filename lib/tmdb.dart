@@ -132,6 +132,7 @@ class TmdbDetail {
     this.related = const [],
     this.seasons = 0,
     this.episodes = 0,
+    this.seasonList = const [],
   });
   final TmdbItem item;
   final int runtime;
@@ -148,6 +149,96 @@ class TmdbDetail {
   final List<TmdbItem> related;
   final int seasons;
   final int episodes;
+
+  /// 所有季（含特別篇）；電影為空。
+  final List<TmdbSeason> seasonList;
+}
+
+/// 電視劇一季（詳情 seasons[]，含特別篇 season 0）。
+class TmdbSeason {
+  const TmdbSeason({
+    required this.number,
+    required this.name,
+    this.poster = '',
+    this.airDate = '',
+    this.episodeCount = 0,
+    this.overview = '',
+    this.rating = 0,
+  });
+  final int number;
+  final String name;
+  final String poster;
+  final String airDate;
+  final int episodeCount;
+  final String overview;
+  final double rating;
+  String get year => airDate.length >= 4 ? airDate.substring(0, 4) : '';
+}
+
+/// 一集資料（/tv/{id}/season/{n} episodes[]）。
+class TmdbEpisode {
+  const TmdbEpisode({
+    required this.number,
+    required this.name,
+    this.still = '',
+    this.airDate = '',
+    this.runtime = 0,
+    this.overview = '',
+    this.rating = 0,
+  });
+  final int number;
+  final String name;
+  final String still;
+  final String airDate;
+  final int runtime;
+  final String overview;
+  final double rating;
+}
+
+List<TmdbSeason> parseTmdbSeasons(Object? rows) {
+  if (rows is! List) return const [];
+  String s(Object? v) => v is String ? v : '';
+  int n(Object? v) => v is num ? v.toInt() : 0;
+  double d(Object? v) => v is num ? v.toDouble() : 0;
+  final seasons = <TmdbSeason>[
+    for (final row in rows)
+      if (row is Map && row['season_number'] is num)
+        TmdbSeason(
+          number: n(row['season_number']),
+          name: s(row['name']).isEmpty
+              ? (n(row['season_number']) == 0
+                    ? '特别篇'
+                    : '第 ${n(row['season_number'])} 季')
+              : s(row['name']),
+          poster: tmdbImage(s(row['poster_path']), 'w342'),
+          airDate: s(row['air_date']),
+          episodeCount: n(row['episode_count']),
+          overview: s(row['overview']),
+          rating: d(row['vote_average']),
+        ),
+  ]..sort((a, b) => a.number.compareTo(b.number));
+  return seasons;
+}
+
+List<TmdbEpisode> parseTmdbEpisodes(Object? rows) {
+  if (rows is! List) return const [];
+  String s(Object? v) => v is String ? v : '';
+  int n(Object? v) => v is num ? v.toInt() : 0;
+  double d(Object? v) => v is num ? v.toDouble() : 0;
+  final episodes = <TmdbEpisode>[
+    for (final row in rows)
+      if (row is Map && row['episode_number'] is num)
+        TmdbEpisode(
+          number: n(row['episode_number']),
+          name: s(row['name']),
+          still: tmdbImage(s(row['still_path']), 'w500'),
+          airDate: s(row['air_date']),
+          runtime: n(row['runtime']),
+          overview: s(row['overview']),
+          rating: d(row['vote_average']),
+        ),
+  ]..sort((a, b) => a.number.compareTo(b.number));
+  return episodes;
 }
 
 String tmdbImage(String path, String size) =>
@@ -419,7 +510,14 @@ class TmdbClient {
       ],
       seasons: n(json['number_of_seasons']),
       episodes: n(json['number_of_episodes']),
+      seasonList: parseTmdbSeasons(json['seasons']),
     );
+  }
+
+  /// 一季所有集（劇照／集名／評分／日期／時長／簡介）。
+  Future<List<TmdbEpisode>> seasonEpisodes(int tvId, int season) async {
+    final json = await _get('/tv/$tvId/season/$season');
+    return parseTmdbEpisodes(json['episodes']);
   }
 
   Future<({TmdbPerson person, List<TmdbItem> works})> person(int id) async {
