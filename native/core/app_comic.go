@@ -171,7 +171,11 @@ func (cache *nativeComicCache) load(ctx context.Context, input nativeInput) (str
 	if err != nil || !ValidNativeCoverURL(address) {
 		return "", 0, 0, errors.New("页面图片地址无效")
 	}
-	digest := sha256.Sum256([]byte(input.URL + "\x00" + strconv.Itoa(input.Bands) + "\x00" + input.Referer))
+	comicSource := canonicalProviderSource(input.Drama.Source)
+	if comicSource == "" {
+		comicSource = SourceFromDramaID(input.Drama.ID)
+	}
+	digest := sha256.Sum256([]byte(input.URL + "\x00" + strconv.Itoa(input.Bands) + "\x00" + input.Referer + imageDecryptCacheTag(imageDecryptForSource(comicSource))))
 	key := hex.EncodeToString(digest[:])
 	path := filepath.Join(cache.directory, key+".jpg")
 	cache.mu.Lock()
@@ -245,7 +249,7 @@ func (cache *nativeComicCache) fetch(key string, input nativeInput, call *native
 	var err error
 	select {
 	case cache.slots <- struct{}{}:
-		data, err = cache.downloadWithRetry(ctx, input.URL, input.Referer)
+		data, err = cache.downloadWithRetry(ctx, input.URL, input.Referer, imageDecryptForSource(source))
 		<-cache.slots
 	case <-ctx.Done():
 		err = ctx.Err()
@@ -286,13 +290,13 @@ func (cache *nativeComicCache) fetch(key string, input nativeInput, call *native
 	close(call.done)
 }
 
-func (cache *nativeComicCache) downloadWithRetry(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeComicCache) downloadWithRetry(ctx context.Context, address, referer string, decrypt *ImageDecrypt) ([]byte, error) {
 	var err error
 	attempts := 0
 	for attempt := 1; attempt <= nativeComicAttempts; attempt++ {
 		attempts = attempt
 		var data []byte
-		data, err = cache.download(ctx, address, referer)
+		data, err = cache.download(ctx, address, referer, decrypt)
 		if err == nil {
 			return data, nil
 		}
@@ -310,7 +314,7 @@ func (cache *nativeComicCache) downloadWithRetry(ctx context.Context, address, r
 	return nil, fmt.Errorf("页面图片下载失败（共尝试 %d 次）：%w", attempts, err)
 }
 
-func (cache *nativeComicCache) download(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeComicCache) download(ctx context.Context, address, referer string, decrypt *ImageDecrypt) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, &comicPermanentError{err: err}
@@ -375,6 +379,9 @@ func (cache *nativeComicCache) download(ctx context.Context, address, referer st
 	if len(data) > nativeComicMaxBytes {
 		return nil, errComicImageTooLarge
 	}
+	// 同封面共用 decodeDownloadedImage：先解密先俾
+	// processComicImage 解碼驗證，加密頁圖唔會俾檔頭擋走。
+	data, _ = decodeDownloadedImage(data, decrypt)
 	return data, nil
 }
 

@@ -240,7 +240,7 @@ func (manager *nativeDownloads) transferComic(ctx context.Context, job nativeDow
 			manager.comicProgress(job.ID, done, len(pages), bytes)
 			continue
 		}
-		data, err := cache.downloadWithRetry(ctx, page.URL, page.Referer)
+		data, err := cache.downloadWithRetry(ctx, page.URL, page.Referer, imageDecryptForSource(canonicalProviderSource(job.Drama.Source)))
 		if err != nil {
 			return fmt.Errorf("第 %d 页下载失败：%w", i+1, err)
 		}

@@ -2,7 +2,14 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -106,5 +113,68 @@ func TestImageDecryptPlainHeadUntouched(t *testing.T) {
 		if got := applyImageDecrypt(encrypted, decrypt); !bytes.Equal(got, plain) {
 			t.Fatalf("encrypted image not restored: % x", got[:8])
 		}
+	}
+}
+
+// 整合：真 JPEG 頭 100 bytes XOR 加密，經完整封面下載路
+// （download -> downloadRoutes -> downloadOnce）要解密先驗證
+// 檔頭還原原圖。舊次序驗證行先，加密圖會俾「站源未返回
+// 有效海报」擋走——冇申報嗰次失敗就係證明。明文圖有申報
+// 都唔郁；cache tag 帶 v2，舊快取作廢。
+func TestImageDecryptEncryptedJpegFullDownloadPath(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 96))
+	for y := 0; y < 96; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{uint8(x * 4), uint8(y * 2), 128, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	plain := buf.Bytes()
+	if len(plain) <= 100 {
+		t.Fatalf("fixture jpeg too small: %d", len(plain))
+	}
+	key := []byte("2020-zq3-888")
+	encrypted := append([]byte{}, plain...)
+	for i := 0; i < 100; i++ {
+		encrypted[i] ^= key[i%len(key)]
+	}
+	if nativeIsCoverImage(encrypted) {
+		t.Fatal("encrypted fixture must not pass header validation")
+	}
+	decrypt := normalizeImageDecrypt(&ImageDecrypt{
+		Algorithm: "xor", Key: "2020-zq3-888", KeyEncoding: "utf8", Limit: 100,
+	})
+	serve := func(body []byte) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(body)
+		}))
+	}
+	cache := newNativeCoverCache(t.TempDir(), &Downloader{client: &http.Client{}})
+
+	encServer := serve(encrypted)
+	defer encServer.Close()
+	got, err := cache.download(context.Background(), encServer.URL+"/cover.jpg", "", decrypt)
+	if err != nil {
+		t.Fatalf("encrypted cover download failed: %v", err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("encrypted cover not restored to plain jpeg")
+	}
+	if _, err := cache.download(context.Background(), encServer.URL+"/cover.jpg", "", nil); err == nil {
+		t.Fatal("encrypted cover without declaration must fail validation")
+	}
+
+	plainServer := serve(plain)
+	defer plainServer.Close()
+	got, err = cache.download(context.Background(), plainServer.URL+"/cover.jpg", "", decrypt)
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("plain cover with declaration corrupted: err=%v equal=%v", err, bytes.Equal(got, plain))
+	}
+	if tag := imageDecryptCacheTag(decrypt); !strings.Contains(tag, "imageDecrypt:v2:") {
+		t.Fatalf("cache tag missing v2: %q", tag)
 	}
 }

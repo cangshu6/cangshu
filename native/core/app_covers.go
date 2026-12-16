@@ -475,8 +475,9 @@ func (cache *nativeCoverCache) downloadOfficialImage(ctx context.Context, addres
 	if err != nil || len(data) > nativeCoverMaxBytes {
 		return nil, true
 	}
-	data = nativeDecodeCover(data)
-	if len(data) <= 10000 || !nativeIsCoverImage(data) {
+	var valid bool
+	data, valid = decodeDownloadedImage(data, nil)
+	if len(data) <= 10000 || !valid {
 		return nil, true
 	}
 	markDmmUp()
@@ -702,18 +703,17 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 		if official, officialErr := cache.downloadOfficialCover(ctx, drama); officialErr == nil {
 			data, err = official, nil
 		} else {
-			data, err = cache.download(ctx, drama.Cover, referer)
-			if err == nil {
-				// 模組申報 imageDecrypt：頭 limit bytes XOR
-				// 解密先入快取；未申報原圖照舊。
-				data = applyImageDecrypt(data, imageDecryptForSource(canonicalProviderSource(drama.Source)))
-			}
+			// 模組申報 imageDecrypt 傳入下載路，downloadOnce
+			// 驗證檔頭之前解密；未申報原圖照舊。
+			decrypt := imageDecryptForSource(canonicalProviderSource(drama.Source))
+			data, err = cache.download(ctx, drama.Cover, referer, decrypt)
 		}
 		if err != nil {
 			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
 			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {
-				if thumb, thumbErr := cache.download(ctx, fallbackURL, referer); thumbErr == nil {
-					data, err = applyImageDecrypt(thumb, imageDecryptForSource(canonicalProviderSource(drama.Source))), nil
+				decrypt := imageDecryptForSource(canonicalProviderSource(drama.Source))
+				if thumb, thumbErr := cache.download(ctx, fallbackURL, referer, decrypt); thumbErr == nil {
+					data, err = thumb, nil
 				}
 			}
 		}
@@ -750,17 +750,17 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, address, referer string, decrypt *ImageDecrypt) ([]byte, error) {
 	host := ""
 	if parsed, parseErr := url.Parse(address); parseErr == nil {
 		host = strings.ToLower(parsed.Host)
 	}
 	for {
 		if host == "" || cache.coverHostNormal(host) {
-			return cache.downloadRoutes(ctx, address, referer, host)
+			return cache.downloadRoutes(ctx, address, referer, host, decrypt)
 		}
 		if cache.coverHostNeedsFingerprint(host) {
-			if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
+			if data, fpErr := cache.downloadFingerprint(ctx, address, referer, decrypt); fpErr == nil {
 				return data, nil
 			}
 			// Fingerprint route stopped working for this host:
@@ -770,7 +770,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 		}
 		leader, done := cache.beginCoverProbe(host)
 		if leader {
-			data, err := cache.downloadRoutes(ctx, address, referer, host)
+			data, err := cache.downloadRoutes(ctx, address, referer, host, decrypt)
 			cache.finishCoverProbe(host)
 			return data, err
 		}
@@ -787,7 +787,7 @@ func (cache *nativeCoverCache) download(ctx context.Context, address, referer st
 
 // downloadRoutes runs the full route sequence for one cover and
 // records which route worked for the host.
-func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, referer, host string) ([]byte, error) {
+func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, referer, host string, decrypt *ImageDecrypt) ([]byte, error) {
 	// Plain attempts get a short budget and fast-fail on HTTP 400
 	// (no alternate-DNS sweep): a host rejecting Go's TLS
 	// fingerprint answers 400 on every plain address, and sweeping
@@ -796,7 +796,7 @@ func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, refe
 	attempt := func(browserHeaders bool) ([]byte, error) {
 		attemptCtx, cancel := context.WithTimeout(fastCtx, 10*time.Second)
 		defer cancel()
-		return cache.downloadOnce(attemptCtx, address, referer, browserHeaders)
+		return cache.downloadOnce(attemptCtx, address, referer, browserHeaders, decrypt)
 	}
 	data, err := attempt(true)
 	if err == nil {
@@ -817,7 +817,7 @@ func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, refe
 	// and headers. Last resort: direct HTTP/1.1, no pinned address.
 	plainCtx := context.WithValue(ctx, nativeCoverPlainKey{}, true)
 	plainAttemptCtx, cancelPlain := context.WithTimeout(plainCtx, 10*time.Second)
-	plain, plainErr := cache.downloadOnce(plainAttemptCtx, address, referer, false)
+	plain, plainErr := cache.downloadOnce(plainAttemptCtx, address, referer, false, decrypt)
 	cancelPlain()
 	if plainErr == nil {
 		cache.setCoverHostNormal(host)
@@ -828,7 +828,7 @@ func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, refe
 	// Retry through the Chrome-fingerprint transport; remember the
 	// host (persisted) so later covers go straight there, even
 	// after an app restart.
-	if data, fpErr := cache.downloadFingerprint(ctx, address, referer); fpErr == nil {
+	if data, fpErr := cache.downloadFingerprint(ctx, address, referer, decrypt); fpErr == nil {
 		if host != "" {
 			cache.setCoverHostFingerprint(host, true)
 		}
@@ -837,9 +837,9 @@ func (cache *nativeCoverCache) downloadRoutes(ctx context.Context, address, refe
 	return nil, err
 }
 
-func (cache *nativeCoverCache) downloadFingerprint(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeCoverCache) downloadFingerprint(ctx context.Context, address, referer string, decrypt *ImageDecrypt) ([]byte, error) {
 	fpCtx := context.WithValue(ctx, nativeCoverFingerprintKey{}, true)
-	return cache.downloadOnce(fpCtx, address, referer, true)
+	return cache.downloadOnce(fpCtx, address, referer, true, decrypt)
 }
 
 func (cache *nativeCoverCache) coverHostNeedsFingerprint(host string) bool {
@@ -973,7 +973,7 @@ func (cache *nativeCoverCache) saveCoverHostRoutes() {
 	_ = writeNativeCacheFile(path, body)
 }
 
-func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, referer string, browserHeaders bool) ([]byte, error) {
+func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, referer string, browserHeaders bool, decrypt *ImageDecrypt) ([]byte, error) {
 	request, err := http.NewRequestWithContext(context.WithValue(ctx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
@@ -1033,8 +1033,11 @@ func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, refere
 	if len(data) > nativeCoverMaxBytes {
 		return nil, errors.New("海报文件过大")
 	}
-	data = nativeDecodeCover(data)
-	if !nativeIsCoverImage(data) {
+	// 先解密先驗證：加密封面檔頭唔係圖片，驗證行先會
+	// 喺解密之前擋走（cover_failed 站源未返回有效海报）。
+	var valid bool
+	data, valid = decodeDownloadedImage(data, decrypt)
+	if !valid {
 		return nil, errors.New("站源未返回有效海报")
 	}
 	return data, nil

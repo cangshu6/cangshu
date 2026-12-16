@@ -116,6 +116,18 @@ func applyImageDecrypt(data []byte, decrypt *ImageDecrypt) []byte {
 	return data
 }
 
+// decodeDownloadedImage 三條下載路（封面 downloadOnce 包普通／
+// 指紋／縮圖後備、官網圖、漫畫頁圖）共用：先按申報解密，
+// 先驗證檔頭。次序唔可以掉轉——加密圖檔頭本身唔係圖片，
+// 先驗證會喺解密之前就俾人擋走，申報咗都永遠 load 唔到。
+// 明文圖 applyImageDecrypt 認到檔頭唔郁，proxy 已解密嗰啲
+// 照出；解密後再行 nativeDecodeCover 同檔頭驗證。
+func decodeDownloadedImage(data []byte, decrypt *ImageDecrypt) ([]byte, bool) {
+	data = applyImageDecrypt(data, decrypt)
+	data = nativeDecodeCover(data)
+	return data, nativeIsCoverImage(data)
+}
+
 // imageDecryptForSource 按來源 id 查已登記模組申報；冇申報回 nil。
 func imageDecryptForSource(source string) *ImageDecrypt {
 	for _, descriptor := range registeredDescriptors() {
@@ -132,7 +144,9 @@ func imageDecryptCacheTag(decrypt *ImageDecrypt) string {
 	if decrypt == nil {
 		return ""
 	}
-	return "\x00imageDecrypt:" + decrypt.Algorithm + ":" + decrypt.KeyEncoding +
+	// v2：解密移去驗證檔頭之前，舊版驗證擋走／誤解密寫入
+	// 嘅快取一律作廢重新攞圖。
+	return "\x00imageDecrypt:v2:" + decrypt.Algorithm + ":" + decrypt.KeyEncoding +
 		":" + decrypt.Key + ":" + itoa(decrypt.Limit)
 }
 

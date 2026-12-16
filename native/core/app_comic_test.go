@@ -206,7 +206,7 @@ func TestComicDownloadRetriesServerErrors(t *testing.T) {
 	}))
 	defer server.Close()
 	cache := comicTestCache(&http.Client{Timeout: 5 * time.Second})
-	data, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "")
+	data, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestComicDownloadDoesNotRetryForbidden(t *testing.T) {
 	}))
 	defer server.Close()
 	cache := comicTestCache(&http.Client{Timeout: 5 * time.Second})
-	_, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "")
+	_, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "", nil)
 	if err == nil {
 		t.Fatal("403 should fail")
 	}
@@ -249,7 +249,7 @@ func TestComicDownloadReportsActualAttemptsOn404(t *testing.T) {
 	}))
 	defer server.Close()
 	cache := comicTestCache(&http.Client{Timeout: 5 * time.Second})
-	_, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "")
+	_, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "", nil)
 	if err == nil {
 		t.Fatal("404 should fail")
 	}
@@ -278,7 +278,7 @@ func TestComicDownloadRetriesSlowServer(t *testing.T) {
 	}))
 	defer server.Close()
 	cache := comicTestCache(&http.Client{Timeout: 300 * time.Millisecond})
-	data, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "")
+	data, err := cache.downloadWithRetry(context.Background(), server.URL+"/page.png", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
