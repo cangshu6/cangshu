@@ -80,6 +80,7 @@ class TmdbPerson {
     this.avatar = '',
     this.knownFor = '',
     this.character = '',
+    this.job = '',
     this.biography = '',
     this.birthday = '',
     this.placeOfBirth = '',
@@ -89,6 +90,9 @@ class TmdbPerson {
   final String avatar;
   final String knownFor;
   final String character;
+
+  /// crew 職位（Director／Writer…）；cast 為空。
+  final String job;
   final String biography;
   final String birthday;
   final String placeOfBirth;
@@ -109,6 +113,7 @@ class TmdbPerson {
       avatar: tmdbImage(s(json['profile_path']), 'w185'),
       knownFor: known,
       character: s(json['character']),
+      job: s(json['job']),
       biography: s(json['biography']),
       birthday: s(json['birthday']),
       placeOfBirth: s(json['place_of_birth']),
@@ -122,6 +127,7 @@ class TmdbDetail {
     this.runtime = 0,
     this.genres = const [],
     this.cast = const [],
+    this.crew = const [],
     this.trailerKey = '',
     this.related = const [],
     this.seasons = 0,
@@ -134,6 +140,9 @@ class TmdbDetail {
   final List<({int id, String name})> genres;
   final List<TmdbPerson> cast;
 
+  /// 導演／編劇等演職員（credits.crew 篩主要職位＋TV created_by）。
+  final List<TmdbPerson> crew;
+
   /// YouTube 預告 key；空 = 冇預告，UI 唔出掣（唔出死掣）。
   final String trailerKey;
   final List<TmdbItem> related;
@@ -143,6 +152,50 @@ class TmdbDetail {
 
 String tmdbImage(String path, String size) =>
     path.isEmpty ? '' : 'https://image.tmdb.org/t/p/$size$path';
+
+/// crew 主要職位（跟 TMDB 詳情頁演職員名單：導演／編劇／
+/// 原著／主創），其餘職位唔顯示，免名單爆長。
+const tmdbCrewJobs = [
+  'Director',
+  'Writer',
+  'Screenplay',
+  'Story',
+  'Novel',
+  'Creator',
+];
+
+/// 解析 credits.crew＋TV created_by：只留主要職位、按職位
+/// 優先序排、同人同職去重（同人兼任導演編劇出兩格，
+/// 職位標籤分得清）。created_by 冇 job 欄，標 Creator。
+List<TmdbPerson> parseTmdbCrew(Object? crewRows, {Object? createdBy}) {
+  final seen = <String>{};
+  final people = <TmdbPerson>[];
+  void add(Map row, String job) {
+    final person = TmdbPerson.fromJson({...row, 'job': job});
+    if (person == null) return;
+    if (!seen.add('${person.id}|$job')) return;
+    people.add(person);
+  }
+
+  if (createdBy is List) {
+    for (final row in createdBy) {
+      if (row is Map) add(Map<String, dynamic>.from(row), 'Creator');
+    }
+  }
+  if (crewRows is List) {
+    for (final row in crewRows) {
+      if (row is! Map) continue;
+      final job = '${row['job'] ?? ''}';
+      if (!tmdbCrewJobs.contains(job)) continue;
+      add(Map<String, dynamic>.from(row), job);
+    }
+  }
+  people.sort(
+    (a, b) =>
+        tmdbCrewJobs.indexOf(a.job).compareTo(tmdbCrewJobs.indexOf(b.job)),
+  );
+  return people.take(24).toList();
+}
 
 /// 由 videos 結果揀預告：YouTube Trailer 官方優先，其次 Trailer，
 /// 再 Teaser。冇就回空，UI 收起預告掣。
@@ -354,6 +407,7 @@ class TmdbClient {
         for (final row in (credits['cast'] as List? ?? const []).take(30))
           if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
       ],
+      crew: parseTmdbCrew(credits['crew'], createdBy: json['created_by']),
       trailerKey: pickTrailerKey(videos is List ? videos : const []),
       related: [
         for (final row in (related is List ? related : const []))

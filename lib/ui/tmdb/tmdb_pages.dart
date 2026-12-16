@@ -1419,9 +1419,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
 
   Future<void> _load() async {
     try {
-      final detail = await _client(
-        widget.store,
-      ).detail(widget.item.mediaType, widget.item.id);
+      final detail = await _client(widget.store)
+          .detail(widget.item.mediaType, widget.item.id);
       if (mounted) setState(() => _detail = detail);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -1525,9 +1524,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                     const SizedBox(height: 14),
                     Text(
                       zhContent(item.title),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     if (item.originalTitle.isNotEmpty &&
                         item.originalTitle != item.title)
@@ -1563,9 +1561,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                               child: Text(
                                 zh(label),
                                 style: TextStyle(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
                                 ),
                               ),
                             ),
@@ -1577,9 +1575,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       const SizedBox(height: 14),
                       Text(
                         zh('类型'),
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 8),
                       Wrap(
@@ -1606,9 +1603,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       const SizedBox(height: 14),
                       Text(
                         zh('简介'),
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 8),
                       Text(zhContent(item.overview)),
@@ -1617,82 +1613,33 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                       const SizedBox(height: 24),
                       const Center(child: CircularProgressIndicator()),
                     ],
-                    if ((_detail?.cast ?? const []).isNotEmpty) ...[
-                      const SizedBox(height: 16),
-                      Text(
+                    if ((_detail?.cast ?? const []).isNotEmpty)
+                      _peopleSection(
+                        context,
                         zh('演员'),
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        _detail!.cast,
+                        (person) => zhContent(person.character),
                       ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 16,
-                        runSpacing: 12,
-                        children: [
-                          for (final person in _detail!.cast)
-                            InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () => openPage<void>(
-                                context,
-                                (_) => TmdbPersonPage(
-                                  store: widget.store,
-                                  person: person,
-                                ),
-                              ),
-                              child: SizedBox(
-                                width: 84,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.center,
-                                  children: [
-                                    SizedBox(
-                                      width: 60,
-                                      height: 60,
-                                      child: _avatar(
-                                        context,
-                                        person.avatar,
-                                        zhContent(person.name),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      zhContent(person.name),
-                                      maxLines: 2,
-                                      textAlign: TextAlign.center,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodySmall,
-                                    ),
-                                    if (person.character.isNotEmpty)
-                                      Text(
-                                        zhContent(person.character),
-                                        maxLines: 1,
-                                        textAlign: TextAlign.center,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.onSurfaceVariant,
-                                            ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
+                    if ((_detail?.crew ?? const []).isNotEmpty)
+                      _peopleSection(
+                        context,
+                        zh('演职员'),
+                        _detail!.crew,
+                        (person) => zh(switch (person.job) {
+                          'Director' => '导演',
+                          'Writer' || 'Screenplay' => '编剧',
+                          'Story' => '故事',
+                          'Novel' => '原著',
+                          'Creator' => '主创',
+                          _ => person.job,
+                        }),
                       ),
-                    ],
                     if ((_detail?.related ?? const []).isNotEmpty) ...[
                       const SizedBox(height: 16),
                       Text(
                         zh('相关作品'),
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 4),
                       // 相關作品用返目錄格仔（shrinkWrap 入
@@ -1708,6 +1655,80 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                 ),
         ),
       ),
+    );
+  }
+
+  /// 演員／演職員名單：圓頭像＋名＋角色或職位，撳入演員頁
+  /// （同日本AV女優格一致；冇頭像顯示首字）。
+  Widget _peopleSection(
+    BuildContext context,
+    String title,
+    List<TmdbPerson> people,
+    String Function(TmdbPerson) subtitle,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Text(
+          title,
+          style: Theme.of(context).textTheme.titleSmall
+              ?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 16,
+          runSpacing: 12,
+          children: [
+            for (final person in people)
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => openPage<void>(
+                  context,
+                  (_) => TmdbPersonPage(store: widget.store, person: person),
+                ),
+                child: SizedBox(
+                  width: 84,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 60,
+                        height: 60,
+                        child: _avatar(
+                          context,
+                          person.avatar,
+                          zhContent(person.name),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        zhContent(person.name),
+                        maxLines: 2,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (subtitle(person).isNotEmpty)
+                        Text(
+                          subtitle(person),
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                              ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1932,9 +1953,8 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                       child: Text(
                         zh('作品'),
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: Theme.of(context).textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                     ),
                     Expanded(
@@ -1989,10 +2009,20 @@ class _ModuleVersionsSheet extends StatefulWidget {
   State<_ModuleVersionsSheet> createState() => _ModuleVersionsSheetState();
 }
 
-class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
-  static final _cache = <String, List<({SourceSite site, Drama drama})>>{};
+class _VersionRow {
+  _VersionRow(this.site, this.drama, {this.episodeCount});
+  final SourceSite site;
+  final Drama drama;
 
-  final _results = <({SourceSite site, Drama drama})>[];
+  /// 劇集／動畫集數：開詳情數 chapters 懶補（跟短劇 ⇄
+  /// 一樣唔信搜尋 item 自帶數字）；null 未補，-1 補唔到。
+  int? episodeCount;
+}
+
+class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
+  static final _cache = <String, List<_VersionRow>>{};
+
+  final _results = <_VersionRow>[];
   var _searching = true;
   var _done = 0;
   var _total = 0;
@@ -2031,14 +2061,15 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
               DateTime.now().millisecondsSinceEpoch - at <
                   7 * 24 * 3600 * 1000 &&
               rows is List) {
-            cached = <({SourceSite site, Drama drama})>[
+            cached = <_VersionRow>[
               for (final row in rows)
                 if (row is Map && row['drama'] is Map)
-                  (
-                    site: SourceSite.byId('${row['site'] ?? ''}'),
-                    drama: Drama.fromJson(
+                  _VersionRow(
+                    SourceSite.byId('${row['site'] ?? ''}'),
+                    Drama.fromJson(
                       Map<String, dynamic>.from(row['drama'] as Map),
                     ),
+                    episodeCount: (row['episodeCount'] as num?)?.toInt(),
                   ),
             ].where((row) => row.site.available).toList();
             _cache[cacheKey] = cached;
@@ -2054,6 +2085,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
           _done = sources.length;
           _total = sources.length;
         });
+        unawaited(_fillCounts(generation, cacheKey));
         return;
       }
     }
@@ -2089,7 +2121,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
           if (mounted && generation == _generation && hits.isNotEmpty) {
             setState(() {
               for (final drama in hits) {
-                _results.add((site: site, drama: drama));
+                _results.add(_VersionRow(site, drama));
               }
             });
           }
@@ -2105,22 +2137,71 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
     await Future.wait([for (var i = 0; i < 5; i++) worker()]);
     if (!mounted || generation != _generation) return;
     if (errors == 0 || _results.isNotEmpty) {
-      _cache.remove(cacheKey);
-      _cache[cacheKey] = List.of(_results);
-      unawaited(
-        widget.store.saveSearchCacheEntry(cacheKey, {
-          'at': DateTime.now().millisecondsSinceEpoch,
-          'rows': [
-            for (final row in _results)
-              {'site': row.site.id, 'drama': row.drama.toJson()},
-          ],
-        }),
-      );
-      while (_cache.length > 20) {
-        _cache.remove(_cache.keys.first);
-      }
+      _persist(cacheKey);
     }
     setState(() => _searching = false);
+    unawaited(_fillCounts(generation, cacheKey));
+  }
+
+  void _persist(String cacheKey) {
+    _cache.remove(cacheKey);
+    _cache[cacheKey] = List.of(_results);
+    unawaited(
+      widget.store.saveSearchCacheEntry(cacheKey, {
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'rows': [
+          for (final row in _results)
+            {
+              'site': row.site.id,
+              'drama': row.drama.toJson(),
+              if (row.episodeCount != null) 'episodeCount': row.episodeCount,
+            },
+        ],
+      }),
+    );
+    while (_cache.length > 20) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
+
+  /// 劇集／動畫（mediaType tv）懶補集數：並行 4 個開模組
+  /// 詳情數 episodes，逐行更新，補完寫返 7 日快取。
+  /// 電影唔補唔顯示。跟短劇 ⇄ fillCounts 同格式同逾時。
+  Future<void> _fillCounts(int generation, String cacheKey) async {
+    if (widget.item.mediaType != 'tv') return;
+    final pending = [
+      for (final row in _results)
+        if (row.episodeCount == null) row,
+    ];
+    if (pending.isEmpty) return;
+    final repository = AppScope.of(context).repository;
+    var index = 0;
+    Future<void> worker() async {
+      while (index < pending.length) {
+        final row = pending[index++];
+        try {
+          final detail = await repository
+              .detail(row.drama)
+              .timeout(const Duration(seconds: 60));
+          row.episodeCount = detail.episodes.length;
+        } catch (_) {
+          row.episodeCount = -1;
+        }
+        if (mounted && generation == _generation) setState(() {});
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) worker()]);
+    if (mounted && generation == _generation) _persist(cacheKey);
+  }
+
+  String _subtitle(_VersionRow row) {
+    final title = zhContent(row.drama.title);
+    if (widget.item.mediaType != 'tv') return title;
+    final count = row.episodeCount;
+    if (count == null) return '$title · ${zh('正在查询集数…')}';
+    if (count < 0) return '$title · ${zh('集数未知')}';
+    return '$title · ${zh('共 $count 集')}';
   }
 
   @override
@@ -2153,7 +2234,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       subtitle: Text(
-                        zhContent(row.drama.title),
+                        _subtitle(row),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

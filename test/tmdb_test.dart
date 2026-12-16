@@ -138,4 +138,29 @@ void main() {
       throwsA(isA<TmdbException>().having((e) => e.code, 'code', 'no-key')),
     );
   });
+
+  group('parseTmdbCrew', () {
+    test('director writer kept, other jobs dropped, dedupe', () {
+      final crew = parseTmdbCrew(
+        [
+          {'id': 1, 'name': '导演甲', 'job': 'Director', 'profile_path': '/a.jpg'},
+          {'id': 2, 'name': '编剧乙', 'job': 'Screenplay'},
+          {'id': 1, 'name': '导演甲', 'job': 'Writer'},
+          {'id': 1, 'name': '导演甲', 'job': 'Director'},
+          {'id': 3, 'name': '摄影丙', 'job': 'Director of Photography'},
+        ],
+        createdBy: [
+          {'id': 4, 'name': '主创丁'},
+        ],
+      );
+      expect(crew.map((e) => '${e.name}:${e.job}'), [
+        '导演甲:Director',
+        '导演甲:Writer',
+        '编剧乙:Screenplay',
+        '主创丁:Creator',
+      ]);
+      expect(crew.first.avatar, 'https://image.tmdb.org/t/p/w185/a.jpg');
+      expect(parseTmdbCrew(null), isEmpty);
+    });
+  });
 }
