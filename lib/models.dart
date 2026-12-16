@@ -510,6 +510,22 @@ class SourceSite {
   }
 
   bool get onlineSearch => pagedSearch;
+
+  /// 呢部作品係咪行短劇同名搜：成個模組係短劇源（shortDrama）
+  /// 全部作品都行；正常影視模組申報有短劇分類（hasShortDrama）
+  /// 就淨係短劇分類作品行，靠作品 category／tags 嘅分類名認
+  /// （模組詳情 tags 慣例帶分類名，例如 PandFlix「短剧」）。
+  /// 本地定商店安裝一樣，唔睇 origin。
+  bool isShortDramaWork(Drama drama) {
+    if (shortDrama) return true;
+    if (!hasShortDrama) return false;
+    bool isShortLabel(String label) {
+      final text = label.trim();
+      return text.contains('短剧') || text.contains('短劇');
+    }
+
+    return isShortLabel(drama.category) || drama.tags.any(isShortLabel);
+  }
   String get groupId => group.isEmpty ? id : group;
   String get groupName => groupLabel.isEmpty ? name : groupLabel;
   String get entryName => entryLabel.isEmpty ? name : entryLabel;
