@@ -2081,8 +2081,11 @@ class _DetailPageState extends State<DetailPage> {
         .toList();
   }
 
+  /// 短劇同名搜觸發：shortDrama 模組全部作品；hasShortDrama
+  /// 正常模組淨短劇分類作品（見 SourceSite.isShortDramaWork）。
+  /// 本地 zip 安裝一樣觸發，唔使上架先得。
   bool _isShortDrama(DramaDetails details) =>
-      SourceSite.byId(details.drama.source).shortDrama;
+      SourceSite.byId(details.drama.source).isShortDramaWork(details.drama);
 
   /// ⇄ icon 嘅 tooltip：短劇頁開嘅係同名劇下拉選單，非短劇頁
   /// 申報咗 sameCodeVersions 嘅開同番號版本下拉選單。非短劇、
@@ -2183,7 +2186,7 @@ class _DetailPageState extends State<DetailPage> {
     final drama = details.drama;
     final title = drama.title.trim();
     if (title.isEmpty ||
-        !SourceSite.byId(drama.source).shortDrama ||
+        !_isShortDrama(details) ||
         !details.allowed) {
       return;
     }
@@ -2331,7 +2334,7 @@ class _DetailPageState extends State<DetailPage> {
     if (details == null) return;
     final drama = details.drama;
     if (drama.title.trim().isEmpty ||
-        SourceSite.byId(drama.source).shortDrama ||
+        _isShortDrama(details) ||
         !SourceSite.byId(drama.source).sameCodeVersions ||
         !details.allowed) {
       return;
