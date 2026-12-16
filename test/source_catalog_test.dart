@@ -133,4 +133,52 @@ void main() {
     expect(await catalog.filters(tab), isEmpty);
     expect(repository.filterRequests, isEmpty);
   });
+
+  test('no uncategorized tab when the module declares categories', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [
+        CatalogCategory('movie', '电影'),
+        CatalogCategory('tv', '剧集'),
+      ]
+      ..cachedPages['hongguo|'] = CatalogPage([
+        drama('1', category: ''),
+        drama('2', category: '  '),
+      ]);
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(
+      [for (final category in catalog.categories) category.id],
+      ['movie', 'tv'],
+    );
+  });
+
+  test('named local buckets survive without declared categories', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [CatalogCategory.all]
+      ..cachedPages['hongguo|'] = CatalogPage([
+        drama('1', category: '都市'),
+        drama('2', category: ''),
+        drama('3', category: '成长'),
+      ]);
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(
+      [for (final category in catalog.categories) category.id],
+      ['local:成长', 'local:都市'],
+    );
+  });
+
+  test('uncategorized stays the only tab without any category', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [CatalogCategory.all]
+      ..cachedPages['hongguo|'] = CatalogPage([
+        drama('1', category: ''),
+        drama('2', category: ''),
+      ]);
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(catalog.categories.length, 1);
+    expect(catalog.categories.single.local, isTrue);
+    expect(catalog.categories.single.name, '未分類');
+  });
 }

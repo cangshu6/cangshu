@@ -88,11 +88,27 @@ class SourceCatalog {
     final topics = remote.any(
       (category) => category.id.startsWith(topicPrefix),
     );
-    final local = topics
+    // Local buckets never carry the empty category: items without a
+    // categoryName used to surface as a trailing 「未分类」 tab on
+    // every module that declares real categories (2026-12-16).
+    // Named buckets stay (cached-topic grouping), and a module that
+    // declares no categories at all keeps 「未分类」 as its only
+    // entry tab so it still opens.
+    final named = topics
         ? const <String>[]
         : ({
-            for (final drama in _library.values) categoryName(drama.category),
+            for (final drama in _library.values)
+              if (drama.category.trim().isNotEmpty)
+                categoryName(drama.category),
           }.where(names.add).toList()..sort());
+    final local = named.isNotEmpty || remote.isNotEmpty
+        ? named
+        : [
+            if (_library.values.any(
+              (drama) => drama.category.trim().isEmpty,
+            ))
+              categoryName(''),
+          ];
     // No app-synthesized "全部" tab: only categories the module
     // declares (plus local buckets derived from cached items).
     // The empty category stays an internal request value only.
