@@ -74,11 +74,7 @@ class _TmdbPageState extends State<TmdbPage> {
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(() {
-      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 600) {
-        _loadMore();
-      }
-    });
+    _scroll.addListener(_maybeLoadMore);
     widget.store.addListener(_onStore);
     _reload();
   }
@@ -94,8 +90,17 @@ class _TmdbPageState extends State<TmdbPage> {
     super.dispose();
   }
 
+  // 內容未填滿一屏（闊屏演員格）冇得碌，scroll listener 永遠唔觸發，
+  // 載完要主動檢查續載，唔係得一頁。
+  void _maybeLoadMore() {
+    if (!_scroll.hasClients || _loading || !_hasMore) return;
+    final pos = _scroll.position;
+    if (pos.pixels > pos.maxScrollExtent - 600) _loadMore();
+  }
+
   Future<void> _reload() async {
     _page = 1;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
     _items.clear();
     _people.clear();
     await _load(reset: true);
@@ -125,8 +130,9 @@ class _TmdbPageState extends State<TmdbPage> {
       if (_section == 3) {
         final result = await client.popularPeople(page: _page);
         if (!mounted || generation != _generation) return;
+        final seen = _people.map((p) => p.id).toSet();
         setState(() {
-          _people.addAll(result.people);
+          _people.addAll(result.people.where((p) => seen.add(p.id)));
           _hasMore = result.hasMore;
         });
       } else {
@@ -156,7 +162,12 @@ class _TmdbPageState extends State<TmdbPage> {
         setState(() => _error = error);
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _maybeLoadMore();
+        });
+      }
     }
   }
 
@@ -362,21 +373,27 @@ class _TmdbPageState extends State<TmdbPage> {
         child: GridView.builder(
           controller: _scroll,
           padding: const EdgeInsets.all(12),
+          // 同電影／劇集格一致（180／0.55），唔好演員格自己一套。
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 140,
+            maxCrossAxisExtent: 180,
             mainAxisSpacing: 12,
             crossAxisSpacing: 12,
-            childAspectRatio: 0.62,
+            childAspectRatio: 0.55,
           ),
-          itemCount: _people.length,
-          itemBuilder: (_, i) => _PersonCard(
-            person: _people[i],
-            onTap: () => openPage<void>(
-              context,
-              (_) =>
-                  TmdbPersonPage(store: widget.store, person: _people[i]),
-            ),
-          ),
+          itemCount: _people.length + (_loading ? 1 : 0),
+          itemBuilder: (_, i) {
+            if (i >= _people.length) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            return _PersonCard(
+              person: _people[i],
+              onTap: () => openPage<void>(
+                context,
+                (_) =>
+                    TmdbPersonPage(store: widget.store, person: _people[i]),
+              ),
+            );
+          },
         ),
       );
     }
@@ -558,12 +575,13 @@ class _PersonCard extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(child: _poster(person.avatar, zh(person.name))),
           const SizedBox(height: 6),
           Text(
             zh(person.name),
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
           if (person.knownFor.isNotEmpty)
@@ -959,7 +977,7 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                     physics: const NeverScrollableScrollPhysics(),
                     gridDelegate:
                         const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 160,
+                          maxCrossAxisExtent: 180,
                           mainAxisSpacing: 12,
                           crossAxisSpacing: 12,
                           childAspectRatio: 0.55,
