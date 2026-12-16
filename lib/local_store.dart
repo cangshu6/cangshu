@@ -763,7 +763,8 @@ class LocalStore extends ChangeNotifier {
       !locked &&
       // fix25：日本AV 內建源唔入 SourceSite 清單，收藏作品
       // 要認佢，唔係 toggleFavorite 靜默 no-op。
-      (source == 'javbus' || SourceSite.isAvailable(source)) &&
+      (source == 'javbus' || source == 'tmdb' ||
+          SourceSite.isAvailable(source)) &&
       sourceEnabled(source);
   List<SourceSite> get sources {
     final pinned = pinnedSources;
@@ -1317,6 +1318,7 @@ class LocalStore extends ChangeNotifier {
   bool get tabBarMaccms => tabBarShown(StowableTab.maccms);
   bool get tabBarLive => tabBarShown(StowableTab.live);
   bool get tabBarFollow => tabBarShown(StowableTab.follow);
+  bool get tabBarTmdb => tabBarShown(StowableTab.tmdb);
   bool get tabBarJavbus => tabBarShown(StowableTab.javbus);
 
   /// 底部 tab 次序（fix25 第 15 樣）：拖拉排序，存全域
@@ -1327,6 +1329,7 @@ class LocalStore extends ChangeNotifier {
     'maccms',
     'live',
     'follow',
+    'tmdb',
     'javbus',
     'mine',
   ];

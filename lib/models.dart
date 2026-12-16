@@ -280,6 +280,35 @@ class ModuleDetailAction {
   }
 }
 
+/// 模組 manifest 申報的圖片解密（imageDecrypt）：核心封面
+/// 下載後頭 limit bytes XOR 解密；未申報 null 照舊。
+class ImageDecrypt {
+  const ImageDecrypt({
+    required this.algorithm,
+    required this.key,
+    this.keyEncoding = 'utf8',
+    this.limit = 0,
+  });
+  final String algorithm;
+  final String key;
+  final String keyEncoding;
+  final int limit;
+
+  static ImageDecrypt? fromJsonOrNull(Object? value) {
+    if (value is! Map) return null;
+    final json = Map<String, dynamic>.from(value);
+    final algorithm = '${json['algorithm'] ?? ''}'.trim().toLowerCase();
+    final key = '${json['key'] ?? ''}';
+    if (algorithm != 'xor' || key.isEmpty) return null;
+    return ImageDecrypt(
+      algorithm: algorithm,
+      key: key,
+      keyEncoding: '${json['keyEncoding'] ?? 'utf8'}',
+      limit: json['limit'] is num ? (json['limit'] as num).toInt() : 0,
+    );
+  }
+}
+
 class SourceSite {
   const SourceSite(
     this.id,
@@ -300,6 +329,7 @@ class SourceSite {
     this.adult = false,
     this.vipPrompt = true,
     this.coverAlign = '',
+    this.imageDecrypt,
     this.authUrl = '',
     this.libraryKinds = const [],
     this.baseUrl = '',
@@ -343,6 +373,7 @@ class SourceSite {
     adult: json['adult'] == true,
     vipPrompt: json['vipPrompt'] != false,
     coverAlign: stringValue(json['coverAlign']),
+    imageDecrypt: ImageDecrypt.fromJsonOrNull(json['imageDecrypt']),
     authUrl: stringValue(json['authUrl']),
     libraryKinds: LibraryKind.listFromJson(json['libraryKinds']),
     baseUrl: stringValue(json['baseUrl']),
@@ -395,6 +426,7 @@ class SourceSite {
   // 模組 manifest 申報的封面裁切方向（'right'/'left'/''），供封面組件決定
   // 橫幅封面在直身卡片的裁切位置；未申報時為空字串。
   final String coverAlign;
+  final ImageDecrypt? imageDecrypt;
   // 模組 manifest 申報的瀏覽器登入/驗證頁地址；有此欄位且有 account
   // 能力時，模組頁顯示瀏覽器登入入口。未申報時為空字串。
   final String authUrl;

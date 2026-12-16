@@ -367,6 +367,16 @@ class AppearanceSettings extends StatelessWidget {
                 () => store.setTabBarShown(StowableTab.follow, value),
               ),
             ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: '底部栏显示影视',
+              subtitle: '关闭后收纳到「我的」页面入口',
+              value: store.tabBarTmdb,
+              onChanged: (value) => saveSetting(
+                context,
+                () => store.setTabBarShown(StowableTab.tmdb, value),
+              ),
+            ),
             // fix26 第 11 樣：未贊助／綠色模式完全隱藏日本AV，
             // 連設定開關都唔出（同底部欄／追劇頁同一門檻）。
             if (javbusVisible(

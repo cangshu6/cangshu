@@ -19,6 +19,7 @@ type nativeSourceInfo struct {
 	Adult           bool                 `json:"adult"`
 	VIPPrompt       bool                 `json:"vipPrompt"`
 	CoverAlign      string               `json:"coverAlign,omitempty"`
+	ImageDecrypt    *ImageDecrypt        `json:"imageDecrypt,omitempty"`
 	AuthURL         string               `json:"authUrl,omitempty"`
 	LibraryKinds    []LibraryKind        `json:"libraryKinds,omitempty"`
 	BaseURL         string               `json:"baseUrl,omitempty"`
@@ -35,7 +36,7 @@ type nativeSourceInfo struct {
 	Image           bool                 `json:"image,omitempty"`
 	Novel           bool                 `json:"novel,omitempty"`
 	ShortDrama      bool                 `json:"shortDrama,omitempty"`
-	HasShortDrama      bool                 `json:"hasShortDrama,omitempty"`
+	HasShortDrama   bool                 `json:"hasShortDrama,omitempty"`
 	ShortVideo      bool                 `json:"shortVideo,omitempty"`
 	// SameCodeVersions 是模組申報「同一番號有多個版本」
 	// （manifest sameCodeVersions）：前端詳情頁據此決定係咪
@@ -74,7 +75,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 			ID: id, Name: descriptor.Name, Description: descriptor.Description,
 			Group: descriptor.Group, GroupName: descriptor.GroupName, EntryName: descriptor.EntryName,
 			Available: nativeSourceAvailable(id), VIPPrompt: !descriptor.SkipVIPPrompt, Adult: descriptor.Adult,
-			CoverAlign: descriptor.CoverAlign, AuthURL: descriptor.AuthURL, LibraryKinds: descriptor.LibraryKinds,
+			CoverAlign: descriptor.CoverAlign, ImageDecrypt: descriptor.ImageDecrypt, AuthURL: descriptor.AuthURL, LibraryKinds: descriptor.LibraryKinds,
 			BaseURL: descriptor.BaseURL, Hosts: descriptor.Hosts, Auth: descriptor.Auth, Settings: descriptor.Settings,
 			DetailActions: descriptor.DetailActions, BrowserFetch: descriptor.BrowserFetch, VerifyURL: descriptor.VerifyURL,
 			CoverAspect: descriptor.CoverAspect, Live: descriptor.Live, LivePublic: descriptor.LivePublic, Comic: descriptor.Comic, Image: descriptor.Image, Novel: descriptor.Novel, ShortDrama: descriptor.ShortDrama, HasShortDrama: descriptor.HasShortDrama, ShortVideo: descriptor.ShortVideo, SameCodeVersions: descriptor.SameCodeVersions,

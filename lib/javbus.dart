@@ -1149,13 +1149,14 @@ bool sponsoredFallback({
 // ---- 底部欄收納 ----
 
 /// 可收納嘅底部 tab（發現／我的固定唔收納）。
-enum StowableTab { maccms, live, follow, javbus }
+enum StowableTab { maccms, live, follow, tmdb, javbus }
 
 /// settings key（全域 settings，自動同步）。
 String stowSettingKey(StowableTab tab) => switch (tab) {
   StowableTab.maccms => 'tabBarMaccms',
   StowableTab.live => 'tabBarLive',
   StowableTab.follow => 'tabBarFollow',
+  StowableTab.tmdb => 'tabBarTmdb',
   StowableTab.javbus => 'tabBarJavbus',
 };
 
@@ -1982,4 +1983,3 @@ int javbusSearchTabFor(String query) {
   if (text.isEmpty) return 0;
   return RegExp(r'^[A-Za-z0-9\-_ ]+$').hasMatch(text) ? 0 : 1;
 }
-

@@ -1,0 +1,404 @@
+// TMDB 正常影視 tab 資料層（2.0.1 測試）：用戶自備 API Key
+// （重用設定「演員資料」現有 tmdbApiKey，本機保存唔同步）。
+// 單一主源：排行榜／演員／詳情／預告全部 TMDB，唔用標題配對
+// 補圖，避免日本AV拼湊式錯封面。冇 key 唔發請求，UI 出指引。
+import 'dart:convert';
+import 'dart:io';
+
+class TmdbItem {
+  const TmdbItem({
+    required this.id,
+    required this.mediaType, // movie / tv
+    required this.title,
+    this.originalTitle = '',
+    this.poster = '',
+    this.backdrop = '',
+    this.overview = '',
+    this.date = '',
+    this.rating = 0,
+    this.votes = 0,
+    this.genreIds = const [],
+  });
+  final int id;
+  final String mediaType;
+  final String title;
+  final String originalTitle;
+  final String poster;
+  final String backdrop;
+  final String overview;
+  final String date;
+  final double rating;
+  final int votes;
+  final List<int> genreIds;
+
+  String get year => date.length >= 4 ? date.substring(0, 4) : '';
+  String get dramaId => 'tmdb:$mediaType:$id';
+
+  static TmdbItem? fromJson(Map json, {String mediaType = ''}) {
+    final id = json['id'];
+    if (id is! num) return null;
+    final type = mediaType.isNotEmpty
+        ? mediaType
+        : '${json['media_type'] ?? ''}';
+    if (type != 'movie' && type != 'tv') return null;
+    String s(Object? v) => v is String ? v : '';
+    final title = s(json['title']).isNotEmpty
+        ? s(json['title'])
+        : s(json['name']);
+    if (title.isEmpty) return null;
+    return TmdbItem(
+      id: id.toInt(),
+      mediaType: type,
+      title: title,
+      originalTitle: s(json['original_title']).isNotEmpty
+          ? s(json['original_title'])
+          : s(json['original_name']),
+      poster: tmdbImage(s(json['poster_path']), 'w500'),
+      backdrop: tmdbImage(s(json['backdrop_path']), 'w780'),
+      overview: s(json['overview']),
+      date: s(json['release_date']).isNotEmpty
+          ? s(json['release_date'])
+          : s(json['first_air_date']),
+      rating: json['vote_average'] is num
+          ? (json['vote_average'] as num).toDouble()
+          : 0,
+      votes: json['vote_count'] is num
+          ? (json['vote_count'] as num).toInt()
+          : 0,
+      genreIds: [
+        for (final g in (json['genre_ids'] as List? ?? const []))
+          if (g is num) g.toInt(),
+      ],
+    );
+  }
+}
+
+class TmdbPerson {
+  const TmdbPerson({
+    required this.id,
+    required this.name,
+    this.avatar = '',
+    this.knownFor = '',
+    this.character = '',
+    this.biography = '',
+    this.birthday = '',
+    this.placeOfBirth = '',
+  });
+  final int id;
+  final String name;
+  final String avatar;
+  final String knownFor;
+  final String character;
+  final String biography;
+  final String birthday;
+  final String placeOfBirth;
+
+  static TmdbPerson? fromJson(Map json) {
+    final id = json['id'];
+    final name = json['name'];
+    if (id is! num || name is! String || name.isEmpty) return null;
+    String s(Object? v) => v is String ? v : '';
+    final known = <String>[
+      for (final row in (json['known_for'] as List? ?? const []))
+        if (row is Map)
+          s(row['title']).isNotEmpty ? s(row['title']) : s(row['name']),
+    ].where((t) => t.isNotEmpty).take(3).join(' / ');
+    return TmdbPerson(
+      id: id.toInt(),
+      name: name,
+      avatar: tmdbImage(s(json['profile_path']), 'w185'),
+      knownFor: known,
+      character: s(json['character']),
+      biography: s(json['biography']),
+      birthday: s(json['birthday']),
+      placeOfBirth: s(json['place_of_birth']),
+    );
+  }
+}
+
+class TmdbDetail {
+  const TmdbDetail({
+    required this.item,
+    this.runtime = 0,
+    this.genres = const [],
+    this.cast = const [],
+    this.trailerKey = '',
+    this.related = const [],
+    this.seasons = 0,
+    this.episodes = 0,
+  });
+  final TmdbItem item;
+  final int runtime;
+  final List<String> genres;
+  final List<TmdbPerson> cast;
+
+  /// YouTube 預告 key；空 = 冇預告，UI 唔出掣（唔出死掣）。
+  final String trailerKey;
+  final List<TmdbItem> related;
+  final int seasons;
+  final int episodes;
+}
+
+String tmdbImage(String path, String size) =>
+    path.isEmpty ? '' : 'https://image.tmdb.org/t/p/$size$path';
+
+/// 由 videos 結果揀預告：YouTube Trailer 官方優先，其次 Trailer，
+/// 再 Teaser。冇就回空，UI 收起預告掣。
+String pickTrailerKey(List videos) {
+  Map? best;
+  var bestScore = -1;
+  for (final row in videos) {
+    if (row is! Map) continue;
+    if ('${row['site'] ?? ''}' != 'YouTube') continue;
+    final key = row['key'];
+    if (key is! String || key.isEmpty) continue;
+    final type = '${row['type'] ?? ''}';
+    var score = switch (type) {
+      'Trailer' => 2,
+      'Teaser' => 1,
+      _ => 0,
+    };
+    if (row['official'] == true) score += 2;
+    if (score > bestScore) {
+      bestScore = score;
+      best = row;
+    }
+  }
+  return best == null ? '' : '${best['key']}';
+}
+
+/// 排行榜／分類定義：id 對 TMDB endpoint，UI chips 直接用。
+class TmdbListDef {
+  const TmdbListDef(this.id, this.label, this.path, [this.query = const {}]);
+  final String id;
+  final String label;
+  final String path;
+  final Map<String, String> query;
+}
+
+const tmdbMovieLists = [
+  TmdbListDef('trending', '本周热门', '/trending/movie/week'),
+  TmdbListDef('popular', '受欢迎', '/movie/popular'),
+  TmdbListDef('top', '最高评分', '/movie/top_rated'),
+  TmdbListDef('now', '正在上映', '/movie/now_playing'),
+  TmdbListDef('upcoming', '即将上映', '/movie/upcoming'),
+];
+const tmdbTvLists = [
+  TmdbListDef('trending', '本周热门', '/trending/tv/week'),
+  TmdbListDef('popular', '受欢迎', '/tv/popular'),
+  TmdbListDef('top', '最高评分', '/tv/top_rated'),
+  TmdbListDef('airing', '正在播出', '/tv/on_the_air'),
+];
+const tmdbAnimeLists = [
+  TmdbListDef('popular', '受欢迎', '/discover/tv', {
+    'with_genres': '16',
+    'sort_by': 'popularity.desc',
+  }),
+  TmdbListDef('top', '最高评分', '/discover/tv', {
+    'with_genres': '16',
+    'sort_by': 'vote_average.desc',
+    'vote_count.gte': '200',
+  }),
+  TmdbListDef('new', '最新', '/discover/tv', {
+    'with_genres': '16',
+    'sort_by': 'first_air_date.desc',
+  }),
+];
+
+class TmdbClient {
+  TmdbClient(this.key, {this.language = 'zh-CN'});
+  final String key;
+  final String language;
+
+  bool get hasKey => key.trim().isNotEmpty;
+  bool get _bearer => key.trim().startsWith('eyJ');
+
+  Future<Map<String, dynamic>> _get(
+    String path, [
+    Map<String, String> query = const {},
+  ]) async {
+    if (!hasKey) throw const TmdbException('no-key');
+    final uri = Uri.https('api.themoviedb.org', '/3$path', {
+      if (!_bearer) 'api_key': key.trim(),
+      'language': language,
+      ...query,
+    });
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final request = await client.getUrl(uri);
+      if (_bearer) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${key.trim()}',
+        );
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode == 401) throw const TmdbException('bad-key');
+      if (response.statusCode == 429) throw const TmdbException('rate-limit');
+      if (response.statusCode != 200) {
+        throw TmdbException('http-${response.statusCode}');
+      }
+      final json = jsonDecode(body);
+      if (json is! Map) throw const TmdbException('bad-json');
+      return Map<String, dynamic>.from(json);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<({List<TmdbItem> items, bool hasMore})> list(
+    TmdbListDef def, {
+    required String mediaType,
+    int page = 1,
+    Map<String, String> filters = const {},
+  }) async {
+    final json = await _get(def.path, {
+      ...def.query,
+      ...filters,
+      'page': '$page',
+      'include_adult': 'false',
+    });
+    final items = <TmdbItem>[
+      for (final row in (json['results'] as List? ?? const []))
+        if (row is Map)
+          ?TmdbItem.fromJson(
+            Map<String, dynamic>.from(row),
+            mediaType: def.path.startsWith('/trending') ? '' : mediaType,
+          ),
+    ];
+    final totalPages = json['total_pages'] is num
+        ? (json['total_pages'] as num).toInt()
+        : page;
+    return (items: items, hasMore: page < totalPages);
+  }
+
+  /// discover 篩選（類型／年份／評分）：上游支援先出，UI 只俾
+  /// 呢三組，唔出死篩選。
+  Future<({List<TmdbItem> items, bool hasMore})> discover({
+    required String mediaType,
+    int page = 1,
+    String genreId = '',
+    String year = '',
+    String minRating = '',
+    bool animeOnly = false,
+  }) {
+    final def = TmdbListDef('discover', '', '/discover/$mediaType', {
+      'sort_by': 'popularity.desc',
+      if (animeOnly) 'with_genres': '16',
+      if (genreId.isNotEmpty && !animeOnly) 'with_genres': genreId,
+      if (year.isNotEmpty)
+        (mediaType == 'movie' ? 'primary_release_year' : 'first_air_date_year'):
+            year,
+      if (minRating.isNotEmpty) 'vote_average.gte': minRating,
+      if (minRating.isNotEmpty) 'vote_count.gte': '100',
+    });
+    return list(def, mediaType: mediaType, page: page);
+  }
+
+  Future<List<({int id, String name})>> genres(String mediaType) async {
+    final json = await _get('/genre/$mediaType/list');
+    return [
+      for (final row in (json['genres'] as List? ?? const []))
+        if (row is Map && row['id'] is num && row['name'] is String)
+          (id: (row['id'] as num).toInt(), name: row['name'] as String),
+    ];
+  }
+
+  Future<({List<TmdbPerson> people, bool hasMore})> popularPeople({
+    int page = 1,
+  }) async {
+    final json = await _get('/person/popular', {'page': '$page'});
+    final people = <TmdbPerson>[
+      for (final row in (json['results'] as List? ?? const []))
+        if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
+    ];
+    final totalPages = json['total_pages'] is num
+        ? (json['total_pages'] as num).toInt()
+        : page;
+    return (people: people, hasMore: page < totalPages);
+  }
+
+  Future<TmdbDetail> detail(String mediaType, int id) async {
+    final json = await _get('/$mediaType/$id', {
+      'append_to_response': 'credits,videos,recommendations',
+    });
+    final item = TmdbItem.fromJson(json, mediaType: mediaType);
+    if (item == null) throw const TmdbException('bad-json');
+    final credits = json['credits'] is Map
+        ? Map<String, dynamic>.from(json['credits'] as Map)
+        : const <String, dynamic>{};
+    final videos = json['videos'] is Map
+        ? (json['videos'] as Map)['results']
+        : null;
+    final related = json['recommendations'] is Map
+        ? (json['recommendations'] as Map)['results']
+        : null;
+    int n(Object? v) => v is num ? v.toInt() : 0;
+    return TmdbDetail(
+      item: item,
+      runtime: n(json['runtime']),
+      genres: [
+        for (final row in (json['genres'] as List? ?? const []))
+          if (row is Map && row['name'] is String) row['name'] as String,
+      ],
+      cast: [
+        for (final row in (credits['cast'] as List? ?? const []).take(30))
+          if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
+      ],
+      trailerKey: pickTrailerKey(videos is List ? videos : const []),
+      related: [
+        for (final row in (related is List ? related : const []))
+          if (row is Map)
+            ?TmdbItem.fromJson(
+              Map<String, dynamic>.from(row),
+              mediaType: mediaType,
+            ),
+      ],
+      seasons: n(json['number_of_seasons']),
+      episodes: n(json['number_of_episodes']),
+    );
+  }
+
+  Future<({TmdbPerson person, List<TmdbItem> works})> person(int id) async {
+    final json = await _get('/person/$id', {
+      'append_to_response': 'combined_credits',
+    });
+    final person = TmdbPerson.fromJson(json);
+    if (person == null) throw const TmdbException('bad-json');
+    final credits = json['combined_credits'] is Map
+        ? Map<String, dynamic>.from(json['combined_credits'] as Map)
+        : const <String, dynamic>{};
+    final seen = <String>{};
+    final works = <TmdbItem>[];
+    for (final row in (credits['cast'] as List? ?? const [])) {
+      if (row is! Map) continue;
+      final item = TmdbItem.fromJson(Map<String, dynamic>.from(row));
+      if (item == null || !seen.add(item.dramaId)) continue;
+      works.add(item);
+    }
+    works.sort((a, b) => b.date.compareTo(a.date));
+    return (person: person, works: works);
+  }
+
+  Future<List<TmdbItem>> search(String query) async {
+    final json = await _get('/search/multi', {
+      'query': query,
+      'include_adult': 'false',
+    });
+    return [
+      for (final row in (json['results'] as List? ?? const []))
+        if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
+    ];
+  }
+}
+
+class TmdbException implements Exception {
+  const TmdbException(this.code);
+  final String code;
+  @override
+  String toString() => 'TmdbException($code)';
+}

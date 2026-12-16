@@ -23,6 +23,7 @@ import '../follow/follow_page.dart';
 import '../../live/live_page.dart';
 import '../../live/live_sources.dart';
 import '../javbus/javbus_pages.dart';
+import '../tmdb/tmdb_pages.dart';
 import '../mine/mine_page.dart';
 import '../../maccms_sources.dart';
 import '../trial_prompts.dart';
@@ -47,6 +48,7 @@ enum AppTab {
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
   // 日本AV：JavBus 內建源專用 tab，只贊助（試用唔計）＋
   // 非綠色模式先見，見 _tabs 把關。
+  tmdb('影视', Icons.movie_outlined, Icons.movie_rounded),
   javbus('日本AV', Icons.local_movies_outlined, Icons.local_movies_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
@@ -501,6 +503,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     AppTab.maccms => widget.store.syncState.paired,
     AppTab.live => _liveAvailable,
     AppTab.follow => true,
+    AppTab.tmdb => true,
     AppTab.javbus => javbusGateOpen(widget.store),
   };
 
@@ -508,6 +511,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     AppTab.maccms => StowableTab.maccms,
     AppTab.live => StowableTab.live,
     AppTab.follow => StowableTab.follow,
+    AppTab.tmdb => StowableTab.tmdb,
     AppTab.javbus => StowableTab.javbus,
     AppTab.explore || AppTab.mine => null,
   };
@@ -684,6 +688,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
+    AppTab.tmdb => TmdbPage(store: widget.store),
     AppTab.javbus => JavbusPage(store: widget.store),
     AppTab.mine => MinePage(
       store: widget.store,
@@ -827,6 +832,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           AppTab.explore ||
                           AppTab.maccms ||
                           AppTab.live ||
+                          AppTab.tmdb ||
                           AppTab.javbus => null,
                         };
                         if (event is KeyUpEvent ||

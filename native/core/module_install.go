@@ -79,23 +79,24 @@ func (d *Downloader) moduleFiltersAllowed(id string) bool {
 var modulePackageToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type nativeModuleInfo struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Description  string   `json:"description"`
-	Hosts        []string `json:"hosts"`
-	Capabilities []string `json:"capabilities"`
-	Adult        bool     `json:"adult"`
-	Comic        bool     `json:"comic,omitempty"`
-	Image        bool     `json:"image,omitempty"`
-	Novel        bool     `json:"novel,omitempty"`
-	ShortDrama   bool     `json:"shortDrama,omitempty"`
-	HasShortDrama   bool     `json:"hasShortDrama,omitempty"`
-	ShortVideo   bool     `json:"shortVideo,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	Description   string   `json:"description"`
+	Hosts         []string `json:"hosts"`
+	Capabilities  []string `json:"capabilities"`
+	Adult         bool     `json:"adult"`
+	Comic         bool     `json:"comic,omitempty"`
+	Image         bool     `json:"image,omitempty"`
+	Novel         bool     `json:"novel,omitempty"`
+	ShortDrama    bool     `json:"shortDrama,omitempty"`
+	HasShortDrama bool     `json:"hasShortDrama,omitempty"`
+	ShortVideo    bool     `json:"shortVideo,omitempty"`
 	// SameCodeVersions 是模組申報「同一番號有多個版本」
 	// （manifest sameCodeVersions）。
 	SameCodeVersions bool                 `json:"sameCodeVersions,omitempty"`
 	CoverAlign       string               `json:"coverAlign,omitempty"`
+	ImageDecrypt     *ImageDecrypt        `json:"imageDecrypt,omitempty"`
 	AuthURL          string               `json:"authUrl,omitempty"`
 	LibraryKinds     []LibraryKind        `json:"libraryKinds,omitempty"`
 	Auth             *ModuleAuth          `json:"auth,omitempty"`
@@ -121,7 +122,7 @@ type nativeModuleInfo struct {
 
 func moduleInfo(manifest ModuleManifest) nativeModuleInfo {
 	return nativeModuleInfo{ID: manifest.ID, Name: manifest.Name, Version: manifest.Version, Description: manifest.Description,
-		Hosts: manifest.Hosts, Capabilities: manifest.Capabilities, Adult: *manifest.Adult, Comic: manifest.Comic, Image: manifest.Image, Novel: manifest.Novel, ShortDrama: manifest.ShortDrama, HasShortDrama: manifest.HasShortDrama, ShortVideo: manifest.ShortVideo, SameCodeVersions: manifest.SameCodeVersions, CoverAlign: manifest.CoverAlign, AuthURL: manifest.AuthURL, LibraryKinds: normalizeLibraryKinds(manifest.LibraryKinds),
+		Hosts: manifest.Hosts, Capabilities: manifest.Capabilities, Adult: *manifest.Adult, Comic: manifest.Comic, Image: manifest.Image, Novel: manifest.Novel, ShortDrama: manifest.ShortDrama, HasShortDrama: manifest.HasShortDrama, ShortVideo: manifest.ShortVideo, SameCodeVersions: manifest.SameCodeVersions, CoverAlign: manifest.CoverAlign, ImageDecrypt: manifest.effectiveImageDecrypt(), AuthURL: manifest.AuthURL, LibraryKinds: normalizeLibraryKinds(manifest.LibraryKinds),
 		Auth: normalizeModuleAuth(manifest.Auth), Settings: normalizeModuleSettings(manifest.Settings), DetailActions: normalizeDetailActions(manifest.DetailActions),
 		BrowserFetch: manifest.BrowserFetch, VerifyURL: strings.TrimSpace(manifest.VerifyURL), CoverAspect: normalizeCoverAspect(manifest.CoverAspect), Live: manifest.Live, LivePublic: manifest.Live && manifest.LivePublic, BaseURL: manifest.BaseURL}
 }

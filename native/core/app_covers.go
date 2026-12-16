@@ -640,7 +640,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 		// 舊 JavDB 水印快取作廢重新攞圖。
 		keyVersion = "\x00javbus-cover-v7"
 	}
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion))
+	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer + keyVersion + imageDecryptCacheTag(imageDecryptForSource(source))))
 	key := hex.EncodeToString(digest[:])
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
@@ -703,12 +703,17 @@ func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fa
 			data, err = official, nil
 		} else {
 			data, err = cache.download(ctx, drama.Cover, referer)
+			if err == nil {
+				// 模組申報 imageDecrypt：頭 limit bytes XOR
+				// 解密先入快取；未申報原圖照舊。
+				data = applyImageDecrypt(data, imageDecryptForSource(canonicalProviderSource(drama.Source)))
+			}
 		}
 		if err != nil {
 			// 大圖失敗自動跌返原縮圖，唔好成張 placeholder。
 			if fallbackURL := javbusCoverFallback(drama.Cover); fallbackURL != "" {
 				if thumb, thumbErr := cache.download(ctx, fallbackURL, referer); thumbErr == nil {
-					data, err = thumb, nil
+					data, err = applyImageDecrypt(thumb, imageDecryptForSource(canonicalProviderSource(drama.Source))), nil
 				}
 			}
 		}

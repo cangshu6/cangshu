@@ -77,6 +77,8 @@ type ModuleManifest struct {
 	ContinuousFeed     bool                 `json:"continuousFeed"`
 	BrowserFingerprint bool                 `json:"browserFingerprint"`
 	CoverAlign         string               `json:"coverAlign"`
+	ImageDecrypt       *ImageDecrypt        `json:"imageDecrypt"`
+	Media              *manifestMedia       `json:"media"`
 	AuthURL            string               `json:"authUrl"`
 	LibraryKinds       []LibraryKind        `json:"libraryKinds"`
 	Auth               *ModuleAuth          `json:"auth"`
@@ -91,7 +93,7 @@ type ModuleManifest struct {
 	Image              bool                 `json:"image"`
 	Novel              bool                 `json:"novel"`
 	ShortDrama         bool                 `json:"shortDrama"`
-	HasShortDrama         bool                 `json:"hasShortDrama"`
+	HasShortDrama      bool                 `json:"hasShortDrama"`
 	ShortVideo         bool                 `json:"shortVideo"`
 	// SameCodeVersions 是模組申報「同一番號有多個版本」：
 	// 詳情頁經 relatedVersions(drama) 問同一模組攞同一番號嘅
@@ -230,6 +232,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		ContinuousFeed:     module.manifest.ContinuousFeed,
 		BrowserFingerprint: module.manifest.BrowserFingerprint,
 		CoverAlign:         module.manifest.CoverAlign,
+		ImageDecrypt:       module.manifest.effectiveImageDecrypt(),
 		AuthURL:            module.manifest.AuthURL,
 		LibraryKinds:       normalizeLibraryKinds(module.manifest.LibraryKinds),
 		Auth:               normalizeModuleAuth(module.manifest.Auth),

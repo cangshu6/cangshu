@@ -36,6 +36,10 @@ type SourceDescriptor struct {
 	// CoverAlign 是模組在 manifest 申報的封面裁切方向（"right"/"left"/""），
 	// 供前端決定橫幅 DVD 封面在直身卡片的裁切位置。
 	CoverAlign string
+	// ImageDecrypt 是模組申報的圖片 XOR 解密（manifest
+	// imageDecrypt／media.imageDecrypt）：封面下載後頭
+	// limit bytes 解密先入快取，未申報 nil 照舊。
+	ImageDecrypt *ImageDecrypt
 	// AuthURL 是模組在 manifest 申報的瀏覽器登入/驗證頁地址（跟
 	// CoverAlign 同一管線）；前端有此欄位且模組有 account 能力時，
 	// 在模組頁顯示瀏覽器登入入口。未申報時為空字串。

@@ -13,6 +13,7 @@ import '../downloads/downloads_page.dart';
 import '../explore/explore_page.dart';
 import '../follow/follow_page.dart';
 import '../javbus/javbus_pages.dart';
+import '../tmdb/tmdb_pages.dart';
 import '../../live/live_page.dart';
 import '../modules/auth_hub_page.dart';
 import '../modules/modules_page.dart';
@@ -131,6 +132,16 @@ class MinePage extends StatelessWidget {
           entryFocus: FocusNode(),
           onExitUp: () {},
         ),
+      ),
+    );
+    add(
+      StowableTab.tmdb,
+      available: true,
+      icon: Icons.movie_outlined,
+      title: '影视',
+      onTap: () => openPage<void>(
+        context,
+        (_) => TmdbPage(store: store),
       ),
     );
     add(
