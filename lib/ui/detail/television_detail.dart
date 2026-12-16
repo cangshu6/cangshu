@@ -366,9 +366,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   void _toggleFollow() => unawaited(
     widget.store.toggleFavorite(_details.drama).catchError((Object failure) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(zh('$failure'))));
       }
     }),
   );
@@ -545,16 +544,24 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   Widget _header() {
     final drama = _details.drama;
     final comic =
-        drama.comic || SourceSite.byId(drama.source).comic;
+        drama.isComicKind ||
+        (drama.kind.isEmpty && SourceSite.byId(drama.source).comic);
     final novel =
-        drama.novel || SourceSite.byId(drama.source).novel;
+        drama.isNovelKind ||
+        (drama.kind.isEmpty && SourceSite.byId(drama.source).novel);
     final count = _episodes.isNotEmpty ? _episodes.length : drama.episodes;
     final year = RegExp(r'^\d{4}').stringMatch(drama.onlineDate);
     final status = [
       if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
         drama.releaseLabel,
       if (count > 0)
-        zh('共 $count ${novel ? '章' : comic ? '话' : '集'}'),
+        zh(
+          '共 $count ${novel
+              ? '章'
+              : comic
+              ? '话'
+              : '集'}',
+        ),
     ].join(' · ');
     final meta = [
       if (drama.score.isNotEmpty)
@@ -701,8 +708,12 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         ? null
         : _episodes[_details.resumeIndex].number;
     final site = SourceSite.byId(_details.drama.source);
-    final comic = _details.drama.comic || site.comic;
-    final novel = _details.drama.novel || site.novel;
+    final comic =
+        _details.drama.isComicKind ||
+        (_details.drama.kind.isEmpty && site.comic);
+    final novel =
+        _details.drama.isNovelKind ||
+        (_details.drama.kind.isEmpty && site.novel);
     final play = comic || novel
         ? '开始阅读'
         : episode == null
@@ -713,18 +724,14 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     final followed = widget.store.isFavorite(_details.drama.id);
     final buttons = [
       (
-        comic || novel
-            ? Icons.menu_book_outlined
-            : Icons.play_arrow_outlined,
+        comic || novel ? Icons.menu_book_outlined : Icons.play_arrow_outlined,
         play,
         FontWeight.w700,
         22.0,
       ),
       (
         followed ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-        novel
-            ? (followed ? '已在书架' : '加入书架')
-            : (followed ? '已追剧' : '追剧'),
+        novel ? (followed ? '已在书架' : '加入书架') : (followed ? '已追剧' : '追剧'),
         FontWeight.w500,
         20.0,
       ),

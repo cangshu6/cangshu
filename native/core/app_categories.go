@@ -12,6 +12,27 @@ import (
 type Category struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Kind 由模組按分類申報內容類型（video/comic/image/novel）：
+	// 一個模組可以同時有影片、漫畫、圖片、小說分類，前端按分類
+	// 類型路由播放器／閱讀器。未申報為空，沿用站源級設定，
+	// 舊模組唔使改（2026-12-16 多類型）。
+	Kind string `json:"kind,omitempty"`
+}
+
+// NormalizeContentKind 清洗模組申報的內容類型，只認四種。
+func NormalizeContentKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "video", "comic", "image", "novel":
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+	return ""
+}
+
+func normalizeCategories(categories []Category) []Category {
+	for i := range categories {
+		categories[i].Kind = NormalizeContentKind(categories[i].Kind)
+	}
+	return categories
 }
 
 func nativeCatalogKey(source, category string) string {

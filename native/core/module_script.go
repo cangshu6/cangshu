@@ -227,7 +227,7 @@ func (p *jsProvider) Categories(ctx context.Context, force bool) ([]Category, er
 	}
 	var categories []Category
 	if json.Unmarshal(raw, &categories) == nil {
-		return categories, nil
+		return normalizeCategories(categories), nil
 	}
 	var partial struct {
 		Items      []Category `json:"items"`
@@ -237,9 +237,9 @@ func (p *jsProvider) Categories(ctx context.Context, force bool) ([]Category, er
 		return nil, err
 	}
 	if partial.Incomplete {
-		return partial.Items, ErrCategoriesIncomplete
+		return normalizeCategories(partial.Items), ErrCategoriesIncomplete
 	}
-	return partial.Items, nil
+	return normalizeCategories(partial.Items), nil
 }
 
 func (p *jsProvider) CatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {

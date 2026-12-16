@@ -28,6 +28,7 @@ class SourceCatalog {
   void refreshSource(SourceSite fresh) {
     if (fresh.id == source.id) source = fresh;
   }
+
   List<CatalogCategory> _remote = const [];
   List<RankingBoard> _boards = const [];
   final _library = <String, Drama>{};
@@ -83,7 +84,11 @@ class SourceCatalog {
     final remote = [
       for (final category in _remote)
         if (category.id.isNotEmpty && names.add(categoryName(category.name)))
-          CatalogCategory(category.id, categoryName(category.name)),
+          CatalogCategory(
+            category.id,
+            categoryName(category.name),
+            kind: category.kind,
+          ),
     ];
     final topics = remote.any(
       (category) => category.id.startsWith(topicPrefix),
@@ -104,9 +109,7 @@ class SourceCatalog {
     final local = named.isNotEmpty || remote.isNotEmpty
         ? named
         : [
-            if (_library.values.any(
-              (drama) => drama.category.trim().isEmpty,
-            ))
+            if (_library.values.any((drama) => drama.category.trim().isEmpty))
               categoryName(''),
           ];
     // No app-synthesized "全部" tab: only categories the module
@@ -229,6 +232,28 @@ class SourceCatalog {
       category.local ? '' : category.id;
 
   CatalogPage _within(CatalogCategory category, CatalogPage page) {
+    // 分類申報咗內容類型：呢個分類啲 item 全部蓋章，詳情頁按
+    // 類型路由。逐件已有 kind 嘅唔覆蓋；冇申報照舊。
+    if (category.kind.isNotEmpty && !category.local) {
+      page = CatalogPage(
+        [
+          for (final drama in page.items)
+            drama.kind.isEmpty
+                ? drama.copyWith(
+                    kind: category.kind,
+                    comic: category.kind == 'comic' || category.kind == 'image'
+                        ? true
+                        : drama.comic,
+                    novel: category.kind == 'novel' ? true : drama.novel,
+                  )
+                : drama,
+        ],
+        hasMore: page.hasMore,
+        warning: page.warning,
+        page: page.page,
+        fresh: page.fresh,
+      );
+    }
     remember(page.items);
     if (!category.local) return page;
     return CatalogPage(

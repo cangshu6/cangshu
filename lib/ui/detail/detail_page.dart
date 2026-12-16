@@ -375,11 +375,12 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   bool get _comic =>
-      widget.drama.comic ||
-      SourceSite.byId(widget.drama.source).comic;
+      widget.drama.isComicKind ||
+      (widget.drama.kind.isEmpty && SourceSite.byId(widget.drama.source).comic);
 
   bool get _novel =>
-      widget.drama.novel || SourceSite.byId(widget.drama.source).novel;
+      widget.drama.isNovelKind ||
+      (widget.drama.kind.isEmpty && SourceSite.byId(widget.drama.source).novel);
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -408,9 +409,8 @@ class _DetailPageState extends State<DetailPage> {
     // 同番號版本一樣跳過快取重查。
     unawaited(_loadRelatedVersions(force: true));
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(zh(details.error!))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(zh(details.error!))));
   }
 
   double _startAt(int index, {required bool resume}) {
@@ -596,11 +596,10 @@ class _DetailPageState extends State<DetailPage> {
   /// 呢個站源而家用得未（免費名單閘門唯一入口）：有權益任用，
   /// 否則只用到免費名單。經 [StoreGate.canUseModule]，唔好喺度
   /// 各自寫判斷。
-  bool _canUseModule(String source) =>
-      StoreGate(
-        widget.store,
-        AppScope.of(context).repository,
-      ).canUseModule(source);
+  bool _canUseModule(String source) => StoreGate(
+    widget.store,
+    AppScope.of(context).repository,
+  ).canUseModule(source);
 
   /// 已安裝限制級模組（manifest 申報 adult）：未贊助／試用已到期
   /// 唔播得（同 MacCMS 鎖定共用 adult 權益）。MacCMS 源唔係模組，
@@ -841,9 +840,8 @@ class _DetailPageState extends State<DetailPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -1468,7 +1466,8 @@ class _DetailPageState extends State<DetailPage> {
         Text(zhContent(meta.join(' · ')), style: sub(m.meta)),
         if (drama.score.isNotEmpty)
           Text(zh('评分 ${drama.score}'), style: sub(m.meta)),
-        if (drama.category.isNotEmpty) Text(zhContent(drama.category), style: sub(m.meta)),
+        if (drama.category.isNotEmpty)
+          Text(zhContent(drama.category), style: sub(m.meta)),
         if (drama.source == 'huangdou')
           Text(
             drama.vipStatus == null
@@ -1688,9 +1687,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget _playButton(DramaDetails details, _Metrics m) {
     final label = _novel
         ? details.watch != null && details.episodes.isNotEmpty
-              ? zh(
-                  '继续阅读 · 第 ${details.episodes[details.resumeIndex].number} 章',
-                )
+              ? zh('继续阅读 · 第 ${details.episodes[details.resumeIndex].number} 章')
               : zh('开始阅读')
         : _comic
         ? zh('开始阅读')
@@ -1713,9 +1710,7 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         icon: Icon(
-          _comic || _novel
-              ? Icons.menu_book_rounded
-              : Icons.play_arrow_rounded,
+          _comic || _novel ? Icons.menu_book_rounded : Icons.play_arrow_rounded,
         ),
         label: FadeSwitcher(
           child: Text(
@@ -1800,17 +1795,26 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
     final current = details.currentIndex;
-    final unit = _novel ? '章' : _comic ? '话' : '集';
+    final unit = _novel
+        ? '章'
+        : _comic
+        ? '话'
+        : '集';
     final summary = [
       '${details.episodes.length} $unit',
-      if (current != null)
-        '当前第 ${details.episodes[current].number} $unit',
+      if (current != null) '当前第 ${details.episodes[current].number} $unit',
     ].join(' · ');
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          zh(_novel ? '选章' : _comic ? '选话' : '选集'),
+          zh(
+            _novel
+                ? '选章'
+                : _comic
+                ? '选话'
+                : '选集',
+          ),
           style: TextStyle(fontSize: m.section, fontWeight: FontWeight.w700),
         ),
         const SizedBox(width: 8),
@@ -1985,7 +1989,13 @@ class _DetailPageState extends State<DetailPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      zh(_novel ? '选章' : _comic ? '选话' : '选集'),
+                      zh(
+                        _novel
+                            ? '选章'
+                            : _comic
+                            ? '选话'
+                            : '选集',
+                      ),
                       style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
@@ -2030,10 +2040,7 @@ class _DetailPageState extends State<DetailPage> {
                           )
                         : null,
                     selected: isCurrent,
-                    selectedTileColor: glassCellColor(
-                      context,
-                      selected: true,
-                    ),
+                    selectedTileColor: glassCellColor(context, selected: true),
                     onTap: () {
                       _scaffoldKey.currentState?.closeEndDrawer();
                       unawaited(_play(index));
@@ -2076,8 +2083,10 @@ class _DetailPageState extends State<DetailPage> {
   /// 來源一律由模組申報決定，唔寫死。
   List<SourceSite> get _sameTitleSources {
     return widget.store.sources
-        .where((site) =>
-            (site.shortDrama || site.hasShortDrama) && site.onlineSearch)
+        .where(
+          (site) =>
+              (site.shortDrama || site.hasShortDrama) && site.onlineSearch,
+        )
         .toList();
   }
 
@@ -2185,9 +2194,7 @@ class _DetailPageState extends State<DetailPage> {
     if (details == null) return;
     final drama = details.drama;
     final title = drama.title.trim();
-    if (title.isEmpty ||
-        !_isShortDrama(details) ||
-        !details.allowed) {
+    if (title.isEmpty || !_isShortDrama(details) || !details.allowed) {
       return;
     }
     final key = '${drama.source}\n$title';
@@ -2211,9 +2218,9 @@ class _DetailPageState extends State<DetailPage> {
     if (!force) {
       SameTitleFinder.hydrate(
         SameTitleFinder.cacheKey(title),
-        widget.store.searchCache[
-          'sameTitle:${SameTitleFinder.cacheKey(title)}'
-        ],
+        widget
+            .store
+            .searchCache['sameTitle:${SameTitleFinder.cacheKey(title)}'],
       );
     }
     final repository = AppScope.of(context).repository;
@@ -2530,8 +2537,7 @@ class _DetailPageState extends State<DetailPage> {
       _SameTitlePopupRoute(
         anchor: anchor,
         live: _sameTitleLive,
-        builder: (context, state) =>
-            _sameTitleMenuContent(context, state),
+        builder: (context, state) => _sameTitleMenuContent(context, state),
       ),
     );
     _sameTitleMenuOpen = false;
@@ -2545,8 +2551,9 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     final snapshot = state.snapshot;
     final matches = snapshot?.matches ?? const <SameTitleMatch>[];
-    final maxHeight =
-        (MediaQuery.sizeOf(context).height * 0.6).clamp(200.0, 480.0).toDouble();
+    final maxHeight = (MediaQuery.sizeOf(context).height * 0.6)
+        .clamp(200.0, 480.0)
+        .toDouble();
     return Material(
       elevation: 8,
       borderRadius: BorderRadius.circular(12),
@@ -2562,11 +2569,7 @@ class _DetailPageState extends State<DetailPage> {
                 padding: EdgeInsets.zero,
                 children: [
                   for (final match in matches)
-                    _sameTitleMenuRow(
-                      match,
-                      snapshot!,
-                      state.fillingCounts,
-                    ),
+                    _sameTitleMenuRow(match, snapshot!, state.fillingCounts),
                   if (matches.isEmpty && !state.searching)
                     ListTile(title: Text(zh('未找到同名剧集'))),
                   if (state.searching)
@@ -2881,4 +2884,3 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 }
-

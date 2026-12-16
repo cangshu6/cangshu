@@ -526,6 +526,7 @@ class SourceSite {
 
     return isShortLabel(drama.category) || drama.tags.any(isShortLabel);
   }
+
   String get groupId => group.isEmpty ? id : group;
   String get groupName => groupLabel.isEmpty ? name : groupLabel;
   String get entryName => entryLabel.isEmpty ? name : entryLabel;
@@ -594,14 +595,32 @@ class SourceGroup {
   }
 }
 
+/// 內容類型申報值：模組按分類（categories 回傳 kind）或逐件
+/// （item kind）申報，app 按類型路由播放器／漫畫閱讀器／小說
+/// 閱讀器。未申報為空，沿用站源級 comic/novel，舊模組唔使改。
+String contentKindOf(Object? value) => switch (stringValue(value).trim()) {
+  'video' || 'comic' || 'image' || 'novel' => stringValue(value).trim(),
+  _ => '',
+};
+
 class CatalogCategory {
-  const CatalogCategory(this.id, this.name, {this.local = false});
+  const CatalogCategory(
+    this.id,
+    this.name, {
+    this.local = false,
+    this.kind = '',
+  });
   static const all = CatalogCategory('', '全部');
   final String id;
   final String name;
   final bool local;
+  final String kind;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
-      CatalogCategory(stringValue(json['id']), stringOr(json['name'], '全部'));
+      CatalogCategory(
+        stringValue(json['id']),
+        stringOr(json['name'], '全部'),
+        kind: contentKindOf(json['kind']),
+      );
 }
 
 class CatalogFilterOption {
@@ -670,6 +689,7 @@ class Drama {
     this.folder = false,
     this.comic = false,
     this.novel = false,
+    this.kind = '',
     this.seriesId = '',
     this.seriesTitle = '',
     this.seriesSeasons = 0,
@@ -718,6 +738,12 @@ class Drama {
   // 播放器）。同一模組可以同時有影片同小說項目；未申報時為
   // false，沿用站源級 novel 設定。
   final bool novel;
+  // 逐件內容類型（video/comic/image/novel）：分類申報或 item
+  // 申報蓋章入嚟。video 明示時蓋過站源級 comic/novel。
+  final String kind;
+  bool get isComicKind =>
+      kind == 'comic' || kind == 'image' || (kind.isEmpty && comic);
+  bool get isNovelKind => kind == 'novel' || (kind.isEmpty && novel);
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
   // seriesTitle 係系列名（唔帶季數後綴），合併卡用佢做標題。
@@ -786,6 +812,7 @@ class Drama {
     folder: json['folder'] == true,
     comic: json['comic'] == true,
     novel: json['novel'] == true,
+    kind: contentKindOf(json['kind']),
     seriesId: stringValue(json['seriesId']),
     seriesTitle: stringValue(json['seriesTitle']),
     peers: [
@@ -823,6 +850,7 @@ class Drama {
     if (folder) 'folder': true,
     if (comic) 'comic': true,
     if (novel) 'novel': true,
+    if (kind.isNotEmpty) 'kind': kind,
     if (seriesId.isNotEmpty) 'seriesId': seriesId,
     if (seriesTitle.isNotEmpty) 'seriesTitle': seriesTitle,
     if (images.isNotEmpty) 'images': images,
@@ -835,6 +863,7 @@ class Drama {
     bool? folder,
     bool? comic,
     bool? novel,
+    String? kind,
     int? seriesSeasons,
     List<Drama>? peers,
   }) => Drama(
@@ -859,6 +888,7 @@ class Drama {
     openAsSearch: openAsSearch,
     folder: folder ?? this.folder,
     comic: comic ?? this.comic,
+    kind: kind ?? this.kind,
     novel: novel ?? this.novel,
     seriesId: seriesId,
     seriesTitle: seriesTitle,
@@ -914,6 +944,7 @@ class Drama {
       remark: fresh.remark.isEmpty ? remark : fresh.remark,
       openAsSearch: fresh.openAsSearch || openAsSearch,
       comic: fresh.comic || comic,
+      kind: fresh.kind.isNotEmpty ? fresh.kind : kind,
       novel: fresh.novel || novel,
       seriesId: fresh.seriesId.isEmpty ? seriesId : fresh.seriesId,
       seriesTitle: fresh.seriesTitle.isEmpty ? seriesTitle : fresh.seriesTitle,

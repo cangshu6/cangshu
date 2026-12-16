@@ -7,56 +7,56 @@ import (
 )
 
 type Drama struct {
-	VIP               *bool              `json:"vip,omitempty"`
-	ID                string             `json:"id"`
-	Source            string             `json:"source,omitempty"`
-	SourceID          string             `json:"sourceId,omitempty"`
-	Title             string             `json:"title"`
-	Name              string             `json:"name"`
-	Desc              string             `json:"desc"`
-	Intro             string             `json:"intro"`
-	Cover             any                `json:"cover"`
-	CoverURL          any                `json:"coverUrl"`
-	CoverURLSnake     any                `json:"cover_url"`
-	Image             any                `json:"image"`
-	ImageURL          any                `json:"imageUrl"`
-	ImageURLSnake     any                `json:"image_url"`
-	Img               any                `json:"img"`
-	Pic               any                `json:"pic"`
-	Picture           any                `json:"picture"`
-	Poster            any                `json:"poster"`
-	Thumb             any                `json:"thumb"`
-	Thumbnail         any                `json:"thumbnail"`
-	TotalEpisode      any                `json:"totalEpisode"`
-	TotalEpisodeSnake any                `json:"total_episode"`
-	ChapterCount      any                `json:"chapterCount"`
-	ChapterCountSnake any                `json:"chapter_count"`
-	EpisodeCount      any                `json:"episodeCount"`
-	EpisodeCountSnake any                `json:"episode_count"`
-	Total             any                `json:"total"`
-	Episodes          any                `json:"episodes"`
-	Duration          any                `json:"duration"`
-	ChannelName       string             `json:"channelName"`
-	Category          string             `json:"category"`
-	CategoryName      string             `json:"categoryName"`
-	CategoryNameSnake string             `json:"category_name"`
-	TypeName          string             `json:"typeName"`
-	TypeNameSnake     string             `json:"type_name"`
-	SortName          string             `json:"sortName"`
-	SortNameSnake     string             `json:"sort_name"`
-	Remark            string             `json:"remark,omitempty"`
-	Badge             string             `json:"badge,omitempty"`
+	VIP               *bool  `json:"vip,omitempty"`
+	ID                string `json:"id"`
+	Source            string `json:"source,omitempty"`
+	SourceID          string `json:"sourceId,omitempty"`
+	Title             string `json:"title"`
+	Name              string `json:"name"`
+	Desc              string `json:"desc"`
+	Intro             string `json:"intro"`
+	Cover             any    `json:"cover"`
+	CoverURL          any    `json:"coverUrl"`
+	CoverURLSnake     any    `json:"cover_url"`
+	Image             any    `json:"image"`
+	ImageURL          any    `json:"imageUrl"`
+	ImageURLSnake     any    `json:"image_url"`
+	Img               any    `json:"img"`
+	Pic               any    `json:"pic"`
+	Picture           any    `json:"picture"`
+	Poster            any    `json:"poster"`
+	Thumb             any    `json:"thumb"`
+	Thumbnail         any    `json:"thumbnail"`
+	TotalEpisode      any    `json:"totalEpisode"`
+	TotalEpisodeSnake any    `json:"total_episode"`
+	ChapterCount      any    `json:"chapterCount"`
+	ChapterCountSnake any    `json:"chapter_count"`
+	EpisodeCount      any    `json:"episodeCount"`
+	EpisodeCountSnake any    `json:"episode_count"`
+	Total             any    `json:"total"`
+	Episodes          any    `json:"episodes"`
+	Duration          any    `json:"duration"`
+	ChannelName       string `json:"channelName"`
+	Category          string `json:"category"`
+	CategoryName      string `json:"categoryName"`
+	CategoryNameSnake string `json:"category_name"`
+	TypeName          string `json:"typeName"`
+	TypeNameSnake     string `json:"type_name"`
+	SortName          string `json:"sortName"`
+	SortNameSnake     string `json:"sort_name"`
+	Remark            string `json:"remark,omitempty"`
+	Badge             string `json:"badge,omitempty"`
 	// Badges 由模組在目錄/搜尋項目上申報（可選）：版本標籤短字串
 	// （例如中文字幕、無碼流出），前端喺封面左上角以小 pill 顯示，
 	// 方便用戶唔入詳情頁就分辨同一部片嘅唔同版本。邊啲 tag 算
 	// 版本標籤完全由模組決定，app 唔寫死任何關鍵字。未申報時為空。
-	Badges []string `json:"badges,omitempty"`
-	Score             string             `json:"score,omitempty"`
-	Views             string             `json:"views,omitempty"`
-	Heat              string             `json:"heat,omitempty"`
-	OnlineDate        string             `json:"onlineDate,omitempty"`
-	Tags              []string           `json:"tags,omitempty"`
-	ReleaseStatus     string             `json:"releaseStatus,omitempty"`
+	Badges        []string `json:"badges,omitempty"`
+	Score         string   `json:"score,omitempty"`
+	Views         string   `json:"views,omitempty"`
+	Heat          string   `json:"heat,omitempty"`
+	OnlineDate    string   `json:"onlineDate,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	ReleaseStatus string   `json:"releaseStatus,omitempty"`
 	// OpenAsSearch 由模組在目錄項目上申報：前端撳入此項目時改開搜尋頁
 	//（以標題為搜尋詞），不入詳情頁。用於女優列表等「撳入即搜尋」項目。
 	OpenAsSearch bool `json:"openAsSearch,omitempty"`
@@ -75,6 +75,10 @@ type Drama struct {
 	// 項目（例如 WebDAV：影片文件夾同 .epub 書並存）；未申報時為
 	// false，沿用站源級 novel 設定。
 	Novel bool `json:"novel,omitempty"`
+	// Kind 由模組逐件申報內容類型（video/comic/image/novel），
+	// 搜尋等冇分類上下文嘅路靠佢路由；NativeNormalize 會同時
+	// 換算 Comic/Novel 旗。未申報為空，行為照舊。
+	Kind string `json:"kind,omitempty"`
 	// SeriesID/SeriesTitle 由模組在目錄/搜尋項目上申報：同一系列
 	// （例如同一部劇嘅多季）共用同一 SeriesID，前端搜尋結果會將
 	// 同 SeriesID 嘅項目合併成一張卡（標題用 SeriesTitle，顯示
@@ -83,7 +87,7 @@ type Drama struct {
 	SeriesTitle string `json:"seriesTitle,omitempty"`
 	// Cast 由模組在 detail() 回傳的 drama 上申報（可選）：主演陣容，
 	// 前端詳情頁在選集上方顯示。目錄/搜尋項目不帶此欄。
-	Cast         []CastMember       `json:"cast,omitempty"`
+	Cast []CastMember `json:"cast,omitempty"`
 	// Images 由模組在 detail() 回傳的 drama 上申報（可選）：劇照
 	// URL 列表，前端詳情頁封面下橫碌顯示、撳入全屏左右滑。
 	Images []string `json:"images,omitempty"`
@@ -95,7 +99,7 @@ type Drama struct {
 	// 分類 token 字串（來源域名／頁面狀態／直鏈來源等），
 	// 前端詳情頁解析成人話顯示俾用戶截圖診斷。唔含 cookie
 	// 內容／帳號資料；NativeNormalize 清洗長度同字元集。
-	Diagnostic string `json:"diagnostic,omitempty"`
+	Diagnostic   string             `json:"diagnostic,omitempty"`
 	SortMetadata *sortMetadataState `json:"sortMetadata,omitempty"`
 }
 
