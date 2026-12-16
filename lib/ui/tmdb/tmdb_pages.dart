@@ -2,7 +2,18 @@
 // 排行榜，詳情預告、演員詳情、收藏、追蹤演員、⇄ 搜尋模組
 // 現有、類型／年份／評分篩選。用戶自備 key（設定「演員資料」
 // 現有 TMDB API Key 位），冇 key 出指引唔出死掣。
+//
+// 排版／功能對齊日本AV tab（javbus_pages）同模組目錄：
+// PageHeader 標題＋右上 BarButton（眼仔模糊／直橫圖／
+// 網格列表／桌面刷新／搜尋 icon，冇長條搜尋欄）、
+// CategoryTabs 分類行、GlassChip 第二行、FilterBar 篩選、
+// dramaGridDelegate 格仔、演員圓頭像格、骨架屏、PullRefresh。
+// 唔適用日本AV嘅：登入掣（TMDB 用自備 key，冇登入牆）、
+// 番號／有碼無碼 FC2 分流、女優新作通知（TMDB 冇新作
+// 檢查路徑，追蹤演員只入「已追踪」清單）。綠色模式保留
+// 成個 tab（正常影視，唔係限制級），由 app_shell 把關。
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,6 +27,19 @@ import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_page.dart';
 import '../shell/app_shell.dart';
+import '../widgets/bar_button.dart';
+import '../widgets/catalog_display_toggle.dart';
+import '../widgets/category_tabs.dart';
+import '../widgets/choice_panel.dart';
+import '../widgets/cover_aspect_toggle.dart';
+import '../widgets/cover_image.dart';
+import '../widgets/drama_grid.dart';
+import '../widgets/filter_bar.dart';
+import '../widgets/focus_ring.dart';
+import '../widgets/glass.dart';
+import '../widgets/page_header.dart';
+import '../widgets/pull_refresh.dart';
+import '../widgets/search_field.dart';
 
 TmdbClient _client(LocalStore store) => TmdbClient(
   store.tmdbApiKey,
@@ -29,6 +53,477 @@ String _errorText(Object error) => switch (error) {
   _ => zh('载入失败，请检查网络后重试'),
 };
 
+/// 左右 inset，同日本AV／模組目錄一致。
+double _inset(BuildContext context) => switch (AppScope.formFactorOf(context)) {
+  FormFactor.phone => 16.0,
+  FormFactor.pad || FormFactor.window => 24.0,
+  FormFactor.television => televisionInset,
+};
+
+/// 眼仔模糊開關嘅設定鍵：同日本AV一樣入 blurAdultCoversTabs
+/// 持久保存（跟同步走），鍵用 'tmdb' 分開，唔同日本AV互串。
+const _blurTabKey = 'tmdb';
+
+bool _blurOn(LocalStore store) => store.blurAdultCoversFor(_blurTabKey);
+
+/// 眼仔掣（頂欄／詳情／類型頁共用）：開咗成個影視 tab
+/// 封面／劇照／頭像一齊模糊，記住設定，唔係淨係嗰一頁。
+Widget _eyeButton(LocalStore store) => BarButton(
+  icon: _blurOn(store)
+      ? Icons.visibility_off_rounded
+      : Icons.visibility_rounded,
+  tooltip: zh(_blurOn(store) ? '显示封面' : '模糊封面'),
+  onPressed: () => unawaited(
+    store
+        .setBlurAdultCoversFor(_blurTabKey, !_blurOn(store))
+        .catchError((Object _) {}),
+  ),
+);
+
+/// 模糊狀態向下傳俾所有封面（同日本AV AdultCoverBlurScope
+/// 同一做法）；TMDB 封面唔係 DramaCover，呢度自己包。
+class _TmdbBlurScope extends InheritedWidget {
+  const _TmdbBlurScope({required this.enabled, required super.child});
+  final bool enabled;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_TmdbBlurScope>()?.enabled ??
+      false;
+
+  @override
+  bool updateShouldNotify(_TmdbBlurScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
+/// 追劇頁撳 TMDB 收藏：入返 TMDB 詳情，唔好跌去模組詳情
+/// （source 'tmdb' 唔係模組，模組詳情只會載入失敗）。
+/// 還原唔到回 false，呼叫方跌返原本行為。
+bool openTmdbFavorite(BuildContext context, LocalStore store, Drama drama) {
+  final item = tmdbItemFromDramaId(
+    drama.id,
+    title: drama.title,
+    poster: drama.cover,
+  );
+  if (item == null) return false;
+  openPage<void>(context, (_) => TmdbDetailPage(store: store, item: item));
+  return true;
+}
+
+Widget _poster(
+  BuildContext context,
+  String url,
+  String title, {
+  double radius = 12,
+}) {
+  final blur = _TmdbBlurScope.of(context);
+  Widget placeholder() => ColoredBox(
+    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+    child: Center(
+      child: Text(
+        title.isEmpty ? '?' : String.fromCharCode(title.runes.first),
+        style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w700),
+      ),
+    ),
+  );
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: url.isEmpty
+        ? placeholder()
+        : Image.network(
+            url,
+            fit: BoxFit.cover,
+            // 舊圖留住等新圖載完先換，唔閃一下（同模組封面一致）。
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (!blur) return child;
+              // 放大少少再模糊，邊緣唔好露透明邊。
+              return ClipRect(
+                child: Transform.scale(
+                  scale: 1.12,
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: child,
+                  ),
+                ),
+              );
+            },
+            errorBuilder: (_, _, _) => placeholder(),
+          ),
+  );
+}
+
+/// 圓頭像（演員格／詳情 cast／演員頁 header 同日本AV女優
+/// 一致）：冇相顯示首字 InitialAvatar，唔出 placeholder 圖示。
+Widget _avatar(BuildContext context, String url, String name) {
+  if (url.isEmpty) return InitialAvatar(name: name, fontSize: 28);
+  return ClipOval(child: _poster(context, url, name, radius: 999));
+}
+
+class _ItemCard extends StatelessWidget {
+  const _ItemCard({
+    required this.item,
+    required this.onTap,
+    this.rank = 0,
+    this.coverAspect = 'portrait',
+  });
+  final TmdbItem item;
+  final VoidCallback onTap;
+  final int rank;
+  final String coverAspect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final landscape = coverAspect == 'landscape';
+    // 橫圖模式用 backdrop（16:9 裁 800/536），冇 backdrop
+    // 先用海報裁切，唔好出錯圖。
+    final cover = landscape && item.backdrop.isNotEmpty
+        ? item.backdrop
+        : item.poster;
+    final subtitle = [
+      if (item.year.isNotEmpty) item.year,
+      if (item.rating > 0) '★ ${item.rating.toStringAsFixed(1)}',
+    ].join(' · ');
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: landscape ? 800 / 536 : 2 / 3,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _poster(context, cover, zhContent(item.title)),
+                if (rank > 0)
+                  Positioned(
+                    left: 6,
+                    top: 6,
+                    child: Chip(
+                      label: Text('$rank'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            zhContent(item.title),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (subtitle.isNotEmpty)
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 列表模式一行（同日本AV _JavbusListRow 一致）。
+class _ItemListRow extends StatelessWidget {
+  const _ItemListRow({
+    required this.item,
+    required this.onTap,
+    this.coverAspect = 'portrait',
+  });
+  final TmdbItem item;
+  final VoidCallback onTap;
+  final String coverAspect;
+
+  @override
+  Widget build(BuildContext context) {
+    final landscape = coverAspect == 'landscape';
+    final cover = landscape && item.backdrop.isNotEmpty
+        ? item.backdrop
+        : item.poster;
+    final subtitle = [
+      if (item.year.isNotEmpty) item.year,
+      if (item.rating > 0) '★ ${item.rating.toStringAsFixed(1)}',
+    ].join(' · ');
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: SizedBox(
+        width: landscape ? 80 : 48,
+        height: landscape ? 54 : 72,
+        child: _poster(context, cover, zhContent(item.title)),
+      ),
+      title: Text(
+        zhContent(item.title),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+      subtitle: subtitle.isEmpty
+          ? null
+          : Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: onTap,
+    );
+  }
+}
+
+/// 演員卡：圓頭像＋名一行＋代表作一行，置中（同日本AV
+/// 女優格一致），唔再用直圖海報格。
+class _PersonCard extends StatelessWidget {
+  const _PersonCard({required this.person, required this.onTap});
+  final TmdbPerson person;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Center(
+              child: AspectRatio(
+                aspectRatio: 1,
+                child: _avatar(context, person.avatar, zhContent(person.name)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            zhContent(person.name),
+            maxLines: 1,
+            textAlign: TextAlign.center,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (person.knownFor.isNotEmpty)
+            Text(
+              zhContent(person.knownFor),
+              maxLines: 1,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PersonListRow extends StatelessWidget {
+  const _PersonListRow({required this.person, required this.onTap});
+  final TmdbPerson person;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: SizedBox(
+        width: 52,
+        height: 52,
+        child: _avatar(context, person.avatar, zhContent(person.name)),
+      ),
+      title: Text(
+        zhContent(person.name),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w700),
+      ),
+      subtitle: person.knownFor.isEmpty
+          ? null
+          : Text(
+              zhContent(person.knownFor),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: onTap,
+    );
+  }
+}
+
+/// 作品集合（網格／列表）：格仔密度、間距、padding 全部
+/// 跟模組目錄／日本AV（dramaGridDelegate＋inset＋底 96
+/// 避開浮動底部欄），唔再自己一套 maxExtent 180。
+Widget _itemCollection(
+  BuildContext context, {
+  required LocalStore store,
+  required List<TmdbItem> items,
+  String coverAspect = 'portrait',
+  String displayMode = 'grid',
+  ScrollController? controller,
+  bool shrinkWrap = false,
+  bool ranked = false,
+  Widget? footer,
+}) {
+  final inset = _inset(context);
+  final count = items.length + (footer == null ? 0 : 1);
+  Widget cell(int i) {
+    if (i >= items.length) return footer!;
+    final item = items[i];
+    void open() => openPage<void>(
+      context,
+      (_) => TmdbDetailPage(store: store, item: item),
+    );
+    return displayMode == 'list'
+        ? _ItemListRow(item: item, onTap: open, coverAspect: coverAspect)
+        : _ItemCard(
+            item: item,
+            onTap: open,
+            rank: ranked ? i + 1 : 0,
+            coverAspect: coverAspect,
+          );
+  }
+
+  if (displayMode == 'list') {
+    return ListView.builder(
+      controller: controller,
+      shrinkWrap: shrinkWrap,
+      physics: shrinkWrap
+          ? const NeverScrollableScrollPhysics()
+          : const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(inset, 4, inset, shrinkWrap ? 0 : 96),
+      itemCount: count,
+      itemBuilder: (_, i) => cell(i),
+    );
+  }
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final width = constraints.maxWidth - inset * 2;
+      return GridView.builder(
+        controller: controller,
+        shrinkWrap: shrinkWrap,
+        physics: shrinkWrap
+            ? const NeverScrollableScrollPhysics()
+            : const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(inset, 12, inset, shrinkWrap ? 0 : 96),
+        gridDelegate: dramaGridDelegate(
+          context,
+          width,
+          coverAspect: coverAspect,
+        ),
+        itemCount: count,
+        itemBuilder: (_, i) => cell(i),
+      );
+    },
+  );
+}
+
+/// 演員集合：圓頭像格密度跟日本AV女優格（約 96 卡闊
+/// 響應式、cross 12 main 16、tile+64），列表模式一行一項。
+Widget _peopleCollection(
+  BuildContext context, {
+  required LocalStore store,
+  required List<TmdbPerson> people,
+  String displayMode = 'grid',
+  ScrollController? controller,
+  Widget? footer,
+}) {
+  final inset = _inset(context);
+  final count = people.length + (footer == null ? 0 : 1);
+  Widget cell(int i) {
+    if (i >= people.length) return footer!;
+    final person = people[i];
+    void open() => openPage<void>(
+      context,
+      (_) => TmdbPersonPage(store: store, person: person),
+    );
+    return displayMode == 'list'
+        ? _PersonListRow(person: person, onTap: open)
+        : _PersonCard(person: person, onTap: open);
+  }
+
+  if (displayMode == 'list') {
+    return ListView.builder(
+      controller: controller,
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(inset, 4, inset, 96),
+      itemCount: count,
+      itemBuilder: (_, i) => cell(i),
+    );
+  }
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final form = AppScope.formFactorOf(context);
+      final width = constraints.maxWidth - inset * 2;
+      final target = form == FormFactor.television ? 128.0 : 96.0;
+      final columns = (width / target).floor().clamp(
+        form == FormFactor.phone ? 3 : 4,
+        form == FormFactor.phone ? 5 : 14,
+      );
+      final tile = (width - (columns - 1) * 12) / columns;
+      return GridView.builder(
+        controller: controller,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(inset, 12, inset, 96),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          crossAxisSpacing: 12,
+          mainAxisSpacing: 16,
+          mainAxisExtent: tile + 64,
+        ),
+        itemCount: count,
+        itemBuilder: (_, i) => cell(i),
+      );
+    },
+  );
+}
+
+/// 載入中骨架屏（同模組目錄／日本AV一致，唔用轉圈）。
+Widget _skeleton(BuildContext context, {String coverAspect = 'portrait'}) =>
+    DramaGridSkeleton(
+      coverAspect: coverAspect,
+      padding: EdgeInsets.fromLTRB(_inset(context), 12, _inset(context), 0),
+    );
+
+Widget _emptyState(BuildContext context, String text) => Center(
+  child: Padding(
+    padding: const EdgeInsets.all(24),
+    child: Text(zh(text), textAlign: TextAlign.center),
+  ),
+);
+
+/// 第二行 GlassChip 行（同日本AV _chipRow 一致：inset、
+/// spacing 6、底 8）。
+Widget _chipRow(BuildContext context, List<Widget> children) => Padding(
+  padding: EdgeInsets.fromLTRB(_inset(context), 0, _inset(context), 8),
+  child: SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(spacing: 6, children: children),
+  ),
+);
+
+Widget _glassChip({
+  required String label,
+  required bool selected,
+  required VoidCallback onTap,
+  Key? key,
+}) => FocusRing(
+  radius: 999,
+  child: GlassChip(
+    key: key,
+    label: zh(label),
+    selected: selected,
+    onTap: onTap,
+  ),
+);
+
 class TmdbPage extends StatefulWidget {
   const TmdbPage({super.key, required this.store});
   final LocalStore store;
@@ -40,6 +535,8 @@ class _TmdbPageState extends State<TmdbPage> {
   // 0 電影 1 劇集 2 動漫 3 演員 4 排行榜
   var _section = 0;
   var _listIndex = 0;
+  // 演員第二行：0 受欢迎 1 已追踪（本機追蹤清單）。
+  var _peopleTab = 0;
   var _page = 1;
   var _hasMore = false;
   var _loading = false;
@@ -55,6 +552,18 @@ class _TmdbPageState extends State<TmdbPage> {
 
   bool get _hasKey => widget.store.tmdbApiKey.trim().isNotEmpty;
   String get _mediaType => _section == 0 ? 'movie' : 'tv';
+
+  /// 直圖／橫圖設定鍵：跟日本AV一樣按 section 分開記。
+  String get _aspectKey => switch (_section) {
+    0 => 'movie',
+    1 => 'tv',
+    2 => 'anime',
+    3 => 'people',
+    _ => 'rank',
+  };
+  String get _coverAspect =>
+      widget.store.coverCardAspectFor(_blurTabKey, _aspectKey);
+
   List<TmdbListDef> get _lists => switch (_section) {
     0 => tmdbMovieLists,
     1 => tmdbTvLists,
@@ -70,6 +579,18 @@ class _TmdbPageState extends State<TmdbPage> {
   bool get _filtering =>
       _section <= 2 &&
       (_genreId.isNotEmpty || _year.isNotEmpty || _minRating.isNotEmpty);
+
+  /// 已追踪 TMDB 演員（actressFollows 入面 tmdb:person: 前綴；
+  /// 日本AV女優追蹤唔入呢度，嗰邊亦唔入 TMDB 演員）。
+  List<TmdbPerson> get _followedPeople => [
+    for (final follow in widget.store.actressFollows)
+      if (follow.id.startsWith('tmdb:person:'))
+        TmdbPerson(
+          id: int.tryParse(follow.id.substring('tmdb:person:'.length)) ?? 0,
+          name: follow.name,
+          avatar: follow.avatar,
+        ),
+  ];
 
   @override
   void initState() {
@@ -94,6 +615,7 @@ class _TmdbPageState extends State<TmdbPage> {
   // 載完要主動檢查續載，唔係得一頁。
   void _maybeLoadMore() {
     if (!_scroll.hasClients || _loading || !_hasMore) return;
+    if (_section == 3 && _peopleTab == 1) return;
     final pos = _scroll.position;
     if (pos.pixels > pos.maxScrollExtent - 600) _loadMore();
   }
@@ -120,6 +642,15 @@ class _TmdbPageState extends State<TmdbPage> {
 
   Future<void> _load({bool reset = false}) async {
     if (!_hasKey || _loading) return;
+    if (_section == 3 && _peopleTab == 1) {
+      // 已追踪係本機清單，唔發請求。
+      setState(() {
+        _loading = false;
+        _error = null;
+        _hasMore = false;
+      });
+      return;
+    }
     final generation = reset ? ++_generation : _generation;
     setState(() {
       _loading = true;
@@ -159,6 +690,8 @@ class _TmdbPageState extends State<TmdbPage> {
       }
     } catch (error) {
       if (mounted && generation == _generation) {
+        // 續載失敗退返頁數，重試唔好跳過嗰頁。
+        if (!reset && _page > 1) _page--;
         setState(() => _error = error);
       }
     } finally {
@@ -176,6 +709,7 @@ class _TmdbPageState extends State<TmdbPage> {
     setState(() {
       _section = section;
       _listIndex = 0;
+      _peopleTab = 0;
       _genreId = '';
       _year = '';
       _minRating = '';
@@ -184,247 +718,228 @@ class _TmdbPageState extends State<TmdbPage> {
     _reload();
   }
 
-  Future<void> _search() async {
-    final controller = TextEditingController();
-    final query = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(zh('搜索影视')),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(hintText: zh('输入片名')),
-          onSubmitted: (value) => Navigator.pop(context, value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(zh('取消')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: Text(zh('搜索')),
-          ),
-        ],
-      ),
-    );
-    if (query == null || query.trim().isEmpty || !mounted) return;
-    await openPage<void>(
-      context,
-      (_) => _TmdbSearchPage(store: widget.store, query: query.trim()),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!_hasKey) return _NoKeyGuide(store: widget.store);
-    final sections = ['电影', '剧集', '动漫', '演员', '排行榜'];
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(zh('影视')),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.search_rounded),
-            tooltip: zh('搜索'),
-            onPressed: _search,
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: [
-                for (var i = 0; i < sections.length; i++)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(zh(sections[i])),
-                      selected: _section == i,
-                      onSelected: (_) => _selectSection(i),
+    final form = AppScope.formFactorOf(context);
+    // 頂欄同日本AV一致：PageHeader 標題左、右上搜尋 icon，
+    // 冇長條搜尋欄；中間眼仔／直橫圖／網格列表／桌面刷新。
+    // 冇登入掣：TMDB 用自備 key，冇登入牆。
+    return _TmdbBlurScope(
+      enabled: _blurOn(widget.store),
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PageHeader(
+                title: '影视',
+                actions: [
+                  _eyeButton(widget.store),
+                  CoverAspectToggle(
+                    value: _coverAspect,
+                    onChanged: (mode) => unawaited(
+                      widget.store
+                          .setCoverCardAspectFor(_blurTabKey, _aspectKey, mode)
+                          .catchError((Object _) {}),
                     ),
                   ),
-              ],
-            ),
-          ),
-          if (_section != 3)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  for (var i = 0; i < _lists.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(zh(_lists[i].label)),
-                        selected: !_filtering && _listIndex == i,
-                        onSelected: (_) {
-                          setState(() {
-                            _listIndex = i;
-                            _genreId = '';
-                            _year = '';
-                            _minRating = '';
-                          });
-                          _reload();
-                        },
-                      ),
+                  CatalogDisplayToggle(
+                    value: widget.store.catalogDisplayMode,
+                    onChanged: (mode) => unawaited(
+                      widget.store
+                          .setCatalogDisplayMode(mode)
+                          .catchError((Object _) {}),
                     ),
+                  ),
+                  if (form == FormFactor.window)
+                    BarButton(
+                      icon: Icons.refresh_rounded,
+                      tooltip: zh('刷新'),
+                      onPressed: () => unawaited(_reload()),
+                    ),
+                  BarButton(
+                    icon: Icons.search_rounded,
+                    tooltip: zh('在 影视 中搜索'),
+                    onPressed: () => openPage<void>(
+                      context,
+                      (_) => _TmdbSearchPage(store: widget.store),
+                    ),
+                  ),
                 ],
               ),
-            ),
-          if (_section <= 2) _filterBar(),
-          Expanded(child: _body()),
-        ],
-      ),
-    );
-  }
-
-  Widget _filterBar() {
-    final years = [
-      for (var y = DateTime.now().year; y >= 1990; y--) '$y',
-    ];
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        children: [
-          _filterChip(
-            label: _genreId.isEmpty
-                ? zh('类型')
-                : zh(
-                    _genres
-                        .firstWhere(
-                          (g) => '${g.id}' == _genreId,
-                          orElse: () => (id: 0, name: '类型'),
-                        )
-                        .name,
+              Padding(
+                // 兩行 tab 左邊對齊（同日本AV fix25 一致）。
+                padding: EdgeInsets.symmetric(
+                  horizontal: form == FormFactor.phone
+                      ? _inset(context) - 4
+                      : _inset(context),
+                ),
+                child: CategoryTabs<int>(
+                  options: [
+                    ChoiceOption(0, zh('电影')),
+                    ChoiceOption(1, zh('剧集')),
+                    ChoiceOption(2, zh('动漫')),
+                    ChoiceOption(3, zh('演员')),
+                    ChoiceOption(4, zh('排行榜')),
+                  ],
+                  selected: _section,
+                  onSelected: _selectSection,
+                ),
+              ),
+              if (_section == 3)
+                _chipRow(context, [
+                  for (final (tab, label) in [(0, '受欢迎'), (1, '已追踪')])
+                    _glassChip(
+                      key: ValueKey('tmdb-people-$tab'),
+                      label: label,
+                      selected: _peopleTab == tab,
+                      onTap: () {
+                        if (_peopleTab == tab) return;
+                        setState(() => _peopleTab = tab);
+                        _reload();
+                      },
+                    ),
+                ])
+              else
+                _chipRow(context, [
+                  for (var i = 0; i < _lists.length; i++)
+                    _glassChip(
+                      key: ValueKey('tmdb-list-${_lists[i].id}'),
+                      label: _lists[i].label,
+                      selected: !_filtering && _listIndex == i,
+                      onTap: () {
+                        setState(() {
+                          _listIndex = i;
+                          _genreId = '';
+                          _year = '';
+                          _minRating = '';
+                        });
+                        _reload();
+                      },
+                    ),
+                ]),
+              if (_section <= 2)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    _inset(context),
+                    0,
+                    _inset(context),
+                    8,
                   ),
-            options: [
-              (value: '', label: zh('全部类型')),
-              for (final g in _genres) (value: '${g.id}', label: zh(g.name)),
+                  child: FilterBar(
+                    groups: _filterGroups(),
+                    picks: {
+                      if (_genreId.isNotEmpty) 'genre': _genreId,
+                      if (_year.isNotEmpty) 'year': _year,
+                      if (_minRating.isNotEmpty) 'rating': _minRating,
+                    },
+                    onPick: (groupId, optionId) {
+                      setState(() {
+                        switch (groupId) {
+                          case 'genre':
+                            _genreId = optionId;
+                          case 'year':
+                            _year = optionId;
+                          case 'rating':
+                            _minRating = optionId;
+                        }
+                      });
+                      _reload();
+                    },
+                  ),
+                ),
+              Expanded(child: _body()),
             ],
-            onPick: (v) {
-              setState(() => _genreId = v);
-              _reload();
-            },
           ),
-          _filterChip(
-            label: _year.isEmpty ? zh('年份') : _year,
-            options: [
-              (value: '', label: zh('全部年份')),
-              for (final y in years) (value: y, label: y),
-            ],
-            onPick: (v) {
-              setState(() => _year = v);
-              _reload();
-            },
-          ),
-          _filterChip(
-            label: _minRating.isEmpty ? zh('评分') : '$_minRating+',
-            options: [
-              (value: '', label: zh('全部评分')),
-              for (final r in ['9', '8', '7', '6'])
-                (value: r, label: '$r+'),
-            ],
-            onPick: (v) {
-              setState(() => _minRating = v);
-              _reload();
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _filterChip({
-    required String label,
-    required List<({String value, String label})> options,
-    required ValueChanged<String> onPick,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: PopupMenuButton<String>(
-        onSelected: onPick,
-        itemBuilder: (_) => [
-          for (final option in options)
-            PopupMenuItem(value: option.value, child: Text(option.label)),
-        ],
-        child: Chip(
-          label: Text(label),
-          avatar: const Icon(Icons.arrow_drop_down_rounded, size: 18),
         ),
       ),
     );
+  }
+
+  /// 篩選組（類型／年份／評分）：行模組目錄 FilterBar，
+  /// 首 option id '' 為全部，唔再自己一套下拉 chip。
+  List<CatalogFilterGroup> _filterGroups() {
+    final years = [for (var y = DateTime.now().year; y >= 1990; y--) '$y'];
+    return [
+      CatalogFilterGroup('genre', '类型', [
+        const CatalogFilterOption('', '全部类型'),
+        for (final g in _genres) CatalogFilterOption('${g.id}', g.name),
+      ]),
+      CatalogFilterGroup('year', '年份', [
+        const CatalogFilterOption('', '全部年份'),
+        for (final y in years) CatalogFilterOption(y, y),
+      ]),
+      CatalogFilterGroup('rating', '评分', [
+        const CatalogFilterOption('', '全部评分'),
+        for (final r in ['9', '8', '7', '6']) CatalogFilterOption(r, '$r+'),
+      ]),
+    ];
   }
 
   Widget _body() {
-    if (_error != null && _items.isEmpty && _people.isEmpty) {
-      return _ErrorRetry(error: _error!, onRetry: _reload);
-    }
-    if (_loading && _items.isEmpty && _people.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_section == 3) {
-      return RefreshIndicator(
-        onRefresh: _reload,
-        child: GridView.builder(
-          controller: _scroll,
-          padding: const EdgeInsets.all(12),
-          // 同電影／劇集格一致（180／0.55），唔好演員格自己一套。
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 180,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.55,
-          ),
-          itemCount: _people.length + (_loading ? 1 : 0),
-          itemBuilder: (_, i) {
-            if (i >= _people.length) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            return _PersonCard(
-              person: _people[i],
-              onTap: () => openPage<void>(
-                context,
-                (_) =>
-                    TmdbPersonPage(store: widget.store, person: _people[i]),
-              ),
-            );
-          },
-        ),
+    final displayMode = widget.store.catalogDisplayMode;
+    if (_section == 3 && _peopleTab == 1) {
+      final followed = _followedPeople;
+      if (followed.isEmpty) return _emptyState(context, '尚未追踪演员');
+      return _peopleCollection(
+        context,
+        store: widget.store,
+        people: followed,
+        displayMode: displayMode,
+        controller: _scroll,
       );
     }
-    return RefreshIndicator(
-      onRefresh: _reload,
-      child: GridView.builder(
-        controller: _scroll,
-        padding: const EdgeInsets.all(12),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 180,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 0.55,
-        ),
-        itemCount: _items.length + (_loading ? 1 : 0),
-        itemBuilder: (_, i) {
-          if (i >= _items.length) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final item = _items[i];
-          return _ItemCard(
-            item: item,
-            rank: _section == 4 ? i + 1 : 0,
-            onTap: () => openPage<void>(
-              context,
-              (_) => TmdbDetailPage(store: widget.store, item: item),
+    final empty = _items.isEmpty && _people.isEmpty;
+    if (_error != null && empty) {
+      return _ErrorRetry(error: _error!, onRetry: _reload);
+    }
+    if (_loading && empty) {
+      return _skeleton(
+        context,
+        coverAspect: _section == 3 ? 'portrait' : _coverAspect,
+      );
+    }
+    if (empty) return _emptyState(context, '暂无内容');
+    // 續載中／續載失敗 footer（同日本AV格底一致，唔佔成格
+    // 轉圈）：失敗出重試掣，唔好靜默停喺度。
+    final Widget? footer = _loading
+        ? const Padding(
+            padding: EdgeInsets.all(16),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        : _error != null
+        ? Padding(
+            padding: const EdgeInsets.all(16),
+            child: Center(
+              child: FilledButton(
+                onPressed: () => unawaited(_loadMore()),
+                child: Text(zh('重试')),
+              ),
             ),
+          )
+        : null;
+    final collection = _section == 3
+        ? _peopleCollection(
+            context,
+            store: widget.store,
+            people: _people,
+            displayMode: displayMode,
+            controller: _scroll,
+            footer: footer,
+          )
+        : _itemCollection(
+            context,
+            store: widget.store,
+            items: _items,
+            coverAspect: _coverAspect,
+            displayMode: displayMode,
+            controller: _scroll,
+            ranked: _section == 4,
+            footer: footer,
           );
-        },
-      ),
-    );
+    return PullRefresh(onRefresh: _reload, child: collection);
   }
 }
 
@@ -433,35 +948,49 @@ class _NoKeyGuide extends StatelessWidget {
   final LocalStore store;
   @override
   Widget build(BuildContext context) {
+    // 冇 key 一樣出 PageHeader 頂欄（同其他 tab 位置一致），
+    // 內容出指引，唔出撳唔到嘅死掣／死 tab。
     return Scaffold(
-      appBar: AppBar(title: Text(zh('影视'))),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.movie_outlined, size: 56),
-              const SizedBox(height: 16),
-              Text(
-                zh('设置 TMDB API Key 后即可使用影视排行榜与演员资料'),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                zh('在 themoviedb.org 免费注册后，于「设置 → 演员资料 → TMDB API Key」填入'),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 20),
-              FilledButton(
-                onPressed: () => openPage<void>(
-                  context,
-                  (_) => SettingsPage(store: store),
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const PageHeader(title: '影视'),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.movie_outlined, size: 56),
+                      const SizedBox(height: 16),
+                      Text(
+                        zh('设置 TMDB API Key 后即可使用影视排行榜与演员资料'),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        zh(
+                          '在 themoviedb.org 免费注册后，于「设置 → 演员资料 → TMDB API Key」填入',
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: () => openPage<void>(
+                          context,
+                          (_) => SettingsPage(store: store),
+                        ),
+                        child: Text(zh('前往设置')),
+                      ),
+                    ],
+                  ),
                 ),
-                child: Text(zh('前往设置')),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -475,181 +1004,392 @@ class _ErrorRetry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(_errorText(error)),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: onRetry, child: Text(zh('重试'))),
-        ],
-      ),
-    );
-  }
-}
-
-Widget _poster(String url, String title, {double radius = 12}) {
-  return ClipRRect(
-    borderRadius: BorderRadius.circular(radius),
-    child: url.isEmpty
-        ? ColoredBox(
-            color: Colors.white10,
-            child: Center(
-              child: Text(
-                title.isEmpty ? '?' : title.characters.first,
-                style: const TextStyle(fontSize: 32),
-              ),
-            ),
-          )
-        : Image.network(
-            url,
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => ColoredBox(
-              color: Colors.white10,
-              child: Center(
-                child: Text(
-                  title.isEmpty ? '?' : title.characters.first,
-                  style: const TextStyle(fontSize: 32),
-                ),
-              ),
-            ),
-          ),
-  );
-}
-
-class _ItemCard extends StatelessWidget {
-  const _ItemCard({required this.item, required this.onTap, this.rank = 0});
-  final TmdbItem item;
-  final VoidCallback onTap;
-  final int rank;
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                _poster(item.poster, zh(item.title)),
-                if (rank > 0)
-                  Positioned(
-                    left: 6,
-                    top: 6,
-                    child: Chip(
-                      label: Text('$rank'),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            zh(item.title),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          Text(
-            [
-              if (item.year.isNotEmpty) item.year,
-              if (item.rating > 0) '★ ${item.rating.toStringAsFixed(1)}',
-            ].join(' · '),
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PersonCard extends StatelessWidget {
-  const _PersonCard({required this.person, required this.onTap});
-  final TmdbPerson person;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(child: _poster(person.avatar, zh(person.name))),
-          const SizedBox(height: 6),
-          Text(
-            zh(person.name),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          if (person.knownFor.isNotEmpty)
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(zh('载入失败')),
+            const SizedBox(height: 8),
             Text(
-              zh(person.knownFor),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
+              _errorText(error),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
-        ],
+            const SizedBox(height: 12),
+            FilledButton(onPressed: onRetry, child: Text(zh('重试'))),
+          ],
+        ),
       ),
     );
   }
 }
 
+/// tab 內搜尋（同日本AV搜尋頁一致）：AppBar 圓角
+/// SearchField、作品／演员 GlassChip tab、結果全高網格
+/// 分頁續載，唔再彈對話框打字、唔停第一頁。
 class _TmdbSearchPage extends StatefulWidget {
-  const _TmdbSearchPage({required this.store, required this.query});
+  const _TmdbSearchPage({required this.store});
   final LocalStore store;
-  final String query;
   @override
   State<_TmdbSearchPage> createState() => _TmdbSearchPageState();
 }
 
 class _TmdbSearchPageState extends State<_TmdbSearchPage> {
-  List<TmdbItem>? _items;
+  final _query = TextEditingController();
+  final _scroll = ScrollController();
+  var _submitted = '';
+  var _tab = 0; // 0 作品 1 演员
+  var _page = 1;
+  var _hasMore = false;
+  var _loading = false;
   Object? _error;
+  final _items = <TmdbItem>[];
+  final _people = <TmdbPerson>[];
+  var _generation = 0;
+
   @override
   void initState() {
     super.initState();
-    _load();
+    _scroll.addListener(_maybeLoadMore);
   }
 
-  Future<void> _load() async {
+  @override
+  void dispose() {
+    _query.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _maybeLoadMore() {
+    if (!_scroll.hasClients || _loading || !_hasMore) return;
+    final pos = _scroll.position;
+    if (pos.pixels > pos.maxScrollExtent - 600) _loadMore();
+  }
+
+  void _submit(String value) {
+    final text = value.trim();
+    if (text.isEmpty) return;
+    setState(() => _submitted = text);
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    _page = 1;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _items.clear();
+    _people.clear();
+    await _load(reset: true);
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || !_hasMore) return;
+    _page++;
+    await _load();
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (_submitted.isEmpty || _loading) return;
+    final generation = reset ? ++_generation : _generation;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final items = await _client(widget.store).search(widget.query);
-      if (mounted) setState(() => _items = items);
+      final client = _client(widget.store);
+      if (_tab == 1) {
+        final result = await client.searchPeoplePage(_submitted, page: _page);
+        if (!mounted || generation != _generation) return;
+        final seen = _people.map((p) => p.id).toSet();
+        setState(() {
+          _people.addAll(result.people.where((p) => seen.add(p.id)));
+          _hasMore = result.hasMore;
+        });
+      } else {
+        final result = await client.searchPage(_submitted, page: _page);
+        if (!mounted || generation != _generation) return;
+        final seen = _items.map((i) => i.dramaId).toSet();
+        setState(() {
+          _items.addAll(result.items.where((i) => seen.add(i.dramaId)));
+          _hasMore = result.hasMore;
+        });
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (mounted && generation == _generation) {
+        if (!reset && _page > 1) _page--;
+        setState(() => _error = error);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _maybeLoadMore();
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(zh(widget.query))),
-      body: switch ((_items, _error)) {
-        (_, final error?) => _ErrorRetry(error: error, onRetry: _load),
-        (null, _) => const Center(child: CircularProgressIndicator()),
-        (final List<TmdbItem> items, _) when items.isEmpty => Center(
-          child: Text(zh('没有结果')),
-        ),
-        (final List<TmdbItem> items, _) => GridView.builder(
-          padding: const EdgeInsets.all(12),
-          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 180,
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 0.55,
-          ),
-          itemCount: items.length,
-          itemBuilder: (_, i) => _ItemCard(
-            item: items[i],
-            onTap: () => openPage<void>(
-              context,
-              (_) => TmdbDetailPage(store: widget.store, item: items[i]),
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) => _TmdbBlurScope(
+        enabled: _blurOn(widget.store),
+        child: Scaffold(
+          appBar: AppBar(
+            titleSpacing: 0,
+            title: Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: SearchField(
+                hint: '搜索影视或演员',
+                controller: _query,
+                autofocus: true,
+                onSubmitted: _submit,
+                letterKeyboard: widget.store.televisionKeyboard,
+              ),
             ),
           ),
+          body: SafeArea(top: false, bottom: false, child: _body()),
         ),
+      ),
+    );
+  }
+
+  Widget _body() {
+    if (_submitted.isEmpty) {
+      return _emptyState(context, '输入片名或演员名搜索');
+    }
+    final empty = _tab == 1 ? _people.isEmpty : _items.isEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(_inset(context), 4, _inset(context), 8),
+          child: Row(
+            spacing: 6,
+            children: [
+              for (final (tab, label) in [(0, '作品'), (1, '演员')])
+                _glassChip(
+                  label: label,
+                  selected: _tab == tab,
+                  onTap: () {
+                    if (_tab == tab) return;
+                    setState(() => _tab = tab);
+                    _reload();
+                  },
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _error != null && empty
+              ? _ErrorRetry(error: _error!, onRetry: _reload)
+              : _loading && empty
+              ? _skeleton(context)
+              : empty
+              ? _emptyState(context, _tab == 1 ? '未找到演员' : '未找到作品')
+              : _tab == 1
+              ? _peopleCollection(
+                  context,
+                  store: widget.store,
+                  people: _people,
+                  controller: _scroll,
+                  footer: _footer(),
+                )
+              : _itemCollection(
+                  context,
+                  store: widget.store,
+                  items: _items,
+                  controller: _scroll,
+                  footer: _footer(),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget? _footer() => _loading
+      ? const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator()),
+        )
+      : _error != null
+      ? Padding(
+          padding: const EdgeInsets.all(16),
+          child: Center(
+            child: FilledButton(
+              onPressed: () => unawaited(_loadMore()),
+              child: Text(zh('重试')),
+            ),
+          ),
+        )
+      : null;
+}
+
+/// 詳情類型 chip 撳入嘅同類型列表（同日本AV tag 列表頁
+/// 一致：AppBar 標題＋眼仔／直橫圖／網格列表，分頁網格）。
+class TmdbGenrePage extends StatefulWidget {
+  const TmdbGenrePage({
+    super.key,
+    required this.store,
+    required this.mediaType,
+    required this.genreId,
+    required this.genreName,
+  });
+  final LocalStore store;
+  final String mediaType;
+  final int genreId;
+  final String genreName;
+  @override
+  State<TmdbGenrePage> createState() => _TmdbGenrePageState();
+}
+
+class _TmdbGenrePageState extends State<TmdbGenrePage> {
+  final _scroll = ScrollController();
+  final _items = <TmdbItem>[];
+  var _page = 1;
+  var _hasMore = false;
+  var _loading = false;
+  Object? _error;
+
+  String get _aspectKey => 'genre-${widget.mediaType}-${widget.genreId}';
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_maybeLoadMore);
+    _load(reset: true);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _maybeLoadMore() {
+    if (!_scroll.hasClients || _loading || !_hasMore) return;
+    final pos = _scroll.position;
+    if (pos.pixels > pos.maxScrollExtent - 600) _loadMore();
+  }
+
+  Future<void> _reload() async {
+    _page = 1;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _items.clear();
+    await _load(reset: true);
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || !_hasMore) return;
+    _page++;
+    await _load();
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final result = await _client(widget.store).discover(
+        mediaType: widget.mediaType,
+        page: _page,
+        genreId: '${widget.genreId}',
+      );
+      if (!mounted) return;
+      final seen = _items.map((i) => i.dramaId).toSet();
+      setState(() {
+        _items.addAll(result.items.where((i) => seen.add(i.dramaId)));
+        _hasMore = result.hasMore;
+      });
+    } catch (error) {
+      if (mounted) {
+        if (!reset && _page > 1) _page--;
+        setState(() => _error = error);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _maybeLoadMore();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final coverAspect = widget.store.coverCardAspectFor(
+          _blurTabKey,
+          _aspectKey,
+        );
+        return _TmdbBlurScope(
+          enabled: _blurOn(widget.store),
+          child: Scaffold(
+            appBar: AppBar(
+              title: Text(zhContent(widget.genreName)),
+              actions: [
+                _eyeButton(widget.store),
+                CoverAspectToggle(
+                  value: coverAspect,
+                  onChanged: (mode) => unawaited(
+                    widget.store
+                        .setCoverCardAspectFor(_blurTabKey, _aspectKey, mode)
+                        .catchError((Object _) {}),
+                  ),
+                ),
+                CatalogDisplayToggle(
+                  value: widget.store.catalogDisplayMode,
+                  onChanged: (mode) => unawaited(
+                    widget.store
+                        .setCatalogDisplayMode(mode)
+                        .catchError((Object _) {}),
+                  ),
+                ),
+              ],
+            ),
+            body: _error != null && _items.isEmpty
+                ? _ErrorRetry(error: _error!, onRetry: _reload)
+                : _loading && _items.isEmpty
+                ? _skeleton(context, coverAspect: coverAspect)
+                : _items.isEmpty
+                ? _emptyState(context, '暂无内容')
+                : PullRefresh(
+                    onRefresh: _reload,
+                    child: _itemCollection(
+                      context,
+                      store: widget.store,
+                      items: _items,
+                      coverAspect: coverAspect,
+                      displayMode: widget.store.catalogDisplayMode,
+                      controller: _scroll,
+                      footer: _loading
+                          ? const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Center(child: CircularProgressIndicator()),
+                            )
+                          : _error != null
+                          ? Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Center(
+                                child: FilledButton(
+                                  onPressed: () => unawaited(_loadMore()),
+                                  child: Text(zh('重试')),
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+          ),
+        );
       },
     );
   }
@@ -689,178 +1429,353 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     title: widget.item.title,
     cover: widget.item.poster,
     category: widget.item.mediaType == 'movie' ? '电影' : '剧集',
-    score: widget.item.rating > 0
-        ? widget.item.rating.toStringAsFixed(1)
-        : '',
+    score: widget.item.rating > 0 ? widget.item.rating.toStringAsFixed(1) : '',
   );
 
   @override
   Widget build(BuildContext context) {
     final item = _detail?.item ?? widget.item;
-    final favorite = widget.store.isFavorite(item.dramaId);
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(zh(item.title)),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.swap_horiz_rounded),
-            tooltip: zh('搜索模组现有'),
-            onPressed: () => showModalBottomSheet<void>(
-              context: context,
-              builder: (_) =>
-                  _ModuleVersionsSheet(store: widget.store, item: item),
-            ),
+    // 詳情排版對齊日本AV詳情：AppBar 眼仔／收藏／⇄、
+    // padding 16,12,16,96、封面、預告掣、標題 titleMedium
+    // w700、欄位 label/value 行、類型 ActionChip 可撳、
+    // 演員圓頭像 Wrap。劇照 TMDB 詳情冇（只有 backdrop），
+    // 唔扮有。
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) => _TmdbBlurScope(
+        enabled: _blurOn(widget.store),
+        child: Scaffold(
+          appBar: AppBar(
+            title: Text(zhContent(item.title)),
+            actions: [
+              _eyeButton(widget.store),
+              Builder(
+                builder: (context) {
+                  final saved = widget.store.isFavorite(item.dramaId);
+                  return IconButton(
+                    icon: Icon(
+                      saved
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                    ),
+                    tooltip: zh(saved ? '已收藏' : '收藏'),
+                    onPressed: () =>
+                        unawaited(widget.store.toggleFavorite(_drama)),
+                  );
+                },
+              ),
+              Builder(
+                builder: (buttonContext) => IconButton(
+                  icon: const Icon(Icons.swap_horiz_rounded),
+                  tooltip: zh('搜索模组现有'),
+                  onPressed: () => _openVersions(buttonContext, item),
+                ),
+              ),
+            ],
           ),
-          IconButton(
-            icon: Icon(
-              favorite ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-            ),
-            tooltip: zh('收藏'),
-            onPressed: () async {
-              await widget.store.toggleFavorite(_drama);
-              if (mounted) setState(() {});
-            },
-          ),
-        ],
-      ),
-      body: _error != null && _detail == null
-          ? _ErrorRetry(error: _error!, onRetry: _load)
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                if (item.backdrop.isNotEmpty)
-                  AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _poster(item.backdrop, zh(item.title)),
-                        if ((_detail?.trailerKey ?? '').isNotEmpty)
-                          Center(
-                            child: IconButton.filled(
-                              iconSize: 40,
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              tooltip: zh('预告片'),
-                              onPressed: () => launchUrl(
-                                Uri.parse(
-                                  'https://www.youtube.com/watch?v=${_detail!.trailerKey}',
-                                ),
-                                mode: LaunchMode.externalApplication,
-                              ),
+          body: _error != null && _detail == null
+              ? _ErrorRetry(error: _error!, onRetry: _load)
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  children: [
+                    if (item.backdrop.isNotEmpty)
+                      AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: _poster(
+                          context,
+                          item.backdrop,
+                          zhContent(item.title),
+                        ),
+                      )
+                    else if (item.poster.isNotEmpty)
+                      Center(
+                        child: SizedBox(
+                          width: 220,
+                          child: AspectRatio(
+                            aspectRatio: 2 / 3,
+                            child: _poster(
+                              context,
+                              item.poster,
+                              zhContent(item.title),
                             ),
                           ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 16),
-                Text(
-                  zh(item.title),
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                if (item.originalTitle.isNotEmpty &&
-                    item.originalTitle != item.title)
-                  Text(zh(item.originalTitle)),
-                const SizedBox(height: 8),
-                Text(
-                  [
-                    if (item.year.isNotEmpty) item.year,
-                    if ((_detail?.runtime ?? 0) > 0)
-                      '${_detail!.runtime} ${zh('分钟')}',
-                    if ((_detail?.seasons ?? 0) > 0)
-                      '${_detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}',
-                    if (item.rating > 0)
-                      'TMDB ${item.rating.toStringAsFixed(1)} (${item.votes})',
-                  ].join(' · '),
-                ),
-                if ((_detail?.genres ?? const []).isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final genre in _detail!.genres)
-                        Chip(label: Text(zh(genre))),
+                        ),
+                      ),
+                    // 預告掣：videos 有 YouTube 預告 key 先出
+                    // （探測先出掣），外部開 YouTube，唔係
+                    // App 內播放；冇 key 收起，唔出死掣。
+                    if ((_detail?.trailerKey ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: () => launchUrl(
+                          Uri.parse(
+                            'https://www.youtube.com/watch?v=${_detail!.trailerKey}',
+                          ),
+                          mode: LaunchMode.externalApplication,
+                        ),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: Text(zh('预告片')),
+                      ),
                     ],
-                  ),
-                ],
-                if (item.overview.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(zh(item.overview)),
-                ],
-                if (_detail == null) ...[
-                  const SizedBox(height: 24),
-                  const Center(child: CircularProgressIndicator()),
-                ],
-                if ((_detail?.cast ?? const []).isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  Text(
-                    zh('演员'),
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 170,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _detail!.cast.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (_, i) {
-                        final person = _detail!.cast[i];
-                        return SizedBox(
-                          width: 100,
-                          child: _PersonCard(
-                            person: TmdbPerson(
-                              id: person.id,
-                              name: person.name,
-                              avatar: person.avatar,
-                              knownFor: person.character,
-                            ),
-                            onTap: () => openPage<void>(
-                              context,
-                              (_) => TmdbPersonPage(
-                                store: widget.store,
-                                person: person,
+                    const SizedBox(height: 14),
+                    Text(
+                      zhContent(item.title),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (item.originalTitle.isNotEmpty &&
+                        item.originalTitle != item.title)
+                      Text(
+                        zhContent(item.originalTitle),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    for (final (label, value) in <(String, String)>[
+                      if (item.date.isNotEmpty) ('上映', item.date),
+                      if ((_detail?.runtime ?? 0) > 0)
+                        ('时长', '${_detail!.runtime} ${zh('分钟')}'),
+                      if ((_detail?.seasons ?? 0) > 0)
+                        (
+                          '季集',
+                          '${_detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}',
+                        ),
+                      if (item.rating > 0)
+                        (
+                          '评分',
+                          'TMDB ${item.rating.toStringAsFixed(1)} (${item.votes})',
+                        ),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 84,
+                              child: Text(
+                                zh(label),
+                                style: TextStyle(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-                if ((_detail?.related ?? const []).isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  Text(
-                    zh('相关作品'),
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 230,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _detail!.related.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (_, i) {
-                        final related = _detail!.related[i];
-                        return SizedBox(
-                          width: 130,
-                          child: _ItemCard(
-                            item: related,
-                            onTap: () => openPage<void>(
-                              context,
-                              (_) => TmdbDetailPage(
-                                store: widget.store,
-                                item: related,
+                            Expanded(child: Text(value)),
+                          ],
+                        ),
+                      ),
+                    if ((_detail?.genres ?? const []).isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        zh('类型'),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final genre in _detail!.genres)
+                            ActionChip(
+                              label: Text(zhContent(genre.name)),
+                              onPressed: () => openPage<void>(
+                                context,
+                                (_) => TmdbGenrePage(
+                                  store: widget.store,
+                                  mediaType: item.mediaType,
+                                  genreId: genre.id,
+                                  genreName: genre.name,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ],
+                        ],
+                      ),
+                    ],
+                    if (item.overview.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        zh('简介'),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(zhContent(item.overview)),
+                    ],
+                    if (_detail == null) ...[
+                      const SizedBox(height: 24),
+                      const Center(child: CircularProgressIndicator()),
+                    ],
+                    if ((_detail?.cast ?? const []).isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        zh('演员'),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 12,
+                        children: [
+                          for (final person in _detail!.cast)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => openPage<void>(
+                                context,
+                                (_) => TmdbPersonPage(
+                                  store: widget.store,
+                                  person: person,
+                                ),
+                              ),
+                              child: SizedBox(
+                                width: 84,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      width: 60,
+                                      height: 60,
+                                      child: _avatar(
+                                        context,
+                                        person.avatar,
+                                        zhContent(person.name),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      zhContent(person.name),
+                                      maxLines: 2,
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                    if (person.character.isNotEmpty)
+                                      Text(
+                                        zhContent(person.character),
+                                        maxLines: 1,
+                                        textAlign: TextAlign.center,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                    if ((_detail?.related ?? const []).isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        zh('相关作品'),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      // 相關作品用返目錄格仔（shrinkWrap 入
+                      // 詳情 ListView），唔再橫碌細卡。
+                      _itemCollection(
+                        context,
+                        store: widget.store,
+                        items: _detail!.related,
+                        shrinkWrap: true,
+                      ),
+                    ],
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// ⇄ 跟日本AV／模組詳情一樣錨定掣下方彈出清單，
+  /// 唔再用底部 sheet。
+  void _openVersions(BuildContext buttonContext, TmdbItem item) {
+    final button = buttonContext.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final anchor = button == null || overlay == null
+        ? const Rect.fromLTWH(0, kToolbarHeight, 48, 48)
+        : Rect.fromPoints(
+            button.localToGlobal(Offset.zero, ancestor: overlay),
+            button.localToGlobal(
+              button.size.bottomRight(Offset.zero),
+              ancestor: overlay,
             ),
+          );
+    unawaited(
+      Navigator.of(context).push<void>(
+        _VersionsPopupRoute(
+          anchor: anchor,
+          builder: (_) => _ModuleVersionsSheet(store: widget.store, item: item),
+        ),
+      ),
+    );
+  }
+}
+
+class _VersionsPopupRoute extends PopupRoute<void> {
+  _VersionsPopupRoute({required this.anchor, required this.builder});
+  final Rect anchor;
+  final WidgetBuilder builder;
+
+  @override
+  Color? get barrierColor => Colors.transparent;
+  @override
+  bool get barrierDismissible => true;
+  @override
+  String? get barrierLabel => zh('关闭搜索模组现有选单');
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 120);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final size = MediaQuery.sizeOf(context);
+    const menuWidth = 320.0;
+    final width = menuWidth < size.width - 16 ? menuWidth : size.width - 16;
+    final maxHeight = (size.height * 0.6).clamp(200.0, 480.0).toDouble();
+    final left = (anchor.right - width)
+        .clamp(8.0, size.width - width - 8 > 8 ? size.width - width - 8 : 8.0)
+        .toDouble();
+    var top = anchor.bottom + 4.0;
+    if (top + 240.0 > size.height) {
+      top = anchor.top - 4.0 - maxHeight;
+      if (top < 8) top = 8;
+    }
+    return Stack(
+      children: [
+        Positioned(
+          left: left,
+          top: top,
+          width: width,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: builder(context),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -904,104 +1819,163 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
   @override
   Widget build(BuildContext context) {
     final person = _person ?? widget.person;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(zh(person.name)),
-        actions: [
-          IconButton(
-            icon: Icon(
-              _following
-                  ? Icons.person_rounded
-                  : Icons.person_add_alt_rounded,
-            ),
-            tooltip: zh(_following ? '已追踪' : '追踪演员'),
-            onPressed: () async {
-              await widget.store.toggleActressFollow(
-                id: _followId,
-                name: person.name,
-                avatar: person.avatar,
-              );
-              if (mounted) setState(() {});
-            },
-          ),
-        ],
-      ),
-      body: _error != null && _person == null
-          ? _ErrorRetry(error: _error!, onRetry: _load)
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    // 演員頁對齊日本AV女優頁：AppBar 淨名、緊湊 header
+    // （細圓頭像＋名＋細追蹤掣一行）、簡介兩欄、作品標題
+    // 之後成版作品格碌。追蹤入「已追踪」清單；TMDB 冇
+    // 新作檢查，唔出 NEW 提示（唔扮有通知）。
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) => _TmdbBlurScope(
+        enabled: _blurOn(widget.store),
+        child: Scaffold(
+          appBar: AppBar(title: Text(zhContent(person.name))),
+          body: _error != null && _person == null
+              ? _ErrorRetry(error: _error!, onRetry: _load)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SizedBox(
-                      width: 120,
-                      height: 170,
-                      child: _poster(person.avatar, zh(person.name)),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+                      child: Row(
                         children: [
-                          Text(
-                            zh(person.name),
-                            style: Theme.of(context).textTheme.headlineSmall,
+                          SizedBox(
+                            width: 56,
+                            height: 56,
+                            child: _avatar(
+                              context,
+                              person.avatar,
+                              zhContent(person.name),
+                            ),
                           ),
-                          if (person.birthday.isNotEmpty)
-                            Text('${zh('出生')} ${person.birthday}'),
-                          if (person.placeOfBirth.isNotEmpty)
-                            Text(zh(person.placeOfBirth)),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              zhContent(person.name),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              minimumSize: const Size(0, 32),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              textStyle: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            icon: Icon(
+                              _following
+                                  ? Icons.bookmark_rounded
+                                  : Icons.bookmark_border_rounded,
+                              size: 16,
+                            ),
+                            label: Text(zh(_following ? '已追踪' : '追踪')),
+                            onPressed: () => unawaited(
+                              widget.store.toggleActressFollow(
+                                id: _followId,
+                                name: person.name,
+                                avatar: person.avatar,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-                if (person.biography.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  Text(zh(person.biography)),
-                ],
-                const SizedBox(height: 20),
-                Text(
-                  zh('作品'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                if (_person == null)
-                  const Center(child: CircularProgressIndicator())
-                else if (_works.isEmpty)
-                  Text(zh('没有作品资料'))
-                else
-                  GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    gridDelegate:
-                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 180,
-                          mainAxisSpacing: 12,
-                          crossAxisSpacing: 12,
-                          childAspectRatio: 0.55,
+                    if (person.birthday.isNotEmpty ||
+                        person.placeOfBirth.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (person.birthday.isNotEmpty)
+                              Expanded(
+                                child: _bioCell(context, '出生', person.birthday),
+                              ),
+                            if (person.birthday.isNotEmpty &&
+                                person.placeOfBirth.isNotEmpty)
+                              const SizedBox(width: 16),
+                            if (person.placeOfBirth.isNotEmpty)
+                              Expanded(
+                                child: _bioCell(
+                                  context,
+                                  '出生地',
+                                  zhContent(person.placeOfBirth),
+                                ),
+                              ),
+                          ],
                         ),
-                    itemCount: _works.length,
-                    itemBuilder: (_, i) => _ItemCard(
-                      item: _works[i],
-                      onTap: () => openPage<void>(
-                        context,
-                        (_) => TmdbDetailPage(
-                          store: widget.store,
-                          item: _works[i],
+                      ),
+                    if (person.biography.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                        child: Text(
+                          zhContent(person.biography),
+                          maxLines: 6,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: Text(
+                        zh('作品'),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
+                    Expanded(
+                      child: _person == null
+                          ? _skeleton(context)
+                          : _works.isEmpty
+                          ? _emptyState(context, '没有作品资料')
+                          : _itemCollection(
+                              context,
+                              store: widget.store,
+                              items: _works,
+                              coverAspect: widget.store.coverCardAspectFor(
+                                _blurTabKey,
+                                'people',
+                              ),
+                              displayMode: widget.store.catalogDisplayMode,
+                            ),
+                    ),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _bioCell(BuildContext context, String label, String value) {
+    final theme = Theme.of(context);
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: '${zh(label)} ',
+            style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+          ),
+          TextSpan(text: value),
+        ],
+      ),
+      style: theme.textTheme.bodySmall,
     );
   }
 }
 
-/// ⇄ 跨已安裝非成人模組搜同名作品：嚴格標題配對（正規化相等
-/// 或包含），邊搜邊出，每源逾時，撳入模組詳情播放。
+/// ⇄ 跨已安裝非成人模組搜同名作品：嚴格標題配對（正規化
+/// 相等或包含），邊搜邊出，每源逾時，撳入模組詳情播放。
+/// 排版／快取跟日本AV ⇄ 一致：320 錨定彈出、每行模組名
+/// 粗體＋作品名副標題、結果本機 7 日快取、底刷新掣。
 class _ModuleVersionsSheet extends StatefulWidget {
   const _ModuleVersionsSheet({required this.store, required this.item});
   final LocalStore store;
@@ -1011,26 +1985,83 @@ class _ModuleVersionsSheet extends StatefulWidget {
 }
 
 class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
+  static final _cache = <String, List<({SourceSite site, Drama drama})>>{};
+
   final _results = <({SourceSite site, Drama drama})>[];
   var _searching = true;
   var _done = 0;
   var _total = 0;
+  var _generation = 0;
+
+  List<SourceSite> get _sources => widget.store.sources
+      .where((site) => !site.adult && site.onlineSearch && !site.tabOnly)
+      .toList();
+
+  String _cacheKey(List<SourceSite> sources) {
+    final fingerprints = [
+      for (final site in sources) '${site.id}|${site.name}|${site.baseUrl}',
+    ]..sort();
+    return 'tmdbVersions:${widget.item.dramaId}|${fingerprints.join(',')}';
+  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _search());
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_search()));
   }
 
-  Future<void> _search() async {
+  Future<void> _search({bool force = false}) async {
+    final generation = ++_generation;
     final repository = AppScope.of(context).repository;
-    final sources = widget.store.sources
-        .where((site) => !site.adult && site.onlineSearch && !site.tabOnly)
-        .toList();
-    setState(() => _total = sources.length);
+    final sources = _sources;
+    final cacheKey = _cacheKey(sources);
+    if (!force) {
+      var cached = _cache[cacheKey];
+      if (cached == null) {
+        final raw = widget.store.searchCache[cacheKey];
+        if (raw is Map) {
+          final at = raw['at'];
+          final rows = raw['rows'];
+          if (at is num &&
+              DateTime.now().millisecondsSinceEpoch - at <
+                  7 * 24 * 3600 * 1000 &&
+              rows is List) {
+            cached = <({SourceSite site, Drama drama})>[
+              for (final row in rows)
+                if (row is Map && row['drama'] is Map)
+                  (
+                    site: SourceSite.byId('${row['site'] ?? ''}'),
+                    drama: Drama.fromJson(
+                      Map<String, dynamic>.from(row['drama'] as Map),
+                    ),
+                  ),
+            ].where((row) => row.site.available).toList();
+            _cache[cacheKey] = cached;
+          }
+        }
+      }
+      if (cached != null) {
+        setState(() {
+          _results
+            ..clear()
+            ..addAll(cached!);
+          _searching = false;
+          _done = sources.length;
+          _total = sources.length;
+        });
+        return;
+      }
+    }
+    setState(() {
+      _results.clear();
+      _searching = true;
+      _done = 0;
+      _total = sources.length;
+    });
     final wanted = normalizeDramaTitle(widget.item.title);
     final wantedOriginal = normalizeDramaTitle(widget.item.originalTitle);
     var index = 0;
+    var errors = 0;
     Future<void> worker() async {
       while (index < sources.length) {
         final site = sources[index++];
@@ -1050,61 +2081,118 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
                     (wantedOriginal.isNotEmpty && title == wantedOriginal) ||
                     title.contains(wanted));
           });
-          if (mounted && hits.isNotEmpty) {
+          if (mounted && generation == _generation && hits.isNotEmpty) {
             setState(() {
               for (final drama in hits) {
                 _results.add((site: site, drama: drama));
               }
             });
           }
-        } catch (_) {}
-        if (mounted) setState(() => _done++);
+        } catch (_) {
+          errors++;
+        }
+        if (mounted && generation == _generation) {
+          setState(() => _done++);
+        }
       }
     }
 
     await Future.wait([for (var i = 0; i < 5; i++) worker()]);
-    if (mounted) setState(() => _searching = false);
+    if (!mounted || generation != _generation) return;
+    if (errors == 0 || _results.isNotEmpty) {
+      _cache.remove(cacheKey);
+      _cache[cacheKey] = List.of(_results);
+      unawaited(
+        widget.store.saveSearchCacheEntry(cacheKey, {
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'rows': [
+            for (final row in _results)
+              {'site': row.site.id, 'drama': row.drama.toJson()},
+          ],
+        }),
+      );
+      while (_cache.length > 20) {
+        _cache.remove(_cache.keys.first);
+      }
+    }
+    setState(() => _searching = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+    final maxHeight = (MediaQuery.sizeOf(context).height * 0.6)
+        .clamp(200.0, 480.0)
+        .toDouble();
+    return Material(
+      elevation: 8,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              zh('搜索模组现有'),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 8),
-            if (_searching)
-              Text('${zh('正在搜索')} $_done/$_total')
-            else if (_results.isEmpty)
-              Text(zh('模组中没有找到同名作品')),
             Flexible(
-              child: ListView.builder(
+              child: ListView(
                 shrinkWrap: true,
-                itemCount: _results.length,
-                itemBuilder: (_, i) {
-                  final row = _results[i];
-                  return ListTile(
-                    title: Text(zh(row.drama.title)),
-                    subtitle: Text(zh(row.site.name)),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      Navigator.pop(context);
-                      openPage<void>(
-                        context,
-                        (_) =>
-                            DetailPage(store: widget.store, drama: row.drama),
-                      );
-                    },
-                  );
-                },
+                padding: EdgeInsets.zero,
+                children: [
+                  for (final row in _results)
+                    ListTile(
+                      key: ValueKey('${row.site.id}-${row.drama.id}'),
+                      title: Text(
+                        zhContent(row.site.displayName),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        zhContent(row.drama.title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        openPage<void>(
+                          context,
+                          (_) =>
+                              DetailPage(store: widget.store, drama: row.drama),
+                        );
+                      },
+                    ),
+                  if (_results.isEmpty && !_searching)
+                    ListTile(title: Text(zh('模组中没有找到同名作品'))),
+                  if (_searching)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        spacing: 10,
+                        children: [
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          Text(zh('正在搜索 $_done/$_total 个站源')),
+                        ],
+                      ),
+                    ),
+                ],
               ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.refresh_rounded, size: 20),
+              title: Text(zh('刷新版本列表')),
+              onTap: () => unawaited(_search(force: true)),
             ),
           ],
         ),

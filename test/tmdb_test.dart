@@ -96,6 +96,40 @@ void main() {
     });
   });
 
+  group('parseTmdbGenres', () {
+    test('keeps id for genre chip navigation, drops broken rows', () {
+      final genres = parseTmdbGenres([
+        {'id': 28, 'name': '动作'},
+        {'name': '没有 id'},
+        {'id': 35},
+        'junk',
+      ]);
+      expect(genres, [(id: 28, name: '动作')]);
+      expect(parseTmdbGenres(null), isEmpty);
+    });
+  });
+
+  group('tmdbItemFromDramaId', () {
+    test('favorite id round-trips to detail item', () {
+      final item = tmdbItemFromDramaId(
+        'tmdb:tv:1396',
+        title: '绝命毒师',
+        poster: 'https://image.tmdb.org/t/p/w500/p.jpg',
+      );
+      expect(item, isNotNull);
+      expect(item!.mediaType, 'tv');
+      expect(item.id, 1396);
+      expect(item.dramaId, 'tmdb:tv:1396');
+    });
+
+    test('non-tmdb or malformed ids return null', () {
+      expect(tmdbItemFromDramaId('javbus:123'), isNull);
+      expect(tmdbItemFromDramaId('tmdb:person:1'), isNull);
+      expect(tmdbItemFromDramaId('tmdb:movie:abc'), isNull);
+      expect(tmdbItemFromDramaId(''), isNull);
+    });
+  });
+
   test('client without key refuses before request', () async {
     final client = TmdbClient('');
     expect(client.hasKey, isFalse);

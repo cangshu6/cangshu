@@ -129,7 +129,9 @@ class TmdbDetail {
   });
   final TmdbItem item;
   final int runtime;
-  final List<String> genres;
+
+  /// 類型帶 id：詳情頁類型 chip 可撳入同類型列表（discover）。
+  final List<({int id, String name})> genres;
   final List<TmdbPerson> cast;
 
   /// YouTube 預告 key；空 = 冇預告，UI 唔出掣（唔出死掣）。
@@ -341,10 +343,7 @@ class TmdbClient {
     return TmdbDetail(
       item: item,
       runtime: n(json['runtime']),
-      genres: [
-        for (final row in (json['genres'] as List? ?? const []))
-          if (row is Map && row['name'] is String) row['name'] as String,
-      ],
+      genres: parseTmdbGenres(json['genres']),
       cast: [
         for (final row in (credits['cast'] as List? ?? const []).take(30))
           if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
@@ -384,16 +383,77 @@ class TmdbClient {
     return (person: person, works: works);
   }
 
-  Future<List<TmdbItem>> search(String query) async {
+  Future<List<TmdbItem>> search(String query) async =>
+      (await searchPage(query)).items;
+
+  /// 作品搜尋（分頁）：搜尋頁續載用，同列表一樣 hasMore
+  /// 跟 total_pages，唔停第一頁。
+  Future<({List<TmdbItem> items, bool hasMore})> searchPage(
+    String query, {
+    int page = 1,
+  }) async {
     final json = await _get('/search/multi', {
       'query': query,
       'include_adult': 'false',
+      'page': '$page',
     });
-    return [
-      for (final row in (json['results'] as List? ?? const []))
-        if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
-    ];
+    final totalPages = json['total_pages'] is num
+        ? (json['total_pages'] as num).toInt()
+        : page;
+    return (
+      items: [
+        for (final row in (json['results'] as List? ?? const []))
+          if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
+      ],
+      hasMore: page < totalPages,
+    );
   }
+
+  /// 演員搜尋（分頁）：搜尋頁「演员」tab 用。
+  Future<({List<TmdbPerson> people, bool hasMore})> searchPeoplePage(
+    String query, {
+    int page = 1,
+  }) async {
+    final json = await _get('/search/person', {
+      'query': query,
+      'include_adult': 'false',
+      'page': '$page',
+    });
+    final totalPages = json['total_pages'] is num
+        ? (json['total_pages'] as num).toInt()
+        : page;
+    return (
+      people: [
+        for (final row in (json['results'] as List? ?? const []))
+          if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
+      ],
+      hasMore: page < totalPages,
+    );
+  }
+}
+
+/// 詳情 genres 解析：保留 id 俾類型 chip 跳同類型列表；
+/// 冇 id／冇名嘅行丟棄，唔出撳唔到嘅死 chip。
+List<({int id, String name})> parseTmdbGenres(Object? raw) => [
+  for (final row in (raw is List ? raw : const []))
+    if (row is Map && row['id'] is num && row['name'] is String)
+      (id: (row['id'] as num).toInt(), name: row['name'] as String),
+];
+
+/// 收藏記錄（Drama id `tmdb:movie:603`）還原做 TmdbItem，
+/// 追劇頁撳收藏入返 TMDB 詳情，唔好跌去模組詳情。
+/// 形狀唔啱回 null，呼叫方跌返原本行為。
+TmdbItem? tmdbItemFromDramaId(
+  String dramaId, {
+  String title = '',
+  String poster = '',
+}) {
+  final parts = dramaId.split(':');
+  if (parts.length != 3 || parts[0] != 'tmdb') return null;
+  if (parts[1] != 'movie' && parts[1] != 'tv') return null;
+  final id = int.tryParse(parts[2]);
+  if (id == null) return null;
+  return TmdbItem(id: id, mediaType: parts[1], title: title, poster: poster);
 }
 
 class TmdbException implements Exception {

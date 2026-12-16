@@ -15,6 +15,7 @@ import '../history/history_page.dart';
 import '../../javbus.dart';
 import '../javbus/javbus_pages.dart';
 import '../search/search_page.dart';
+import '../tmdb/tmdb_pages.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
@@ -253,6 +254,11 @@ class _FollowPageState extends State<FollowPage> {
   });
 
   void _open(Drama drama) {
+    // TMDB 收藏入返 TMDB 詳情，唔好跌去模組詳情載入失敗。
+    if (drama.source == 'tmdb' &&
+        openTmdbFavorite(context, widget.store, drama)) {
+      return;
+    }
     if (drama.source == javbusSourceId) {
       openJavbusDrama(context, widget.store, drama);
       return;
@@ -666,7 +672,9 @@ class _FollowPageState extends State<FollowPage> {
     matches: (query) async => _tab == _FollowTab.actresses
         ? {
             for (final follow in widget.store.actressFollows)
-              if (actressFollowMatches(follow.name, query)) follow.name,
+              if (!follow.id.startsWith('tmdb:person:') &&
+                  actressFollowMatches(follow.name, query))
+                follow.name,
           }.toList()
         : _tab == _FollowTab.tags
         ? {
@@ -830,13 +838,13 @@ class _FollowPageState extends State<FollowPage> {
                   key: const ValueKey('follow-tab-actresses'),
                   label: zh('日本AV'),
                   badge:
-                      (widget.store.actressFollows.length +
+                      (_javActressFollowCount +
                               widget.store.favorites
                                   .where((d) => d.source == javbusSourceId)
                                   .length) ==
                           0
                       ? null
-                      : '${widget.store.actressFollows.length + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
+                      : '${_javActressFollowCount + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
                   selected: _tab == _FollowTab.actresses,
                   onTap: () => _switchTab(_FollowTab.actresses),
                 ),
@@ -887,8 +895,18 @@ class _FollowPageState extends State<FollowPage> {
     ),
   );
 
+  /// 日本AV女優追蹤數：TMDB 演員追蹤（tmdb:person: 前綴）
+  /// 唔入日本AV計數／清單，嗰邊喺影視 tab「已追踪」睇。
+  int get _javActressFollowCount => widget.store.actressFollows
+      .where((follow) => !follow.id.startsWith('tmdb:person:'))
+      .length;
+
   int get _shownActressCount => widget.store.actressFollows
-      .where((follow) => actressFollowMatches(follow.name, _query.text))
+      .where(
+        (follow) =>
+            !follow.id.startsWith('tmdb:person:') &&
+            actressFollowMatches(follow.name, _query.text),
+      )
       .length;
 
   /// 各格大標題跟返自己格名：追劇／女優／收藏標籤／模組收藏，

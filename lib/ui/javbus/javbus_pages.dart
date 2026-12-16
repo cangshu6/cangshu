@@ -126,8 +126,12 @@ Future<void> maybeCheckActressUpdates(
   bool force = false,
 }) async {
   if (!javbusGateOpen(store)) return;
+  // TMDB 演員追蹤唔入日本AV新作檢查（冇 JavDB 女優 id），
+  // 但寫回要用全清單，唔好刪走 TMDB 追蹤記錄。
   final follows = store.actressFollows;
-  if (follows.isEmpty) return;
+  if (follows.every((follow) => follow.id.startsWith('tmdb:person:'))) {
+    return;
+  }
   final now = DateTime.now();
   if (!force &&
       _lastActressCheck != null &&
@@ -139,6 +143,7 @@ Future<void> maybeCheckActressUpdates(
   var updated = follows;
   var changed = false;
   for (final follow in follows) {
+    if (follow.id.startsWith('tmdb:person:')) continue;
     try {
       final page = await repository
           .catalog(
@@ -3183,7 +3188,11 @@ class JavbusFollowList extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        final all = sortedActressFollows(store.actressFollows);
+        // TMDB 演員追蹤唔入日本AV女優格（影視 tab「已追踪」睇）。
+        final all = sortedActressFollows([
+          for (final follow in store.actressFollows)
+            if (!follow.id.startsWith('tmdb:person:')) follow,
+        ]);
         final follows = [
           for (final follow in all)
             if (actressFollowMatches(follow.name, query)) follow,
