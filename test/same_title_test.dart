@@ -139,6 +139,58 @@ void main() {
     });
   });
 
+  group('isShortDramaWork trigger', () {
+    Drama work({String category = '', List<String> tags = const []}) =>
+        Drama(
+          id: 'mod:1',
+          source: 'mod',
+          title: '全族托举农门状元郎第六季',
+          category: category,
+          tags: tags,
+        );
+
+    test('shortDrama module: every work triggers', () {
+      const site = SourceSite('mod', '短劇站', '', shortDrama: true);
+      expect(site.isShortDramaWork(work()), isTrue);
+      expect(site.isShortDramaWork(work(tags: const ['电影'])), isTrue);
+    });
+
+    test('hasShortDrama module: short category work triggers, '
+        'local origin included', () {
+      const local = SourceSite(
+        'pandflix',
+        'PandFlix',
+        '',
+        hasShortDrama: true,
+        origin: 'local',
+      );
+      const store = SourceSite(
+        'pandflix',
+        'PandFlix',
+        '',
+        hasShortDrama: true,
+        origin: 'store',
+      );
+      expect(local.isShortDramaWork(work(tags: const ['短剧'])), isTrue);
+      expect(store.isShortDramaWork(work(tags: const ['短劇'])), isTrue);
+      expect(
+        local.isShortDramaWork(work(category: '短剧')),
+        isTrue,
+      );
+    });
+
+    test('hasShortDrama module: non-short work does not trigger', () {
+      const site = SourceSite('mod', '影視站', '', hasShortDrama: true);
+      expect(site.isShortDramaWork(work(tags: const ['电影'])), isFalse);
+      expect(site.isShortDramaWork(work()), isFalse);
+    });
+
+    test('undeclared module never triggers', () {
+      const site = SourceSite('mod', '普通站', '');
+      expect(site.isShortDramaWork(work(tags: const ['短剧'])), isFalse);
+    });
+  });
+
   group('SameTitleFinder', () {
     const sourceA = SourceSite(
       'mod-a',
