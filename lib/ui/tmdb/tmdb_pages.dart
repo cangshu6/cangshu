@@ -68,17 +68,22 @@ bool _blurOn(LocalStore store) => store.blurAdultCoversFor(_blurTabKey);
 
 /// 眼仔掣（頂欄／詳情／類型頁共用）：開咗成個影視 tab
 /// 封面／劇照／頭像一齊模糊，記住設定，唔係淨係嗰一頁。
-Widget _eyeButton(LocalStore store) => BarButton(
-  icon: _blurOn(store)
+Widget _eyeButton(LocalStore store, {bool bar = true}) {
+  final icon = _blurOn(store)
       ? Icons.visibility_off_rounded
-      : Icons.visibility_rounded,
-  tooltip: zh(_blurOn(store) ? '显示封面' : '模糊封面'),
-  onPressed: () => unawaited(
+      : Icons.visibility_rounded;
+  final tooltip = zh(_blurOn(store) ? '显示封面' : '模糊封面');
+  void toggle() => unawaited(
     store
         .setBlurAdultCoversFor(_blurTabKey, !_blurOn(store))
         .catchError((Object _) {}),
-  ),
-);
+  );
+  // 頂欄／類型頁用玻璃 BarButton（跟目錄頁），詳情 AppBar
+  // 用 plain IconButton（跟日本AV詳情，唔好同收藏／⇄ 大細唔一）。
+  return bar
+      ? BarButton(icon: icon, tooltip: tooltip, onPressed: toggle)
+      : IconButton(icon: Icon(icon), tooltip: tooltip, onPressed: toggle);
+}
 
 /// 模糊狀態向下傳俾所有封面（同日本AV AdultCoverBlurScope
 /// 同一做法）；TMDB 封面唔係 DramaCover，呢度自己包。
@@ -1448,7 +1453,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
           appBar: AppBar(
             title: Text(zhContent(item.title)),
             actions: [
-              _eyeButton(widget.store),
+              _eyeButton(widget.store, bar: false),
               Builder(
                 builder: (context) {
                   final saved = widget.store.isFavorite(item.dramaId);

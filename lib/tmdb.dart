@@ -290,8 +290,14 @@ class TmdbClient {
   }) {
     final def = TmdbListDef('discover', '', '/discover/$mediaType', {
       'sort_by': 'popularity.desc',
-      if (animeOnly) 'with_genres': '16',
-      if (genreId.isNotEmpty && !animeOnly) 'with_genres': genreId,
+      // 動漫（16）同揀咗嘅類型用 AND 疊加，唔好類型篩選
+      // 喺動漫 section 變死掣。
+      if (animeOnly && genreId.isNotEmpty && genreId != '16')
+        'with_genres': '16,$genreId'
+      else if (animeOnly)
+        'with_genres': '16'
+      else if (genreId.isNotEmpty)
+        'with_genres': genreId,
       if (year.isNotEmpty)
         (mediaType == 'movie' ? 'primary_release_year' : 'first_air_date_year'):
             year,
