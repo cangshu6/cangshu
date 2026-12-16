@@ -15,7 +15,11 @@ func TestImageDecryptXorLimit(t *testing.T) {
 	if decrypt == nil {
 		t.Fatal("valid declaration rejected")
 	}
-	encrypted := applyImageDecrypt(append([]byte{}, plain...), decrypt)
+	encrypted := append([]byte{}, plain...)
+	key := []byte("2020-zq3-888")
+	for i := 0; i < 100; i++ {
+		encrypted[i] ^= key[i%len(key)]
+	}
 	if bytes.Equal(encrypted[:100], plain[:100]) {
 		t.Fatal("head bytes not encrypted in fixture")
 	}
@@ -75,5 +79,32 @@ func TestImageDecryptHexKey(t *testing.T) {
 	data := applyImageDecrypt([]byte{0xFF, 0x00, 0xFF, 0x00, 0xFF}, decrypt)
 	if !bytes.Equal(data, []byte{0x00, 0x00, 0x00, 0x00, 0xFF}) {
 		t.Fatalf("hex key xor wrong: %v", data)
+	}
+}
+
+// 明文圖（proxy 已解密）有申報都唔 XOR，唔整爛；
+// 加密圖先解。兩種一齊實測。
+func TestImageDecryptPlainHeadUntouched(t *testing.T) {
+	decrypt := normalizeImageDecrypt(&ImageDecrypt{
+		Algorithm: "xor", Key: "2020-zq3-888", KeyEncoding: "utf8", Limit: 100,
+	})
+	plains := [][]byte{
+		append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x41}, 196)...),
+		append([]byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}, bytes.Repeat([]byte{0x42}, 192)...),
+		append([]byte("GIF89a"), bytes.Repeat([]byte{0x43}, 194)...),
+		append([]byte("RIFF....WEBP"), bytes.Repeat([]byte{0x44}, 188)...),
+	}
+	for _, plain := range plains {
+		if got := applyImageDecrypt(append([]byte{}, plain...), decrypt); !bytes.Equal(got, plain) {
+			t.Fatalf("plain image corrupted: % x", got[:8])
+		}
+		encrypted := append([]byte{}, plain...)
+		key := []byte("2020-zq3-888")
+		for i := 0; i < 100; i++ {
+			encrypted[i] ^= key[i%len(key)]
+		}
+		if got := applyImageDecrypt(encrypted, decrypt); !bytes.Equal(got, plain) {
+			t.Fatalf("encrypted image not restored: % x", got[:8])
+		}
 	}
 }

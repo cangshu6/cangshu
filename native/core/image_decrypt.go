@@ -74,10 +74,32 @@ func (decrypt *ImageDecrypt) keyBytes() ([]byte, bool) {
 	return nil, false
 }
 
+// isPlainImageHead 認圖片檔頭：部分封面經 proxy 已解密係
+// 明文圖、部分先 XOR 加密。明文再 XOR 會整爛，所以先認
+// 檔頭，明文原封不動，唔係明文先解密。
+func isPlainImageHead(data []byte) bool {
+	switch {
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return true // JPEG
+	case len(data) >= 8 && data[0] == 0x89 && string(data[1:4]) == "PNG":
+		return true // PNG
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return true // GIF
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return true // WebP
+	case len(data) >= 2 && string(data[:2]) == "BM":
+		return true // BMP
+	case len(data) >= 12 && string(data[4:8]) == "ftyp" &&
+		(string(data[8:12]) == "avif" || string(data[8:12]) == "avis"):
+		return true // AVIF
+	}
+	return false
+}
+
 // applyImageDecrypt 原地 XOR 解密頭 limit bytes（limit 0 = 全圖）。
-// decrypt nil 時乜都唔做，普通圖唔受影響。
+// decrypt nil／明文圖（檔頭認到）時乜都唔做。
 func applyImageDecrypt(data []byte, decrypt *ImageDecrypt) []byte {
-	if decrypt == nil || len(data) == 0 {
+	if decrypt == nil || len(data) == 0 || isPlainImageHead(data) {
 		return data
 	}
 	key, ok := decrypt.keyBytes()
