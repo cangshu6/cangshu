@@ -31,7 +31,7 @@ void main() {
     expect(explore.source?.id, 'hongguo');
     expect(
       [for (final tab in explore.tabs) tab.id],
-      ['short_play', 'local:未分類'],
+      ['short_play'],
     );
     expect(explore.featured?.title, '分类short_play');
     expect(_titles(explore), isEmpty);
@@ -81,8 +81,10 @@ void main() {
       ];
     final explore = await _open(repository);
     await pumpEventQueue();
-    expect(repository.catalogRequests, ['hongguo|short_play||1', 'hongguo|||1']);
-    expect(repository.catalogLanes, ['', 'ahead']);
+    // No trailing 「未分類」 local tab since 2026-12-16, so the
+    // only neighbor prefetch left is the ranking board itself.
+    expect(repository.catalogRequests, ['hongguo|short_play||1']);
+    expect(repository.catalogLanes, ['']);
     expect(repository.rankingRequests, ['hongguo-hot|1']);
 
     explore.select(explore.tabs.first.id);
@@ -101,7 +103,7 @@ void main() {
     // Boards from other sources are not shown for this source.
     expect(
       [for (final tab in tabs) tab.name],
-      ['总热播榜', '真人剧', '未分類'],
+      ['总热播榜', '真人剧'],
     );
     expect(explore.resume, isNull);
 
