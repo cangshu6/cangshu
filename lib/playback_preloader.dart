@@ -37,7 +37,13 @@ class PlaybackPreloader extends ChangeNotifier {
     return error.isNotEmpty ? zh('下一集预加载暂不可用，切集时会重新获取') : zh('播放后段提前准备下一集');
   }
 
-  String _key(Drama drama, Episode episode, int quality, bool online, bool adBlock) =>
+  String _key(
+    Drama drama,
+    Episode episode,
+    int quality,
+    bool online,
+    bool adBlock,
+  ) =>
       '${drama.id}\u0000${episode.number}\u0000$quality\u0000$online\u0000$adBlock';
 
   void prepare(
@@ -70,34 +76,52 @@ class PlaybackPreloader extends ChangeNotifier {
       loading = true;
       notifyListeners();
       try {
-        final plan = await repository.preload(
-          drama,
-          episode,
-          quality: quality,
-          online: online,
-          adBlock: adBlock,
-        );
-        if (_closed || ticket != _generation) {
-          if (plan != null) await repository.release(plan.session);
-          return;
-        }
-        if (plan == null || plan.url.isEmpty) throw AppFailure(zh('未取得预加载结果'));
-        var expires = _now().add(const Duration(minutes: 8));
-        if (plan.expiresAt > 0) {
-          final authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(
-            plan.expiresAt,
-          ).subtract(const Duration(seconds: 30));
-          if (authorizationExpiry.isBefore(expires)) {
-            expires = authorizationExpiry;
+        // 播放憑證過期／就快過期（3 分鐘容差內）：自動重新
+        // 解析一次，唔直接報錯。第二次仲係過期先至放棄，
+        // 切集嗰陣會再攞。
+        for (var attempt = 0; ; attempt++) {
+          final plan = await repository.preload(
+            drama,
+            episode,
+            quality: quality,
+            online: online,
+            adBlock: adBlock,
+          );
+          if (_closed || ticket != _generation) {
+            if (plan != null) await repository.release(plan.session);
+            return;
           }
+          if (plan == null || plan.url.isEmpty) {
+            throw AppFailure(zh('未取得预加载结果'));
+          }
+          var expires = _now().add(const Duration(minutes: 8));
+          DateTime? authorizationExpiry;
+          if (plan.expiresAt > 0) {
+            authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(
+              plan.expiresAt,
+            ).subtract(const Duration(seconds: 30));
+            if (authorizationExpiry.isBefore(expires)) {
+              expires = authorizationExpiry;
+            }
+          }
+          final credentialStale =
+              authorizationExpiry != null &&
+              !authorizationExpiry.isAfter(
+                _now().add(const Duration(minutes: 3)),
+              );
+          if (credentialStale && attempt == 0) {
+            _release(plan);
+            continue;
+          }
+          if (!expires.isAfter(_now())) {
+            _release(plan);
+            throw AppFailure(zh('下一集播放凭证即将过期'));
+          }
+          _ready = plan;
+          _expires = expires;
+          error = '';
+          break;
         }
-        if (!expires.isAfter(_now())) {
-          _release(plan);
-          throw AppFailure(zh('下一集播放凭证即将过期'));
-        }
-        _ready = plan;
-        _expires = expires;
-        error = '';
       } catch (failure) {
         if (_closed || ticket != _generation) return;
         error = failure.toString();
