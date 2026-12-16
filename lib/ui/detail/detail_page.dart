@@ -2076,7 +2076,8 @@ class _DetailPageState extends State<DetailPage> {
   /// 來源一律由模組申報決定，唔寫死。
   List<SourceSite> get _sameTitleSources {
     return widget.store.sources
-        .where((site) => site.shortDrama && site.onlineSearch)
+        .where((site) =>
+            (site.shortDrama || site.hasShortDrama) && site.onlineSearch)
         .toList();
   }
 

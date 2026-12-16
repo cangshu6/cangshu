@@ -59,6 +59,7 @@ type moduleIndexEntry struct {
 	Image       bool   `json:"image"`
 	Novel       bool   `json:"novel"`
 	ShortDrama  bool   `json:"shortDrama"`
+	HasShortDrama  bool   `json:"hasShortDrama"`
 	ShortVideo  bool   `json:"shortVideo"`
 	// SameCodeVersions 是商店索引 mirror 嘅 manifest
 	// sameCodeVersions 申報（同一番號有多個版本）。

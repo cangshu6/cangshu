@@ -35,6 +35,7 @@ type nativeSourceInfo struct {
 	Image           bool                 `json:"image,omitempty"`
 	Novel           bool                 `json:"novel,omitempty"`
 	ShortDrama      bool                 `json:"shortDrama,omitempty"`
+	HasShortDrama      bool                 `json:"hasShortDrama,omitempty"`
 	ShortVideo      bool                 `json:"shortVideo,omitempty"`
 	// SameCodeVersions 是模組申報「同一番號有多個版本」
 	// （manifest sameCodeVersions）：前端詳情頁據此決定係咪
@@ -76,7 +77,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 			CoverAlign: descriptor.CoverAlign, AuthURL: descriptor.AuthURL, LibraryKinds: descriptor.LibraryKinds,
 			BaseURL: descriptor.BaseURL, Hosts: descriptor.Hosts, Auth: descriptor.Auth, Settings: descriptor.Settings,
 			DetailActions: descriptor.DetailActions, BrowserFetch: descriptor.BrowserFetch, VerifyURL: descriptor.VerifyURL,
-			CoverAspect: descriptor.CoverAspect, Live: descriptor.Live, LivePublic: descriptor.LivePublic, Comic: descriptor.Comic, Image: descriptor.Image, Novel: descriptor.Novel, ShortDrama: descriptor.ShortDrama, ShortVideo: descriptor.ShortVideo, SameCodeVersions: descriptor.SameCodeVersions,
+			CoverAspect: descriptor.CoverAspect, Live: descriptor.Live, LivePublic: descriptor.LivePublic, Comic: descriptor.Comic, Image: descriptor.Image, Novel: descriptor.Novel, ShortDrama: descriptor.ShortDrama, HasShortDrama: descriptor.HasShortDrama, ShortVideo: descriptor.ShortVideo, SameCodeVersions: descriptor.SameCodeVersions,
 			Download: !descriptor.NoDownload,
 			Origin:   origin,
 			MacCms:   isMacCmsSource(id),

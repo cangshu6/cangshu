@@ -91,6 +91,7 @@ type ModuleManifest struct {
 	Image              bool                 `json:"image"`
 	Novel              bool                 `json:"novel"`
 	ShortDrama         bool                 `json:"shortDrama"`
+	HasShortDrama         bool                 `json:"hasShortDrama"`
 	ShortVideo         bool                 `json:"shortVideo"`
 	// SameCodeVersions 是模組申報「同一番號有多個版本」：
 	// 詳情頁經 relatedVersions(drama) 問同一模組攞同一番號嘅
@@ -243,6 +244,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		Image:              module.manifest.Image,
 		Novel:              module.manifest.Novel,
 		ShortDrama:         module.manifest.ShortDrama,
+		HasShortDrama:      module.manifest.HasShortDrama,
 		ShortVideo:         module.manifest.ShortVideo,
 		SameCodeVersions:   module.manifest.SameCodeVersions,
 		NoDownload:         !module.manifest.downloadAllowed(),

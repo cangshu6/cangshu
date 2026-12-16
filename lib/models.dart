@@ -316,6 +316,7 @@ class SourceSite {
     this.image = false,
     this.novel = false,
     this.shortDrama = false,
+    this.hasShortDrama = false,
     this.shortVideo = false,
     this.sameCodeVersions = false,
     this.download = true,
@@ -362,6 +363,7 @@ class SourceSite {
     image: json['image'] == true,
     novel: json['novel'] == true,
     shortDrama: json['shortDrama'] == true,
+    hasShortDrama: json['hasShortDrama'] == true,
     shortVideo: json['shortVideo'] == true,
     sameCodeVersions: json['sameCodeVersions'] == true,
     // 模組 manifest 申報 download=false 先唔准下載（例如 Emby
@@ -444,6 +446,9 @@ class SourceSite {
   // 模組申報自己係短劇源（shortDrama）：來源分組歸入「短劇」組
   // （優先於限制級組，adult 仍控制權益把關）。未申報為 false。
   final bool shortDrama;
+  // 模組申報自己有短劇分類（hasShortDrama）：正常影視模組唔歸入
+  // 短劇組，但入短劇同名搜尋候選池。未申報為 false。
+  final bool hasShortDrama;
   // 模組申報同一番號有多個版本（sameCodeVersions）：詳情頁經
   // relatedVersions 問同一模組攞同一番號嘅唔同版本（中文字幕、
   // 無碼破解等）。未申報為 false，詳情頁保留原有行為。

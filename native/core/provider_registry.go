@@ -95,6 +95,9 @@ type SourceDescriptor struct {
 	// 「短劇」組（優先於限制級組，adult 仍控制權益把關）。
 	// 未申報時為 false。
 	ShortDrama bool
+	// HasShortDrama 是模組申報「有短劇分類」：唔歸短劇組，
+	// 但入短劇同名搜尋候選池。
+	HasShortDrama bool
 	// SameCodeVersions 是模組申報「同一番號有多個版本」：
 	// 前端詳情頁經 relatedVersions(drama) 問同一模組攞同一
 	// 番號嘅唔同版本（中文字幕、無碼破解等）。未申報時為
