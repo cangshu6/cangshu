@@ -6,15 +6,10 @@ import '../../merge_queue.dart';
 import '../../download_overview.dart';
 import '../../javbus.dart';
 import '../../local_store.dart';
-import '../../maccms_sources.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../downloads/downloads_page.dart';
-import '../explore/explore_page.dart';
-import '../follow/follow_page.dart';
-import '../javbus/javbus_pages.dart';
-import '../tmdb/tmdb_pages.dart';
-import '../../live/live_page.dart';
+import '../javbus/javbus_pages.dart' show javbusGateOpen;
 import '../modules/auth_hub_page.dart';
 import '../modules/modules_page.dart';
 import '../shell/app_shell.dart';
@@ -32,6 +27,7 @@ class MinePage extends StatelessWidget {
     required this.merges,
     required this.entryFocus,
     required this.onExitUp,
+    required this.onOpenTab,
   });
   final LocalStore store;
   final DownloadOverview downloads;
@@ -39,6 +35,10 @@ class MinePage extends StatelessWidget {
   final MergeQueue merges;
   final FocusNode entryFocus;
   final VoidCallback onExitUp;
+
+  /// 開收納 tab：交 shell 切換分頁（保留底部 bar／側欄），
+  /// 唔好 push 全屏頁蓋走導航，否則 tab 根頁冇返回掣會卡死。
+  final ValueChanged<AppTab> onOpenTab;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -98,21 +98,14 @@ class MinePage extends StatelessWidget {
       available: store.syncState.paired,
       icon: Icons.video_library_outlined,
       title: '影视库',
-      onTap: () => openPage<void>(
-        context,
-        (_) => ExplorePage(
-          store: store,
-          sourceScope: macCmsVisibleSourceIds(store),
-          scopeKey: macCmsScopeKey,
-        ),
-      ),
+      onTap: () => onOpenTab(AppTab.maccms),
     );
     add(
       StowableTab.live,
       available: true,
       icon: Icons.live_tv_outlined,
       title: '直播',
-      onTap: () => openPage<void>(context, (_) => LiveTabPage(store: store)),
+      onTap: () => onOpenTab(AppTab.live),
     );
     add(
       StowableTab.follow,
@@ -124,25 +117,21 @@ class MinePage extends StatelessWidget {
               .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
               .length +
           (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0),
-      onTap: () => openPage<void>(
-        context,
-        (_) =>
-            FollowPage(store: store, entryFocus: FocusNode(), onExitUp: () {}),
-      ),
+      onTap: () => onOpenTab(AppTab.follow),
     );
     add(
       StowableTab.tmdb,
       available: true,
       icon: Icons.movie_outlined,
       title: 'TMDB',
-      onTap: () => openPage<void>(context, (_) => TmdbPage(store: store)),
+      onTap: () => onOpenTab(AppTab.tmdb),
     );
     add(
       StowableTab.javbus,
       available: javbusGateOpen(store),
       icon: Icons.local_movies_outlined,
       title: '日本AV',
-      onTap: () => openPage<void>(context, (_) => JavbusPage(store: store)),
+      onTap: () => onOpenTab(AppTab.javbus),
     );
     return entries;
   }
