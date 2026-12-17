@@ -1552,6 +1552,38 @@ ActressFollow applyActressCheck(
   );
 }
 
+/// 新作檢查寫回合併：檢查期間用戶可能 toggle 追蹤（尤其 TMDB
+/// 演員，同清單）或者標記已睇，唔可以成份舊清單寫回覆蓋。
+/// 以寫回一刻嘅 [current] 為準：檢查期間新增嘅保留、刪除嘅唔
+/// 復活；被查女優只併入檢查結果嘅已知集合／基準／檢查時間，
+/// 未睇新作只加今次新發現嗰啲（snapshot 冇、checked 有），
+/// 期間標記已睇清走嘅唔會俾舊結果帶返出嚟。
+List<ActressFollow> mergeActressCheckResults(
+  List<ActressFollow> current,
+  List<ActressFollow> snapshot,
+  Map<String, ActressFollow> checked,
+) {
+  final before = {for (final follow in snapshot) follow.id: follow};
+  return [
+    for (final follow in current)
+      if (checked[follow.id] case final result?
+          when before.containsKey(follow.id))
+        follow.copyWith(
+          knownSlugs: {...follow.knownSlugs, ...result.knownSlugs},
+          newSlugs: {
+            ...follow.newSlugs,
+            ...result.newSlugs.difference(before[follow.id]!.newSlugs),
+          },
+          checkedAtMs: result.checkedAtMs > follow.checkedAtMs
+              ? result.checkedAtMs
+              : follow.checkedAtMs,
+          baselineDone: follow.baselineDone || result.baselineDone,
+        )
+      else
+        follow,
+  ];
+}
+
 /// 睇過女優詳情：清走未睇新作提示（已知集合保留）。
 ActressFollow markActressSeen(ActressFollow follow) =>
     follow.newSlugs.isEmpty ? follow : follow.copyWith(newSlugs: const {});

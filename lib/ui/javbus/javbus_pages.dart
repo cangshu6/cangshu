@@ -140,7 +140,7 @@ Future<void> maybeCheckActressUpdates(
   }
   _lastActressCheck = now;
   final repository = AppScope.of(context).repository;
-  var updated = follows;
+  final checked = <String, ActressFollow>{};
   var changed = false;
   for (final follow in follows) {
     if (follow.id.startsWith('tmdb:person:')) continue;
@@ -170,12 +170,16 @@ Future<void> maybeCheckActressUpdates(
           !follow.baselineDone) {
         changed = true;
       }
-      updated = [for (final row in updated) row.id == follow.id ? next : row];
+      checked[follow.id] = next;
     } catch (_) {
       // 個別女優查唔到唔阻其他，下一輪再試。
     }
   }
-  if (changed) await store.setActressFollows(updated);
+  // 合併寫回，唔成份舊清單覆蓋：檢查期間用戶 toggle 嘅
+  // TMDB 演員追蹤要保留（見 mergeActressCheckResults）。
+  if (changed) {
+    await store.applyActressCheckResults(snapshot: follows, checked: checked);
+  }
 }
 
 // ---- 通用分頁網格 ----

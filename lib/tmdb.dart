@@ -160,7 +160,94 @@ class TmdbDetail {
 
   /// 所有季（含特別篇）；電影為空。
   final List<TmdbSeason> seasonList;
+
+  /// 正規季數：seasonList 入面 number>0 嘅數。number_of_seasons
+  /// 本身唔計特別篇（season 0），但季集列表含特別篇，顯示數字
+  /// 要分開講，唔好列表 3 行寫「2 季」令人以為數錯。
+  int get regularSeasons =>
+      seasonList.where((season) => season.number > 0).length;
+
+  bool get hasSpecials => seasonList.any((season) => season.number == 0);
+
+  int get specialEpisodes => seasonList
+      .where((season) => season.number == 0)
+      .fold(0, (sum, season) => sum + season.episodeCount);
 }
+
+/// 詳情時長：電影用 runtime；TV 冇 runtime，用 episode_run_time
+/// （每集分鐘數陣列）第一個正數，冇就用最近一集 runtime。
+int tmdbDetailRuntime(Map json) {
+  int positive(Object? v) => v is num && v > 0 ? v.toInt() : 0;
+  final runtime = positive(json['runtime']);
+  if (runtime > 0) return runtime;
+  final episodeRunTime = json['episode_run_time'];
+  if (episodeRunTime is List) {
+    for (final value in episodeRunTime) {
+      final minutes = positive(value);
+      if (minutes > 0) return minutes;
+    }
+  }
+  final last = json['last_episode_to_air'];
+  if (last is Map) return positive(last['runtime']);
+  return 0;
+}
+
+/// 演員頁作品：cast＋crew 都要。導演／編劇等 crew-only 人物
+/// 之前淨睇 cast 會成頁冇作品。同作品 cast/crew 重複只出一格。
+List<TmdbItem> parseTmdbPersonWorks(Object? creditsRaw) {
+  if (creditsRaw is! Map) return const [];
+  final seen = <String>{};
+  final works = <TmdbItem>[];
+  for (final key in const ['cast', 'crew']) {
+    final rows = creditsRaw[key];
+    if (rows is! List) continue;
+    for (final row in rows) {
+      if (row is! Map) continue;
+      final item = TmdbItem.fromJson(Map<String, dynamic>.from(row));
+      if (item == null || !seen.add(item.dramaId)) continue;
+      works.add(item);
+    }
+  }
+  works.sort((a, b) => b.date.compareTo(a.date));
+  return works;
+}
+
+/// multi 搜尋一頁解析：person 行唔係作品，唔入 items；hasMore
+/// 跟 total_pages（person 都計入總頁數，呼叫方要跳過淨
+/// person 嘅頁，唔好停喺空頁扮冇結果）。
+({List<TmdbItem> items, bool hasMore, int totalPages}) parseTmdbMultiSearchPage(
+  Map json,
+  int page,
+) {
+  final totalPages = json['total_pages'] is num
+      ? (json['total_pages'] as num).toInt()
+      : page;
+  return (
+    items: [
+      for (final row in (json['results'] as List? ?? const []))
+        if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
+    ],
+    hasMore: page < totalPages,
+    totalPages: totalPages,
+  );
+}
+
+/// ⇄ 同名比對：wanted 空（標題淨符號 normalize 後冇字）唔可以
+/// 用 contains('') 全入，只認原名完全一致；兩個都空就冇命中。
+bool tmdbVersionTitleMatches(
+  String normalizedTitle,
+  String wanted,
+  String wantedOriginal,
+) =>
+    normalizedTitle.isNotEmpty &&
+    ((wanted.isNotEmpty &&
+            (normalizedTitle == wanted || normalizedTitle.contains(wanted))) ||
+        (wantedOriginal.isNotEmpty && normalizedTitle == wantedOriginal));
+
+/// ⇄ 快取集數：-1（補唔到）唔入 7 日快取，讀返舊快取嘅 -1
+/// 當未補，下次開再試，唔好鎖死 7 日顯示「集数未知」。
+int? tmdbCachedEpisodeCount(Object? raw) =>
+    raw is num && raw >= 0 ? raw.toInt() : null;
 
 /// 電視劇一季（詳情 seasons[]，含特別篇 season 0）。
 class TmdbSeason {
@@ -500,7 +587,7 @@ class TmdbClient {
     int n(Object? v) => v is num ? v.toInt() : 0;
     return TmdbDetail(
       item: item,
-      runtime: n(json['runtime']),
+      runtime: tmdbDetailRuntime(json),
       genres: parseTmdbGenres(json['genres']),
       cast: [
         for (final row in (credits['cast'] as List? ?? const []).take(30))
@@ -534,19 +621,11 @@ class TmdbClient {
     });
     final person = TmdbPerson.fromJson(json);
     if (person == null) throw const TmdbException('bad-json');
-    final credits = json['combined_credits'] is Map
-        ? Map<String, dynamic>.from(json['combined_credits'] as Map)
-        : const <String, dynamic>{};
-    final seen = <String>{};
-    final works = <TmdbItem>[];
-    for (final row in (credits['cast'] as List? ?? const [])) {
-      if (row is! Map) continue;
-      final item = TmdbItem.fromJson(Map<String, dynamic>.from(row));
-      if (item == null || !seen.add(item.dramaId)) continue;
-      works.add(item);
-    }
-    works.sort((a, b) => b.date.compareTo(a.date));
-    return (person: person, works: works);
+    // cast＋crew：導演／編劇頁之前淨睇 cast 會冇作品。
+    return (
+      person: person,
+      works: parseTmdbPersonWorks(json['combined_credits']),
+    );
   }
 
   Future<List<TmdbItem>> search(String query) async =>
@@ -554,25 +633,27 @@ class TmdbClient {
 
   /// 作品搜尋（分頁）：搜尋頁續載用，同列表一樣 hasMore
   /// 跟 total_pages，唔停第一頁。
-  Future<({List<TmdbItem> items, bool hasMore})> searchPage(
+  Future<({List<TmdbItem> items, bool hasMore, int page})> searchPage(
     String query, {
     int page = 1,
   }) async {
-    final json = await _get('/search/multi', {
-      'query': query,
-      'include_adult': 'false',
-      'page': '$page',
-    });
-    final totalPages = json['total_pages'] is num
-        ? (json['total_pages'] as num).toInt()
-        : page;
-    return (
-      items: [
-        for (final row in (json['results'] as List? ?? const []))
-          if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
-      ],
-      hasMore: page < totalPages,
-    );
+    // multi 結果混 person 行，total_pages 計埋 person：一頁
+    // 淨 person 時 items 空但 hasMore 真，UI 會停喺空頁。
+    // 跳過淨 person 嘅頁（最多連跳 10 頁防爆打），回實際
+    // 停低嗰頁俾呼叫方續載唔好重覆。
+    var current = page;
+    for (var skipped = 0; ; skipped++) {
+      final json = await _get('/search/multi', {
+        'query': query,
+        'include_adult': 'false',
+        'page': '$current',
+      });
+      final result = parseTmdbMultiSearchPage(json, current);
+      if (result.items.isNotEmpty || !result.hasMore || skipped >= 10) {
+        return (items: result.items, hasMore: result.hasMore, page: current);
+      }
+      current++;
+    }
   }
 
   /// 演員搜尋（分頁）：搜尋頁「演员」tab 用。

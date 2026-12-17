@@ -281,10 +281,12 @@ class FakeRepository extends AppRepository {
   final details = <String, DramaDetail>{};
   String detailFailure = '';
   int detailRequests = 0;
+  final detailForces = <bool>[];
 
   @override
-  Future<DramaDetail> detail(Drama drama) async {
+  Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
     detailRequests++;
+    detailForces.add(force);
     if (detailFailure.isNotEmpty) throw AppFailure(detailFailure);
     return details[drama.id] ?? DramaDetail(drama, const []);
   }

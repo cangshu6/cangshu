@@ -235,7 +235,7 @@ void main() {
         return searchFake(sourceId, query);
       }
 
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         details++;
         return DramaDetail(drama, [
           for (var i = 0; i < 128; i++) Episode({}, i + 1),
@@ -306,7 +306,7 @@ void main() {
     });
 
     test('detail with no chapters leaves count unknown', () async {
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         return DramaDetail(
           const Drama(
             id: 'mod-a:1',
@@ -346,7 +346,7 @@ void main() {
         ]);
       }
 
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         throw StateError('boom');
       }
 
@@ -367,7 +367,7 @@ void main() {
     });
 
     test('detail failure leaves the name with unknown count', () async {
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         throw StateError('boom');
       }
 
@@ -713,7 +713,7 @@ void main() {
       var running = 0;
       var maxRunning = 0;
       var details = 0;
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         running++;
         maxRunning = running > maxRunning ? running : maxRunning;
         details++;
@@ -773,7 +773,7 @@ void main() {
         ]);
       }
 
-      Future<DramaDetail> detail(Drama drama) async {
+      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
         return DramaDetail(drama, [
           for (var i = 0; i < 88; i++) Episode({}, i + 1),
         ]);

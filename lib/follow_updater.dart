@@ -51,6 +51,11 @@ class FollowUpdater {
     final now = _clock();
     final never = DateTime.fromMillisecondsSinceEpoch(0);
     final items = store.favorites.where((drama) {
+      // TMDB 收藏唔經模組核心查更新（冇 followCheck 路徑），
+      // 唔好派去 repository 燒請求兼記失敗退避。
+      if (drama.source == 'tmdb' || drama.id.startsWith('tmdb:')) {
+        return false;
+      }
       if (const {'finished', 'completed'}.contains(drama.releaseStatus)) {
         return false;
       }

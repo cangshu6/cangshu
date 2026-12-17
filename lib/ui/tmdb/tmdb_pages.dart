@@ -598,6 +598,7 @@ class _TmdbPageState extends State<TmdbPage> {
   String _year = '';
   String _minRating = '';
   List<({int id, String name})> _genres = const [];
+  var _genresError = false;
   var _generation = 0;
   var _lastKey = '';
 
@@ -634,8 +635,8 @@ class _TmdbPageState extends State<TmdbPage> {
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_maybeLoadMore);
     _lastKey = widget.store.tmdbApiKey.trim();
+    _scroll.addListener(_maybeLoadMore);
     widget.store.addListener(_onStore);
     _reload();
   }
@@ -644,9 +645,13 @@ class _TmdbPageState extends State<TmdbPage> {
     if (!mounted) return;
     final key = widget.store.tmdbApiKey.trim();
     if (key != _lastKey) {
+      final wasEmpty = _lastKey.isEmpty;
       _lastKey = key;
-      // 填咗 key 返嚟自動載入，唔使下拉刷新／切 section。
-      if (key.isNotEmpty) {
+      // 冇 key 去設定填完返嚟：之前 _load 因冇 key 早退，
+      // 唔 reload 就永遠空白／暂无内容。換 key 而家空／
+      // 出錯一樣重載，唔好等用戶自己撳刷新。
+      if (key.isNotEmpty &&
+          (wasEmpty || (_items.isEmpty && _people.isEmpty) || _error != null)) {
         unawaited(_reload());
         return;
       }
@@ -670,16 +675,37 @@ class _TmdbPageState extends State<TmdbPage> {
   }
 
   Future<void> _reload() async {
+    // 載入中切換：先 bump generation，舊結果返嚟直接丟棄，
+    // 唔好入新 section 清單污染。
+    _generation++;
     _page = 1;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _items.clear();
     _people.clear();
     await _load(reset: true);
-    if (_section <= 2 && _hasKey) {
-      try {
-        final genres = await _client(widget.store).genres(_mediaType);
-        if (mounted) setState(() => _genres = genres);
-      } catch (_) {}
+    if (_section <= 2 && _hasKey) await _loadGenres();
+  }
+
+  /// 類型篩選清單：跟 generation＋mediaType，快速切電影／
+  /// 劇集時舊 genres 唔好覆蓋新嗰份；失敗出重試行，唔好
+  /// 靜默得「全部类型」死篩選。
+  Future<void> _loadGenres() async {
+    final generation = _generation;
+    final mediaType = _mediaType;
+    try {
+      final genres = await _client(widget.store).genres(mediaType);
+      if (!mounted || generation != _generation || mediaType != _mediaType) {
+        return;
+      }
+      setState(() {
+        _genres = genres;
+        _genresError = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _generation || mediaType != _mediaType) {
+        return;
+      }
+      setState(() => _genresError = true);
     }
   }
 
@@ -690,7 +716,9 @@ class _TmdbPageState extends State<TmdbPage> {
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (!_hasKey || _loading) return;
+    // reset（切換／刷新）唔俾舊載入擋：bump generation
+    // 照行新請求，舊結果返嚟因 generation 唔同丟棄。
+    if (!_hasKey || (_loading && !reset)) return;
     final generation = reset ? ++_generation : _generation;
     setState(() {
       _loading = true;
@@ -735,10 +763,11 @@ class _TmdbPageState extends State<TmdbPage> {
         setState(() => _error = error);
       }
     } finally {
-      if (mounted) {
+      // 舊 generation 唔好熄新載入嘅 loading／觸發續載。
+      if (mounted && generation == _generation) {
         setState(() => _loading = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _maybeLoadMore();
+          if (mounted && generation == _generation) _maybeLoadMore();
         });
       }
     }
@@ -753,6 +782,7 @@ class _TmdbPageState extends State<TmdbPage> {
       _year = '';
       _minRating = '';
       _genres = const [];
+      _genresError = false;
     });
     _reload();
   }
@@ -875,6 +905,24 @@ class _TmdbPageState extends State<TmdbPage> {
                       });
                       _reload();
                     },
+                  ),
+                ),
+              if (_section <= 2 && _genresError)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    _inset(context),
+                    0,
+                    _inset(context),
+                    8,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(zh('类型加载失败'))),
+                      TextButton(
+                        onPressed: () => unawaited(_loadGenres()),
+                        child: Text(zh('重试')),
+                      ),
+                    ],
                   ),
                 ),
               Expanded(child: _body()),
@@ -1001,15 +1049,6 @@ class _NoKeyGuide extends StatelessWidget {
                         ),
                         child: Text(zh('前往设置')),
                       ),
-                      if (tmdbFollowedPeople(store).isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        Text(zh('已追踪演员')),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: 180,
-                          child: TmdbFollowList(store: store),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -1102,6 +1141,7 @@ class _TmdbSearchPageState extends State<_TmdbSearchPage> {
   }
 
   Future<void> _reload() async {
+    _generation++;
     _page = 1;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _items.clear();
@@ -1116,7 +1156,7 @@ class _TmdbSearchPageState extends State<_TmdbSearchPage> {
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (_submitted.isEmpty || _loading) return;
+    if (_submitted.isEmpty || (_loading && !reset)) return;
     final generation = reset ? ++_generation : _generation;
     setState(() {
       _loading = true;
@@ -1139,6 +1179,8 @@ class _TmdbSearchPageState extends State<_TmdbSearchPage> {
         setState(() {
           _items.addAll(result.items.where((i) => seen.add(i.dramaId)));
           _hasMore = result.hasMore;
+          // searchPage 跳過淨 person 頁，同步實際頁數續載。
+          _page = result.page;
         });
       }
     } catch (error) {
@@ -1147,10 +1189,18 @@ class _TmdbSearchPageState extends State<_TmdbSearchPage> {
         setState(() => _error = error);
       }
     } finally {
-      if (mounted) {
+      // 舊 generation 唔好熄新載入嘅 loading／觸發續載。
+      if (mounted && generation == _generation) {
         setState(() => _loading = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _maybeLoadMore();
+          if (!mounted || generation != _generation) return;
+          // 作品頁空但 hasMore（person 佔頁）：冇得碌觸發
+          // 續載，主動下一頁，唔好停喺「未找到作品」。
+          if (_tab == 0 && _items.isEmpty && _hasMore && _error == null) {
+            unawaited(_loadMore());
+          } else {
+            _maybeLoadMore();
+          }
         });
       }
     }
@@ -1277,6 +1327,7 @@ class _TmdbGenrePageState extends State<TmdbGenrePage> {
   var _page = 1;
   var _hasMore = false;
   var _loading = false;
+  var _generation = 0;
   Object? _error;
 
   String get _aspectKey => 'genre-${widget.mediaType}-${widget.genreId}';
@@ -1301,6 +1352,7 @@ class _TmdbGenrePageState extends State<TmdbGenrePage> {
   }
 
   Future<void> _reload() async {
+    _generation++;
     _page = 1;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _items.clear();
@@ -1314,7 +1366,9 @@ class _TmdbGenrePageState extends State<TmdbGenrePage> {
   }
 
   Future<void> _load({bool reset = false}) async {
-    if (_loading) return;
+    if (_loading && !reset) return;
+    final generation = reset ? ++_generation : _generation;
+    final page = _page;
     setState(() {
       _loading = true;
       _error = null;
@@ -1322,25 +1376,26 @@ class _TmdbGenrePageState extends State<TmdbGenrePage> {
     try {
       final result = await _client(widget.store).discover(
         mediaType: widget.mediaType,
-        page: _page,
+        page: page,
         genreId: '${widget.genreId}',
       );
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       final seen = _items.map((i) => i.dramaId).toSet();
       setState(() {
         _items.addAll(result.items.where((i) => seen.add(i.dramaId)));
         _hasMore = result.hasMore;
       });
     } catch (error) {
-      if (mounted) {
+      if (mounted && generation == _generation) {
         if (!reset && _page > 1) _page--;
         setState(() => _error = error);
       }
     } finally {
-      if (mounted) {
+      // 舊 generation 唔好熄新載入嘅 loading／觸發續載。
+      if (mounted && generation == _generation) {
         setState(() => _loading = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _maybeLoadMore();
+          if (mounted && generation == _generation) _maybeLoadMore();
         });
       }
     }
@@ -1442,6 +1497,18 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       final detail = await _client(
         widget.store,
       ).detail(widget.item.mediaType, widget.item.id);
+      // 舊收藏 category 自癒：詳情 genres 齊先回寫（genres
+      // 空代表未知，唔好將「动漫」降返做「剧集」）。
+      if (detail.item.genreIds.isNotEmpty) {
+        unawaited(
+          widget.store
+              .healFavoriteCategory(
+                detail.item.dramaId,
+                detail.item.followCategory,
+              )
+              .catchError((Object _) {}),
+        );
+      }
       if (mounted) setState(() => _detail = detail);
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -1565,7 +1632,10 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                     for (final (label, value) in <(String, String)>[
                       if (item.date.isNotEmpty) ('上映', item.date),
                       if ((_detail?.runtime ?? 0) > 0)
-                        ('时长', '${_detail!.runtime} ${zh('分钟')}'),
+                        (
+                          item.mediaType == 'tv' ? '单集时长' : '时长',
+                          '${_detail!.runtime} ${zh('分钟')}',
+                        ),
                       if (item.rating > 0)
                         (
                           '评分',
@@ -1620,7 +1690,10 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                               ),
                               Expanded(
                                 child: Text(
-                                  '${_detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}',
+                                  // 特別篇唔計入季數，分開講，
+                                  // 同季集列表行數對得返。
+                                  '${_detail!.regularSeasons > 0 ? _detail!.regularSeasons : _detail!.seasons} ${zh('季')} · ${_detail!.episodes} ${zh('集')}'
+                                  '${_detail!.hasSpecials ? ' · ${zh('特别篇')}${_detail!.specialEpisodes > 0 ? ' ${_detail!.specialEpisodes} ${zh('集')}' : ''}' : ''}',
                                 ),
                               ),
                               const Icon(Icons.chevron_right_rounded, size: 20),
@@ -2332,6 +2405,10 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
   var _total = 0;
   var _generation = 0;
 
+  /// 今次搜尋係咪完整（冇站源出錯／嚟自快取）：部分結果
+  /// 唔入 7 日快取，唔好缺咗嘅站源鎖死 7 日唔再查。
+  var _complete = false;
+
   List<SourceSite> get _sources => widget.store.sources
       .where((site) => !site.adult && site.onlineSearch && !site.tabOnly)
       .toList();
@@ -2373,7 +2450,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
                     Drama.fromJson(
                       Map<String, dynamic>.from(row['drama'] as Map),
                     ),
-                    episodeCount: (row['episodeCount'] as num?)?.toInt(),
+                    episodeCount: tmdbCachedEpisodeCount(row['episodeCount']),
                   ),
             ].where((row) => row.site.available).toList();
             _cache[cacheKey] = cached;
@@ -2381,6 +2458,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
         }
       }
       if (cached != null) {
+        _complete = true;
         setState(() {
           _results
             ..clear()
@@ -2393,6 +2471,7 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
         return;
       }
     }
+    _complete = false;
     setState(() {
       _results.clear();
       _searching = true;
@@ -2415,13 +2494,13 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
                 lane: 'tmdb-versions',
               )
               .timeout(const Duration(seconds: 12));
-          final hits = page.items.where((drama) {
-            final title = normalizeDramaTitle(drama.title);
-            return title.isNotEmpty &&
-                (title == wanted ||
-                    (wantedOriginal.isNotEmpty && title == wantedOriginal) ||
-                    title.contains(wanted));
-          });
+          final hits = page.items.where(
+            (drama) => tmdbVersionTitleMatches(
+              normalizeDramaTitle(drama.title),
+              wanted,
+              wantedOriginal,
+            ),
+          );
           if (mounted && generation == _generation && hits.isNotEmpty) {
             setState(() {
               for (final drama in hits) {
@@ -2440,7 +2519,8 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
 
     await Future.wait([for (var i = 0; i < 5; i++) worker()]);
     if (!mounted || generation != _generation) return;
-    if (errors == 0 || _results.isNotEmpty) {
+    _complete = errors == 0;
+    if (_complete) {
       _persist(cacheKey);
     }
     setState(() => _searching = false);
@@ -2458,7 +2538,8 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
             {
               'site': row.site.id,
               'drama': row.drama.toJson(),
-              if (row.episodeCount != null && row.episodeCount! > 0)
+              // -1 補唔到唔入快取，下次開再試。
+              if (row.episodeCount != null && row.episodeCount! >= 0)
                 'episodeCount': row.episodeCount,
             },
         ],
@@ -2488,21 +2569,18 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
           final detail = await repository
               .detail(row.drama)
               .timeout(const Duration(seconds: 60));
-          row.episodeCount = detail.episodes.isEmpty
-              ? -1
-              : detail.episodes.length;
+          row.episodeCount = detail.episodes.length;
         } catch (_) {
           row.episodeCount = -1;
         }
-        // 補到即 persist（未知唔入快取）：閂 sheet 中途都寫低，
-        // 下次開未知嗰啲會再查，唔鎖死 7 日。
-        if (generation == _generation) _persist(cacheKey);
         if (mounted && generation == _generation) setState(() {});
       }
     }
 
     await Future.wait([for (var i = 0; i < 4; i++) worker()]);
-    if (generation == _generation) _persist(cacheKey);
+    if (mounted && generation == _generation && _complete) {
+      _persist(cacheKey);
+    }
   }
 
   String _subtitle(_VersionRow row) {

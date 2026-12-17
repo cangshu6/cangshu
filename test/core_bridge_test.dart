@@ -70,8 +70,9 @@ void main() {
       await file.writeAsString('[]');
     }
     // 有實質資料先鎖定；冇資料嘅殘缺 marker 會自癒（首次安裝）。
-    await File(path.join(root.path, 'favorites.json'))
-        .writeAsString('[{"id":"hongguo:1","source":"hongguo"}]');
+    await File(
+      path.join(root.path, 'favorites.json'),
+    ).writeAsString('[{"id":"hongguo:1","source":"hongguo"}]');
     SharedPreferences.setMockInitialValues({});
     final store = await LocalStore.open(
       await SharedPreferences.getInstance(),
@@ -81,5 +82,40 @@ void main() {
     expect(store.locked, isTrue);
     final repository = NativeRepository()..access = store;
     await expectLater(repository.catalog('hongguo'), _failure('紀錄已鎖定'));
+  });
+
+  test('tmdb cover exempt only for official image host', () async {
+    expect(
+      tmdbCoverAllowed('tmdb', 'https://image.tmdb.org/t/p/w500/p.jpg'),
+      isTrue,
+    );
+    expect(tmdbCoverAllowed('tmdb', 'https://example.com/p.jpg'), isFalse);
+    expect(
+      tmdbCoverAllowed('tmdb', 'https://image.tmdb.org.evil.com/p.jpg'),
+      isFalse,
+    );
+    expect(
+      tmdbCoverAllowed('unknown', 'https://image.tmdb.org/t/p/w500/p.jpg'),
+      isFalse,
+    );
+    expect(
+      tmdbCoverAllowed('tmdb', 'http://image.tmdb.org/t/p/w500/p.jpg'),
+      isFalse,
+    );
+    final repository = NativeRepository(background: true);
+    final evil = Drama(
+      id: 'tmdb:movie:603',
+      source: 'tmdb',
+      title: 'x',
+      cover: 'https://example.com/p.jpg',
+    );
+    await expectLater(repository.cover(evil), _failure('當前版本不包含此站源'));
+    final good = Drama(
+      id: 'tmdb:movie:603',
+      source: 'tmdb',
+      title: 'x',
+      cover: 'https://image.tmdb.org/t/p/w500/p.jpg',
+    );
+    await expectLater(repository.detail(good), _failure('當前版本不包含此站源'));
   });
 }

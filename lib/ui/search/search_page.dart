@@ -27,6 +27,25 @@ import '../widgets/search_field.dart';
 import '../widgets/self_heal.dart';
 import '../widgets/status_view.dart';
 
+/// 搜尋選擇器可勾選站源：綠色模式唔出 adult 源、tabOnly 源唔出、
+/// 家族（MacCMS／模組）跟開頁源鎖死。開頁源本身永遠保留喺清單
+/// （就算俾上面規則過濾走）：scoped 搜尋預選開頁源，清單冇佢
+/// _pickedOrdered 就變空、搜尋冇源可用。
+List<SourceSite> searchPickerSources({
+  required List<SourceSite> sources,
+  required SourceSite current,
+  required bool showAdultContent,
+}) {
+  final listed = [
+    for (final site in sources)
+      if ((showAdultContent || !site.adult) &&
+          !site.tabOnly &&
+          site.macCms == current.macCms)
+        site,
+  ];
+  return [if (!listed.any((site) => site.id == current.id)) current, ...listed];
+}
+
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
@@ -153,9 +172,8 @@ class _SearchPageState extends State<SearchPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -294,18 +312,11 @@ class _SearchPageState extends State<SearchPage> {
   /// 家族跟開頁源鎖死：開頁源係 MacCMS 通用源（影視庫入口、
   /// MacCMS 詳情嘅標籤／換其他站源）就只列 MacCMS 源；開頁源
   /// 係模組源（發現／全域搜尋）就只列模組源，兩邊唔互通。
-  List<SourceSite> get _pickerSources {
-    final macOnly = _source.macCms;
-    return [
-      if (!widget.store.sources.any((site) => site.id == _source.id)) _source,
-      // 綠色模式（顯示成人內容關閉）：搜尋選擇器唔出 adult 源
-      for (final site in widget.store.sources)
-        if ((widget.store.showAdultContent || !site.adult) &&
-            !site.tabOnly &&
-            site.macCms == macOnly)
-          site,
-    ];
-  }
+  List<SourceSite> get _pickerSources => searchPickerSources(
+    sources: widget.store.sources,
+    current: _source,
+    showAdultContent: widget.store.showAdultContent,
+  );
 
   /// 勾選咗嘅站源 id，按站源清單次序排（唔存在嘅 id 略過）。
   List<String> get _pickedOrdered => [

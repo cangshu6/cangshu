@@ -40,10 +40,19 @@ class ActorCatalogPage extends StatefulWidget {
 class _ActorCatalogPageState extends State<ActorCatalogPage> {
   late final AppRepository _repository;
   late final DramaFeed _feed;
+  bool _started = false;
 
   @override
   void initState() {
     super.initState();
+    widget.store.addListener(_onStore);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
     _repository = AppScope.of(context).repository;
     _feed = DramaFeed(
       load: (page, force) => _repository.catalog(
@@ -54,7 +63,6 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
       ),
     )..addListener(_onFeed);
     unawaited(_feed.reload());
-    widget.store.addListener(_onStore);
   }
 
   void _onStore() {
@@ -68,9 +76,11 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
   @override
   void dispose() {
     widget.store.removeListener(_onStore);
-    _feed
-      ..removeListener(_onFeed)
-      ..dispose();
+    if (_started) {
+      _feed
+        ..removeListener(_onFeed)
+        ..dispose();
+    }
     super.dispose();
   }
 
@@ -96,7 +106,9 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
           CatalogDisplayToggle(
             value: widget.store.catalogDisplayMode,
             onChanged: (mode) => unawaited(
-              widget.store.setCatalogDisplayMode(mode).catchError((Object _) {}),
+              widget.store
+                  .setCatalogDisplayMode(mode)
+                  .catchError((Object _) {}),
             ),
           ),
         ],
@@ -121,7 +133,10 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
       }
       return StatusView(
         title: zh('暂无作品'),
+        message: zh('可以重试加载，或返回上一页。'),
         icon: Icons.movie_filter_outlined,
+        action: zh('重试'),
+        onAction: () => _feed.reload(force: true),
       );
     }
     final television = AppScope.of(context).television;
@@ -132,7 +147,12 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
         child: CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, television ? 16 : 8, inset, 0),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                television ? 16 : 8,
+                inset,
+                0,
+              ),
               sliver: DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
                 items: _feed.items,
@@ -144,7 +164,12 @@ class _ActorCatalogPageState extends State<ActorCatalogPage> {
               ),
             ),
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, 8, inset, television ? 27 : 16),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                8,
+                inset,
+                television ? 27 : 16,
+              ),
               sliver: SliverToBoxAdapter(child: FeedFooter(feed: _feed)),
             ),
           ],

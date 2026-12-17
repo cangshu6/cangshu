@@ -83,10 +83,19 @@ class _SeasonStripState extends State<SeasonStrip> {
 
   String _status(DramaSeason season, bool selected) {
     if (selected) return widget.currentStatus;
-    final watched = widget.store.watched(season.drama.id);
-    if (watched != null && !watched.finished) return '看至第${watched.episode}集';
+    final drama = season.drama;
+    final source = SourceSite.byId(drama.source);
+    final unit = drama.isNovelKind || (drama.kind.isEmpty && source.novel)
+        ? '章'
+        : drama.isComicKind || (drama.kind.isEmpty && source.comic)
+        ? '话'
+        : '集';
+    final watched = widget.store.watched(drama.id);
+    if (watched != null && !watched.finished) {
+      return zh('看至第${watched.episode}$unit');
+    }
     if (season.upcoming) return zh('待上线');
-    return season.drama.episodes > 0 ? '共 ${season.drama.episodes} 集' : '';
+    return drama.episodes > 0 ? zh('共 ${drama.episodes} $unit') : '';
   }
 
   void _openMenu() {
@@ -241,73 +250,73 @@ class _SeasonStripState extends State<SeasonStrip> {
           borderRadius: BorderRadius.circular(12),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: selected ? null : () => onSelected(season),
-          child: Container(
-            width: _cardWidth,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 3,
-              children: [
-                Row(
-                  spacing: 4,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        season.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: widget.metaSize,
-                          fontWeight: FontWeight.w700,
-                          color: foreground,
-                        ),
-                      ),
-                    ),
-                    if (selected)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.onPrimaryContainer.withValues(
-                            alpha: .14,
-                          ),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
+            borderRadius: BorderRadius.circular(12),
+            onTap: selected ? null : () => onSelected(season),
+            child: Container(
+              width: _cardWidth,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: 3,
+                children: [
+                  Row(
+                    spacing: 4,
+                    children: [
+                      Flexible(
                         child: Text(
-                          zh('当前'),
+                          season.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: widget.tagSize * .85,
-                            color: colors.onPrimaryContainer,
+                            fontSize: widget.metaSize,
+                            fontWeight: FontWeight.w700,
+                            color: foreground,
                           ),
                         ),
                       ),
-                  ],
-                ),
-                if (status.isNotEmpty)
-                  Text(
-                    status,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: widget.tagSize, color: muted),
+                      if (selected)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.onPrimaryContainer.withValues(
+                              alpha: .14,
+                            ),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            zh('当前'),
+                            style: TextStyle(
+                              fontSize: widget.tagSize * .85,
+                              color: colors.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                if (online != null)
-                  Text(
-                    online,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: widget.tagSize * .85,
-                      color: muted.withValues(alpha: .7),
+                  if (status.isNotEmpty)
+                    Text(
+                      status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: widget.tagSize, color: muted),
                     ),
-                  ),
-              ],
+                  if (online != null)
+                    Text(
+                      online,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: widget.tagSize * .85,
+                        color: muted.withValues(alpha: .7),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
           ),
         ),
       ),

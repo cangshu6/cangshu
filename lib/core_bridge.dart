@@ -408,7 +408,10 @@ abstract class AppRepository {
   Future<String> cover(Drama drama, {bool force = false});
   bool coverCached(Drama drama) => false;
   String? knownCover(Drama drama) => null;
-  Future<DramaDetail> detail(Drama drama);
+
+  /// [force] 跳過 90 秒詳情快取直接問核心（小說空章節重試用：
+  /// 快取入面嗰份正係冇章節嗰份，唔繞過重試永遠攞返同一份）。
+  Future<DramaDetail> detail(Drama drama, {bool force = false});
   Future<PlaybackPlan> resolve(
     Drama drama,
     Episode episode, {
@@ -464,6 +467,16 @@ abstract class AppRepository {
   /// 按需驗證（+210 第 9 項）：開模組目錄／詳情攞頁之前叫一次。
   /// 預設實作唔做嘢；NativeRepository 實作見下面。
   Future<void> ensureVerified(String source) async {}
+}
+
+/// TMDB 內建源唔入 SourceSite 清單，追劇頁封面要行核心
+/// cover 下載，授權閘唔可以一刀擋死。只豁免 TMDB 官方
+/// 圖床封面：source 冒充 tmdb 指向任意 URL／任意源照擋，
+/// detail／resolve 等其他動作唔豁免。
+bool tmdbCoverAllowed(String source, String cover) {
+  if (source != 'tmdb') return false;
+  final uri = Uri.tryParse(cover.trim());
+  return uri != null && uri.scheme == 'https' && uri.host == 'image.tmdb.org';
 }
 
 class NativeRepository extends AppRepository {
@@ -809,19 +822,17 @@ class NativeRepository extends AppRepository {
     }
   }
 
-  // 封面專用授權：TMDB 內建 tab 冇 SourceSite，收藏封面照准載；
-  // 其他 action 照舊經 _authorize 擋。
-  void _authorizeCover(String source) {
-    if (source == 'tmdb') {
-      if (access != null && (access!.locked || !access!.allowsSource(source))) {
+  void _authorize(
+    String source, {
+    bool download = false,
+    String coverUrl = '',
+  }) {
+    if (tmdbCoverAllowed(source, coverUrl)) {
+      if (access?.locked == true) {
         throw AppFailure(zh('没有此操作权限'));
       }
       return;
     }
-    _authorize(source);
-  }
-
-  void _authorize(String source, {bool download = false}) {
     if (!SourceSite.isAvailable(source)) {
       throw AppFailure(zh('当前版本不包含此站源'));
     }
@@ -1297,9 +1308,13 @@ class NativeRepository extends AppRepository {
       }.contains(action)) {
         _authorize(input['source'] as String);
       }
-      if ({
-            'cover',
-            'prepareCover',
+      if (action == 'cover' || action == 'prepareCover') {
+        final drama = input['drama'] as Map;
+        _authorize(
+          drama['source'] as String,
+          coverUrl: '${drama['cover'] ?? ''}',
+        );
+      } else if ({
             'detail',
             'seasons',
             'metadata',
@@ -1715,7 +1730,7 @@ class NativeRepository extends AppRepository {
     final key = '${drama.id}\u0000${drama.cover}';
     final known = force ? null : _coverPaths[key];
     if (known != null) {
-      _authorizeCover(drama.source);
+      _authorize(drama.source, coverUrl: drama.cover);
       if (await File(known).exists()) return known;
       _coverPaths.remove(key);
     }
@@ -1733,7 +1748,7 @@ class NativeRepository extends AppRepository {
       () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
       force: force,
     );
-    _authorizeCover(drama.source);
+    _authorize(drama.source, coverUrl: drama.cover);
     if (epoch != access?.profileEpoch) throw AppFailure(zh('数据已变更，请重新操作'));
     return _rememberCover(key, converted);
   }
@@ -1752,33 +1767,19 @@ class NativeRepository extends AppRepository {
   final _detailCache = <String, ({DramaDetail detail, DateTime at})>{};
 
   @override
-  Future<DramaDetail> detail(Drama drama) async {
+  Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
     final key = '${drama.source}\u0000${drama.id}';
     final cached = _detailCache[key];
-    if (cached != null &&
+    if (!force &&
+        cached != null &&
         DateTime.now().difference(cached.at) < _detailCacheTtl) {
       return cached.detail;
     }
     _detailCache.remove(key);
     await _awaitSource(drama.source);
-    var result = DramaDetail.fromJson(
+    final result = DramaDetail.fromJson(
       await _callRetryTimeout({'action': 'detail', 'drama': drama.toJson()}),
     );
-    // 詳情回傳冇 kind 時保留入口蓋章：收藏記錄先至有 kind，
-    // 追劇重開先路由得啱閱讀器／播放器。
-    if (result.drama.kind.isEmpty && drama.kind.isNotEmpty) {
-      result = DramaDetail(
-        result.drama.copyWith(
-          kind: drama.kind,
-          comic: drama.comic || result.drama.comic,
-          novel: drama.novel || result.drama.novel,
-        ),
-        result.episodes,
-        warning: result.warning,
-        seasons: result.seasons,
-        cast: result.cast,
-      );
-    }
     // 詳情冇劇照多數係限流跌後備嘅殘缺結果，唔好快取足
     // 90 秒令重入都冇劇照：只留約 4 秒，背景重試／重入
     // 好快攞返完整詳情。有劇照照舊 90 秒。

@@ -149,43 +149,49 @@ class ChipsGridSkeleton extends StatelessWidget {
   final double cellWidth;
   final int rows;
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final cols = columns > 0
-          ? columns
-          : math.max(
-              4,
-              ((constraints.maxWidth + gap) / (cellWidth + gap)).floor(),
-            );
-      final fit = constraints.hasBoundedHeight
-          ? math.max(
-              1,
-              ((constraints.maxHeight + gap) / (cellHeight + gap)).floor(),
-            )
-          : rows;
-      final count = math.min(rows, fit);
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: gap,
-        children: [
-          for (var r = 0; r < count; r++)
-            SizedBox(
-              height: cellHeight,
-              child: Row(
-                spacing: gap,
-                children: [
-                  for (var c = 0; c < cols; c++)
-                    Expanded(
-                      child: SkeletonBox(height: cellHeight, radius: radius),
-                    ),
-                ],
-              ),
-            ),
-        ],
-      );
-    },
+  Widget _grid(int cols, int count) => Column(
+    mainAxisSize: MainAxisSize.min,
+    spacing: gap,
+    children: [
+      for (var r = 0; r < count; r++)
+        SizedBox(
+          height: cellHeight,
+          child: Row(
+            spacing: gap,
+            children: [
+              for (var c = 0; c < cols; c++)
+                Expanded(
+                  child: SkeletonBox(height: cellHeight, radius: radius),
+                ),
+            ],
+          ),
+        ),
+    ],
   );
+
+  @override
+  Widget build(BuildContext context) {
+    // 列數已申報時唔用 LayoutBuilder：LayoutBuilder 唔支援
+    // intrinsic 尺寸，放入 SliverFillRemaining(hasScrollBody:false)
+    // 會俾佢查 intrinsic 高度而拋例外（手機詳情載入中集數空）。
+    // 固定列數＋行數嘅 Column/Row 本身 intrinsic 安全。
+    if (columns > 0) return _grid(columns, rows);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = math.max(
+          4,
+          ((constraints.maxWidth + gap) / (cellWidth + gap)).floor(),
+        );
+        final fit = constraints.hasBoundedHeight
+            ? math.max(
+                1,
+                ((constraints.maxHeight + gap) / (cellHeight + gap)).floor(),
+              )
+            : rows;
+        return _grid(cols, math.min(rows, fit));
+      },
+    );
+  }
 }
 
 /// 列表骨架：卡片形狀嘅行（標題行 + 資訊行 + 右側掣位）。
@@ -236,10 +242,7 @@ class SkeletonList extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const SkeletonLine(
-                                height: 20,
-                                widthFactor: .55,
-                              ),
+                              const SkeletonLine(height: 20, widthFactor: .55),
                               for (var m = 0; m < metaLines; m++) ...[
                                 const SizedBox(height: 6),
                                 SkeletonLine(

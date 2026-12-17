@@ -113,6 +113,12 @@ class PlaybackPreloader extends ChangeNotifier {
             _release(plan);
             continue;
           }
+          // 第二次解析返嚟仍然喺容差內就快過期：唔好照收，
+          // 唔係切集嗰陣好可能已經過期；放棄預載，切集再攞。
+          if (credentialStale) {
+            _release(plan);
+            throw AppFailure(zh('下一集播放凭证即将过期'));
+          }
           if (!expires.isAfter(_now())) {
             _release(plan);
             throw AppFailure(zh('下一集播放凭证即将过期'));

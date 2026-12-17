@@ -371,18 +371,36 @@ class _Loading extends StatelessWidget {
 }
 
 class _Note extends StatelessWidget {
-  const _Note(this.text);
+  const _Note(this.text, {this.onRetry});
   final String text;
+
+  /// 出錯提示嘅重試入口：冇佢用戶只可以離開頁面再入嚟。
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Text(
-      zh(text),
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
-        height: 1.6,
-      ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        Text(
+          zh(text),
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            height: 1.6,
+          ),
+        ),
+        if (onRetry case final retry?)
+          FocusRing(
+            radius: 20,
+            child: TextButton.icon(
+              onPressed: retry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(zh('重试')),
+            ),
+          ),
+      ],
     ),
   );
 }

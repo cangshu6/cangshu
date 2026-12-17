@@ -297,22 +297,22 @@ class _LivePageState extends State<LivePage> {
     child: HorizontalScrollArrows(
       controller: _sourceScroll,
       builder: (context, controller) => HorizontalScrollBar(
-      controller: controller,
-      child: ListView.separated(
         controller: controller,
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        itemCount: sources.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final source = sources[index];
-          return _Chip(
-            label: zh(source.name),
-            selected: source.id == _source?.id,
-            onTap: () => _selectSource(source),
-          );
-        },
-      ),
+        child: ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          itemCount: sources.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final source = sources[index];
+            return _Chip(
+              label: zh(source.name),
+              selected: source.id == _source?.id,
+              onTap: () => _selectSource(source),
+            );
+          },
+        ),
       ),
     ),
   );
@@ -322,30 +322,30 @@ class _LivePageState extends State<LivePage> {
     child: HorizontalScrollArrows(
       controller: _platformScroll,
       builder: (context, controller) => HorizontalScrollBar(
-      controller: controller,
-      child: ListView.separated(
         controller: controller,
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-        itemCount: _platforms.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          if (index == 0) {
+        child: ListView.separated(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          itemCount: _platforms.length + 1,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return _Chip(
+                label: zh('收藏 ${widget.store.favourites.length}'),
+                selected: _platform == _favouritesId,
+                onTap: () => _selectPlatform(_favouritesId),
+              );
+            }
+            final platform = _platforms[index - 1];
             return _Chip(
-              label: zh('收藏 ${widget.store.favourites.length}'),
-              selected: _platform == _favouritesId,
-              onTap: () => _selectPlatform(_favouritesId),
+              label: zh(platform.name),
+              badge: platform.count > 0 ? '${platform.count}' : null,
+              selected: platform.id == _platform,
+              onTap: () => _selectPlatform(platform.id),
             );
-          }
-          final platform = _platforms[index - 1];
-          return _Chip(
-            label: zh(platform.name),
-            badge: platform.count > 0 ? '${platform.count}' : null,
-            selected: platform.id == _platform,
-            onTap: () => _selectPlatform(platform.id),
-          );
-        },
-      ),
+          },
+        ),
       ),
     ),
   );
@@ -356,10 +356,23 @@ class _LivePageState extends State<LivePage> {
     }
     if (_channels.isEmpty) {
       final favourite = _platform == _favouritesId;
+      final platform = _platforms
+          .where((item) => item.id == _platform)
+          .firstOrNull;
       return StatusView(
         title: favourite ? zh('还没有收藏频道') : zh('该分类暂时没有频道'),
-        message: favourite ? zh('在播放页点收藏，之后可以在这里快速找到。') : zh('换个分类或稍后重试。'),
+        message: favourite ? zh('在播放页点收藏，之后可以在这里快速找到。') : zh('可以重试加载，或换个分类看看。'),
         icon: favourite ? Icons.star_border_rounded : Icons.tv_off_rounded,
+        // 收藏空係真空、唔係載入失敗，唔出重試掣；一般分類
+        // 空就俾重試（冇分類時重載成個源嘅分類清單）。
+        action: favourite ? null : zh('重试'),
+        onAction: favourite
+            ? null
+            : () => unawaited(
+                platform == null
+                    ? _loadPlatforms(force: true)
+                    : _loadChannels(platform),
+              ),
       );
     }
     return GridView.builder(
@@ -703,5 +716,3 @@ class LiveTabPage extends StatelessWidget {
     );
   }
 }
-
-

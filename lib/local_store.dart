@@ -37,6 +37,7 @@ const _searchCacheFile = 'searchCache.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
 const _themeStyles = {'classic', 'neon'};
+
 /// 設定選項顯示標籤：每次讀取都經 zh() 即時轉換，唔用 const 免鎖死語系。
 Map<String, String> get coverBlurLaunchModes => {
   'off': zh('关闭'),
@@ -87,10 +88,13 @@ const _backupFlags = {
   'tabBarMaccms',
   'tabBarLive',
   'tabBarFollow',
+  'tabBarTmdb',
   'tabBarJavbus',
+  'showAdultContent',
 };
 String get _blocked => zh('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');
-String get _unreadable => zh('读写本地记录时系统报错，已锁定访问，原有记录已保留。请稍后重新读取；反复出现时请查看日记里的报错内容。');
+String get _unreadable =>
+    zh('读写本地记录时系统报错，已锁定访问，原有记录已保留。请稍后重新读取；反复出现时请查看日记里的报错内容。');
 
 /// 舊多用戶佈局的 per-profile 檔案路徑（只供遷移/舊備份讀取）。
 String _legacyUserFile(String id, String name) => 'users/$id/$name.json';
@@ -222,10 +226,8 @@ class LocalStore extends ChangeNotifier {
     await _loadUser();
   }
 
-
   static bool _meaningfulRecord(Object? value) =>
-      value is String &&
-      !const {'', '[]', '{}', 'null'}.contains(value.trim());
+      value is String && !const {'', '[]', '{}', 'null'}.contains(value.trim());
 
   static bool _isLibraryKey(String key) {
     final base = key.split('.').last;
@@ -246,8 +248,7 @@ class LocalStore extends ChangeNotifier {
   /// 只有設定類殘留唔算，首次安裝可以自癒。
   bool _legacyHasLibraryData() {
     for (final key in preferences.getKeys()) {
-      if (_isLibraryKey(key) &&
-          _meaningfulRecord(preferences.get(key))) {
+      if (_isLibraryKey(key) && _meaningfulRecord(preferences.get(key))) {
         return true;
       }
     }
@@ -386,10 +387,7 @@ class LocalStore extends ChangeNotifier {
     var merged = await _readLegacyLibrary(active);
     for (final profile in profiles) {
       if (profile.id == active) continue;
-      merged = _mergeLibraries(
-        merged,
-        await _readLegacyLibrary(profile.id),
-      );
+      merged = _mergeLibraries(merged, await _readLegacyLibrary(profile.id));
     }
     await _writeLibraryFiles(merged);
     await _write(_usersFile, {
@@ -529,14 +527,12 @@ class LocalStore extends ChangeNotifier {
     for (final drama in other.favorites.values) {
       if (favorites.containsKey(drama.id)) continue;
       favorites[drama.id] = drama;
-      states[drama.id] =
-          other.states[drama.id] ?? FollowState.initial(drama);
+      states[drama.id] = other.states[drama.id] ?? FollowState.initial(drama);
     }
     final checks = Map.of(primary.checks);
     for (final entry in other.checks.entries) {
       final current = checks[entry.key];
-      if (current == null ||
-          entry.value.checkedAt.isAfter(current.checkedAt)) {
+      if (current == null || entry.value.checkedAt.isAfter(current.checkedAt)) {
         checks[entry.key] = entry.value;
       }
     }
@@ -570,8 +566,9 @@ class LocalStore extends ChangeNotifier {
     final searches = <String>[
       ..._list(userSettings['recentSearches']).whereType<String>(),
     ];
-    for (final value
-        in _list(other.userSettings['recentSearches']).whereType<String>()) {
+    for (final value in _list(
+      other.userSettings['recentSearches'],
+    ).whereType<String>()) {
       if (!searches.contains(value)) searches.add(value);
     }
     if (searches.isNotEmpty) {
@@ -757,8 +754,9 @@ class LocalStore extends ChangeNotifier {
         ? SyncState.fromJson(Map<String, dynamic>.from(stateRaw))
         : SyncState();
     if (_syncState.deviceId.isEmpty) {
-      _syncState.deviceId =
-          DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+      _syncState.deviceId = DateTime.now().microsecondsSinceEpoch.toRadixString(
+        16,
+      );
     }
     final originsRaw = await _readFile(_moduleOriginsFile);
     if (originsRaw is Map) {
@@ -922,7 +920,8 @@ class LocalStore extends ChangeNotifier {
       !locked &&
       // fix25：日本AV 內建源唔入 SourceSite 清單，收藏作品
       // 要認佢，唔係 toggleFavorite 靜默 no-op。
-      (source == 'javbus' || source == 'tmdb' ||
+      (source == 'javbus' ||
+          source == 'tmdb' ||
           SourceSite.isAvailable(source)) &&
       sourceEnabled(source);
   List<SourceSite> get sources {
@@ -951,19 +950,20 @@ class LocalStore extends ChangeNotifier {
   /// 探索頁可選的來源：申報了 live 的直播模組改由直播區進入，
   /// 唔喺探索頁來源清單重複出現（模組商店照舊列出）；MacCMS
   /// 通用源只喺影視庫分頁出現，唔入發現頁；收起嘅源亦唔出現
-  /// （搜尋仍可揀，見 [sources]）。
+  /// （搜尋仍可揀，見 [sources]）。綠色模式（成人內容關閉）下
+  /// adult 源唔入清單：當前源係 adult 時 [source] 自然跌返
+  /// 第一個可用源，發現頁目錄唔會照出成人源。
   List<SourceSite> get exploreSources => sources
       .where(
         (site) =>
+            (showAdultContent || !site.adult) &&
             !site.live &&
             !site.macCms &&
             !site.tabOnly &&
             !collapsedSources.contains(site.id),
       )
       .toList();
-  List<SourceSite> get permittedSources => [
-    if (!locked) ...SourceSite.values,
-  ];
+  List<SourceSite> get permittedSources => [if (!locked) ...SourceSite.values];
 
   bool sourceEnabled(String source) => switch (_settings['sourceSwitches']) {
     final Map switches when switches[source] is bool =>
@@ -1022,18 +1022,19 @@ class LocalStore extends ChangeNotifier {
   /// syncExcludedGlobalKeys）：{source: {verified, loginSaved}}，
   /// 值係 epoch 毫秒。登入與驗證中心用嚟顯示「已驗證 · 時間」同
   /// 模組查唔到登入狀態時嘅「已保存登入狀態」。
-  Map<String, Map<String, int>> get _authStatusAt => switch (_settings['authStatusAt']) {
-    final Map raw => {
-      for (final entry in raw.entries)
-        if (entry.key is String && entry.value is Map)
-          entry.key as String: {
-            for (final inner in (entry.value as Map).entries)
-              if (inner.key is String && inner.value is num)
-                inner.key as String: (inner.value as num).round(),
-          },
-    },
-    _ => const {},
-  };
+  Map<String, Map<String, int>> get _authStatusAt =>
+      switch (_settings['authStatusAt']) {
+        final Map raw => {
+          for (final entry in raw.entries)
+            if (entry.key is String && entry.value is Map)
+              entry.key as String: {
+                for (final inner in (entry.value as Map).entries)
+                  if (inner.key is String && inner.value is num)
+                    inner.key as String: (inner.value as num).round(),
+              },
+        },
+        _ => const {},
+      };
 
   DateTime? _authTime(String source, String kind) {
     final ms = _authStatusAt[source]?[kind];
@@ -1133,8 +1134,7 @@ class LocalStore extends ChangeNotifier {
     return age < _castAvatarNegativeTtl.inMilliseconds ? '' : null;
   }
 
-  Future<void> cacheCastAvatar(String name, String url,
-      {bool webdav = false}) {
+  Future<void> cacheCastAvatar(String name, String url, {bool webdav = false}) {
     if (name.trim().isEmpty) return Future<void>.value();
     final key = _castAvatarCacheKey(name, webdav: webdav);
     final value = url.isEmpty
@@ -1449,6 +1449,7 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['heroMode'];
     return heroModes.containsKey(value) ? value as String : 'featured';
   }
+
   bool get pureBlack => _flag('pureBlack', false);
   String get glassMode {
     final value = _settings['glassMode'];
@@ -1514,37 +1515,73 @@ class LocalStore extends ChangeNotifier {
       ?ActressFollow.fromJson(row),
   ];
 
-  Future<void> setActressFollows(List<ActressFollow> follows) =>
-      _userSetting('actressFollows', [
-        for (final follow in follows) follow.toJson(),
-      ]);
+  Future<void> setActressFollows(List<ActressFollow> follows) => _userSetting(
+    'actressFollows',
+    [for (final follow in follows) follow.toJson()],
+  );
+
+  // 追蹤清單所有寫入都喺 queue 入面讀最新清單先計，唔喺
+  // queue 外面影低舊清單再成份寫回：新作檢查查好耐，期間
+  // 用戶 toggle TMDB 演員，舊清單寫回會覆蓋嗰次 toggle。
+  Future<void> _writeActressFollows(List<ActressFollow> follows) async {
+    await _writeUserSettings({
+      ..._userSettings,
+      'actressFollows': [for (final follow in follows) follow.toJson()],
+    });
+    _notify();
+  }
 
   Future<void> toggleActressFollow({
     required String id,
     required String name,
     String avatar = '',
-  }) async {
-    final follows = actressFollows;
-    if (follows.any((follow) => follow.id == id)) {
-      await setActressFollows([
-        for (final follow in follows)
-          if (follow.id != id) follow,
-      ]);
-    } else {
-      await setActressFollows([
-        ...follows,
-        ActressFollow(id: id, name: name, avatar: avatar),
-      ]);
-    }
+  }) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      final follows = actressFollows;
+      await _writeActressFollows(
+        follows.any((follow) => follow.id == id)
+            ? [
+                for (final follow in follows)
+                  if (follow.id != id) follow,
+              ]
+            : [...follows, ActressFollow(id: id, name: name, avatar: avatar)],
+      );
+    });
   }
 
-  Future<void> markActressSeen(String id) async {
-    final follows = actressFollows;
-    if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
-    await setActressFollows([
-      for (final follow in follows)
-        follow.id == id ? markActressSeenFollow(follow) : follow,
-    ]);
+  Future<void> markActressSeen(String id) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) return;
+      final follows = actressFollows;
+      if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
+      await _writeActressFollows([
+        for (final follow in follows)
+          follow.id == id ? markActressSeenFollow(follow) : follow,
+      ]);
+    });
+  }
+
+  /// 日本AV新作檢查結果寫回：喺 queue 入面以最新清單合併
+  /// （見 mergeActressCheckResults），檢查期間嘅 toggle／
+  /// 標記已睇唔會俾舊 snapshot 覆蓋。
+  Future<void> applyActressCheckResults({
+    required List<ActressFollow> snapshot,
+    required Map<String, ActressFollow> checked,
+  }) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch || checked.isEmpty) return;
+      final current = actressFollows;
+      final merged = mergeActressCheckResults(current, snapshot, checked);
+      if (jsonEncode([for (final f in merged) f.toJson()]) ==
+          jsonEncode([for (final f in current) f.toJson()])) {
+        return;
+      }
+      await _writeActressFollows(merged);
+    });
   }
 
   /// 內置思源黑體：關閉改用系統原生字體。
@@ -1567,6 +1604,7 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['comicZoomRatio'];
     return value is num && value >= 0 && value <= 4 ? value.toDouble() : 0;
   }
+
   bool get blurCoversButton => _flag('blurCoversButton', false);
 
   /// 分頁專用「模糊限制級封面」開關：按分頁鍵（探索頁 'explore'、
@@ -1575,6 +1613,7 @@ class LocalStore extends ChangeNotifier {
     final tabs = _settings['blurAdultCoversTabs'];
     return tabs is Map && tabs[tab] == true;
   }
+
   String get blurCoversLaunch => switch (_settings['blurCoversLaunch']) {
     final String mode when coverBlurLaunchModes.containsKey(mode) => mode,
     _ => _flag('blurCoversOnLaunch', false) ? 'all' : 'off',
@@ -1639,9 +1678,7 @@ class LocalStore extends ChangeNotifier {
     return {
       for (final entry in raw.entries)
         if (entry.key is String && entry.value is Map)
-          entry.key as String: Map<String, dynamic>.from(
-            entry.value as Map,
-          ),
+          entry.key as String: Map<String, dynamic>.from(entry.value as Map),
     };
   }
 
@@ -1670,6 +1707,7 @@ class LocalStore extends ChangeNotifier {
         ? value as String
         : coverCardAspect;
   }
+
   bool get checkUpdates => _flag('checkUpdates', true);
 
   /// 背景自動驗證（+210，第 9 項按需為主）：開模組嗰陣自動驗證，
@@ -1820,13 +1858,8 @@ class LocalStore extends ChangeNotifier {
           syncGlobalSettingId(key),
           nowMs: _nowMs(),
         );
-      } else if (jsonEncode(oldSettings[key]) !=
-          jsonEncode(newSettings[key])) {
-        _syncMeta.touch(
-          'settings',
-          syncGlobalSettingId(key),
-          nowMs: _nowMs(),
-        );
+      } else if (jsonEncode(oldSettings[key]) != jsonEncode(newSettings[key])) {
+        _syncMeta.touch('settings', syncGlobalSettingId(key), nowMs: _nowMs());
       }
       if (key == 'sourceSwitches' || key == 'sourceOrder') {
         final ids = <String>{
@@ -1888,9 +1921,12 @@ class LocalStore extends ChangeNotifier {
         continue;
       }
       if (!newSettings.containsKey(key)) {
-        _syncMeta.tombstone('settings', syncUserSettingId(key), nowMs: _nowMs());
-      } else if (jsonEncode(oldSettings[key]) !=
-          jsonEncode(newSettings[key])) {
+        _syncMeta.tombstone(
+          'settings',
+          syncUserSettingId(key),
+          nowMs: _nowMs(),
+        );
+      } else if (jsonEncode(oldSettings[key]) != jsonEncode(newSettings[key])) {
         _syncMeta.touch('settings', syncUserSettingId(key), nowMs: _nowMs());
       }
     }
@@ -2073,14 +2109,13 @@ class LocalStore extends ChangeNotifier {
       : Future.value();
   Future<void> setAutoCleanCacheLimitMb(int value) =>
       autoCleanCacheLimits.containsKey(value)
-          ? _setting('autoCleanCacheLimitMb', value)
-          : Future.value();
+      ? _setting('autoCleanCacheLimitMb', value)
+      : Future.value();
   Future<void> setShowAdultContent(bool value) =>
       _setting('showAdultContent', value);
   Future<void> setTabBarShown(StowableTab tab, bool value) =>
       _setting(stowSettingKey(tab), value);
-  Future<void> setTabOrder(List<String> order) =>
-      _setting('tabOrder', order);
+  Future<void> setTabOrder(List<String> order) => _setting('tabOrder', order);
   Future<void> setUseBundledFont(bool value) =>
       _setting('useBundledFont', value);
   Future<void> setComicReadMode(String value) =>
@@ -2183,8 +2218,7 @@ class LocalStore extends ChangeNotifier {
       _setting('acceptedTerms', version);
   Future<void> setOnboardingSeenVersion(int version) =>
       _setting('onboardingVersion', version);
-  Future<void> setCoachSeen(CoachTip tip) =>
-      _setting(tip.settingsKey, true);
+  Future<void> setCoachSeen(CoachTip tip) => _setting(tip.settingsKey, true);
 
   /// 老用戶升級：教學同全部引導一次過標記睇過，唔騷擾。
   Future<void> markOnboardingSeenForExistingUser() => _queue(
@@ -2291,9 +2325,7 @@ class LocalStore extends ChangeNotifier {
         }
       }
     }
-    await _write(_historyFile, [
-      for (final entry in rows) entry.toJson(),
-    ]);
+    await _write(_historyFile, [for (final entry in rows) entry.toJson()]);
     _history
       ..clear()
       ..addEntries(rows.map((entry) => MapEntry(entry.drama.id, entry)));
@@ -2316,6 +2348,24 @@ class LocalStore extends ChangeNotifier {
       }
       await _saveStates(states);
       await _saveFavorites(entries);
+      _notify();
+    });
+  }
+
+  /// 已收藏項目 category 自癒：舊 TMDB 動漫收藏可能存咗
+  /// 「剧集」（收藏嗰陣冇 genre 資料），詳情載完知正確分類
+  /// 後回寫，追劇頁先入啱格。只改已存在項目嘅 category，
+  /// 唔新增、唔郁追劇狀態；相同就唔寫。
+  Future<void> healFavoriteCategory(String id, String category) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch || category.isEmpty) return;
+      final existing = _favorites[id];
+      if (existing == null || existing.category == category) return;
+      final merged = existing.merge(
+        Drama(id: id, source: existing.source, title: '', category: category),
+      );
+      await _saveFavorites(Map.of(_favorites)..[id] = merged);
       _notify();
     });
   }
@@ -2552,7 +2602,9 @@ class LocalStore extends ChangeNotifier {
       'tabBarMaccms': tabBarMaccms,
       'tabBarLive': tabBarLive,
       'tabBarFollow': tabBarFollow,
+      'tabBarTmdb': tabBarTmdb,
       'tabBarJavbus': tabBarJavbus,
+      'showAdultContent': showAdultContent,
       'tabOrder': tabOrder,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
@@ -2664,6 +2716,15 @@ class LocalStore extends ChangeNotifier {
         throw FormatException(zh('备份站源顺序无效'));
       }
     }
+    if (data['tabOrder'] case final Object order) {
+      if (order is! List ||
+          order.length > defaultTabOrder.length ||
+          order.any(
+            (name) => name is! String || !defaultTabOrder.contains(name),
+          )) {
+        throw FormatException(zh('备份分頁顺序无效'));
+      }
+    }
     if (data['modules'] case final Object modules) {
       if (modules is! List ||
           modules.length > 100 ||
@@ -2714,9 +2775,7 @@ class LocalStore extends ChangeNotifier {
     );
     final searches = library['recentSearches'] as List? ?? [];
     if (searches.length > 20 ||
-        searches.any(
-          (value) => value is! String || value.runes.length > 80,
-        )) {
+        searches.any((value) => value is! String || value.runes.length > 80)) {
       throw FormatException(zh('备份搜索记录无效'));
     }
     final savedTags = library['favoriteTags'] as List? ?? [];
@@ -2724,9 +2783,7 @@ class LocalStore extends ChangeNotifier {
       throw FormatException(zh('备份收藏标签过多'));
     }
     for (final row in savedTags) {
-      final item = FavoriteTag.fromJson(
-        Map<String, dynamic>.from(row as Map),
-      );
+      final item = FavoriteTag.fromJson(Map<String, dynamic>.from(row as Map));
       if (item.source.isEmpty ||
           !validSourceId(item.source) ||
           item.tag.isEmpty ||
@@ -2797,9 +2854,11 @@ class LocalStore extends ChangeNotifier {
         if (data['themeStyle'] case final String style
             when _themeStyles.contains(style))
           'themeStyle': style,
-        if (data['glassMode'] case final String gm when glassModes.containsKey(gm))
+        if (data['glassMode'] case final String gm
+            when glassModes.containsKey(gm))
           'glassMode': gm,
-        if (data['heroMode'] case final String hm when heroModes.containsKey(hm))
+        if (data['heroMode'] case final String hm
+            when heroModes.containsKey(hm))
           'heroMode': hm,
         if (data['autoCleanCacheLimitMb'] case final num limit
             when autoCleanCacheLimits.containsKey(limit.toInt()))
@@ -2815,6 +2874,7 @@ class LocalStore extends ChangeNotifier {
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
+        if (data['tabOrder'] case final List order) 'tabOrder': order,
         if (data['pinnedSources'] case final List pinned)
           'pinnedSources': pinned,
         if (data['blurCoversLaunch'] case final String mode)
@@ -2911,8 +2971,7 @@ class LocalStore extends ChangeNotifier {
   /// 卸載唔清記錄：該源的追劇/歷史記錄之後仍可按原來源判斷
   /// 可唔可以同步；重新安裝會覆寫。
   Future<void> recordModuleOrigin(String id, String origin) => _queue(() async {
-    if (id.isEmpty ||
-        !const {'store', 'builtin', 'local'}.contains(origin)) {
+    if (id.isEmpty || !const {'store', 'builtin', 'local'}.contains(origin)) {
       return;
     }
     if (_moduleOrigins[id] == origin) return;
@@ -3018,17 +3077,19 @@ class LocalStore extends ChangeNotifier {
             'tracking' => switch (_favorites[id]) {
               final Drama drama => {
                 'drama': drama.toJson(),
-                'state': _followStates[id]?.toJson() ??
+                'state':
+                    _followStates[id]?.toJson() ??
                     FollowState.initial(drama).toJson(),
               },
               _ => null,
             },
             'history' => _history[id]?.toJson(),
             'favorites' => switch (parseSyncFavoriteId(id)) {
-              final parsed? => _librarySite[parsed.source]
-                  ?.where((drama) => drama.id == parsed.dramaId)
-                  .firstOrNull
-                  ?.toJson(),
+              final parsed? =>
+                _librarySite[parsed.source]
+                    ?.where((drama) => drama.id == parsed.dramaId)
+                    .firstOrNull
+                    ?.toJson(),
               _ => null,
             },
             'settings' => _settingPayload(id),
@@ -3066,10 +3127,13 @@ class LocalStore extends ChangeNotifier {
       'global' => _settings[parsed.key],
       'user' => _userSettings[parsed.key],
       'moduleSetting' => moduleSettingsMap[parsed.source]?[parsed.sub],
-      'favoriteTag' => _allStoredFavoriteTags()
-          .where((tag) => tag.source == parsed.source && tag.tag == parsed.sub)
-          .firstOrNull
-          ?.toJson(),
+      'favoriteTag' =>
+        _allStoredFavoriteTags()
+            .where(
+              (tag) => tag.source == parsed.source && tag.tag == parsed.sub,
+            )
+            .firstOrNull
+            ?.toJson(),
       _ => null,
     };
   }
@@ -3127,8 +3191,7 @@ class LocalStore extends ChangeNotifier {
                   );
                   if (drama.id.isEmpty) break;
                   final previous = favorites[drama.id];
-                  favorites[drama.id] =
-                      previous?.merge(drama) ?? drama;
+                  favorites[drama.id] = previous?.merge(drama) ?? drama;
                   favoritesChanged = true;
                   if (map['state'] is Map) {
                     states[drama.id] = FollowState.fromJson(

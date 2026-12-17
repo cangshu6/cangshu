@@ -46,6 +46,7 @@ class FolderPage extends StatefulWidget {
 class _FolderPageState extends State<FolderPage> {
   late final AppRepository _repository;
   late final DramaFeed _feed;
+  bool _started = false;
 
   /// 目錄項目 sourceId "folder:<id>" 剝走前綴；冇前綴就照用。
   static String folderIdOf(Drama drama) {
@@ -59,6 +60,15 @@ class _FolderPageState extends State<FolderPage> {
   @override
   void initState() {
     super.initState();
+    // 顯示方式切換要即時重繪本頁（LocalStore 通知）。
+    widget.store.addListener(_onStore);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
     _repository = AppScope.of(context).repository;
     final folderId = folderIdOf(widget.folder);
     _feed = DramaFeed(
@@ -71,8 +81,6 @@ class _FolderPageState extends State<FolderPage> {
       ),
     )..addListener(_onFeed);
     unawaited(_feed.reload());
-    // 顯示方式切換要即時重繪本頁（LocalStore 通知）。
-    widget.store.addListener(_onStore);
   }
 
   void _onStore() {
@@ -86,9 +94,11 @@ class _FolderPageState extends State<FolderPage> {
   @override
   void dispose() {
     widget.store.removeListener(_onStore);
-    _feed
-      ..removeListener(_onFeed)
-      ..dispose();
+    if (_started) {
+      _feed
+        ..removeListener(_onFeed)
+        ..dispose();
+    }
     super.dispose();
   }
 
@@ -125,7 +135,9 @@ class _FolderPageState extends State<FolderPage> {
           CatalogDisplayToggle(
             value: widget.store.catalogDisplayMode,
             onChanged: (mode) => unawaited(
-              widget.store.setCatalogDisplayMode(mode).catchError((Object _) {}),
+              widget.store
+                  .setCatalogDisplayMode(mode)
+                  .catchError((Object _) {}),
             ),
           ),
         ],
@@ -150,7 +162,10 @@ class _FolderPageState extends State<FolderPage> {
       }
       return StatusView(
         title: zh('文件夹是空的'),
+        message: zh('可以重试加载，或返回上一层。'),
         icon: Icons.folder_off_outlined,
+        action: zh('重试'),
+        onAction: () => _feed.reload(force: true),
       );
     }
     final television = AppScope.of(context).television;
@@ -161,7 +176,12 @@ class _FolderPageState extends State<FolderPage> {
         child: CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, television ? 16 : 8, inset, 0),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                television ? 16 : 8,
+                inset,
+                0,
+              ),
               sliver: DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
                 items: _feed.items,
@@ -176,7 +196,12 @@ class _FolderPageState extends State<FolderPage> {
               ),
             ),
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, 8, inset, television ? 27 : 16),
+              padding: EdgeInsets.fromLTRB(
+                inset,
+                8,
+                inset,
+                television ? 27 : 16,
+              ),
               sliver: SliverToBoxAdapter(child: FeedFooter(feed: _feed)),
             ),
           ],

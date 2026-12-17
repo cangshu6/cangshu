@@ -167,8 +167,7 @@ class ExplorePageState extends State<ExplorePage> {
     // 會自動退避重試，唔使重開 App。錯誤明確要求登入、或者
     // 分類成功回空（無錯誤）先行下面登入判定。
     final categoriesError = explore.categoriesError;
-    if (categoriesError.isNotEmpty &&
-        !isLoginRequiredError(categoriesError)) {
+    if (categoriesError.isNotEmpty && !isLoginRequiredError(categoriesError)) {
       return _plainEmptyState(explore, source);
     }
     final repository = AppScope.of(context).repository;
@@ -187,8 +186,7 @@ class ExplorePageState extends State<ExplorePage> {
         if (done) {
           // 登入狀態剛保存（登入頁返回後 store 通知重建）：自動
           // 重載分類一次，鍵守衛避免重複觸發。
-          final key =
-              '${source.id}|${savedAt?.millisecondsSinceEpoch ?? 'in'}';
+          final key = '${source.id}|${savedAt?.millisecondsSinceEpoch ?? 'in'}';
           if (key != _loginReloadKey) {
             _loginReloadKey = key;
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -211,16 +209,15 @@ class ExplorePageState extends State<ExplorePage> {
     );
   }
 
-  Widget _plainEmptyState(ExploreFeed explore, SourceSite source) =>
-      StatusView(
-        title: '暂无分类',
-        message: explore.categoriesError.isNotEmpty
-            ? '「${source.displayName}」${explore.categoriesError}'
-            : '「${source.displayName}」暂未返回内容分类，请稍后重试。',
-        icon: Icons.category_outlined,
-        action: '刷新',
-        onAction: () => unawaited(explore.refresh()),
-      );
+  Widget _plainEmptyState(ExploreFeed explore, SourceSite source) => StatusView(
+    title: '暂无分类',
+    message: explore.categoriesError.isNotEmpty
+        ? '「${source.displayName}」${explore.categoriesError}'
+        : '「${source.displayName}」暂未返回内容分类，请稍后重试。',
+    icon: Icons.category_outlined,
+    action: '刷新',
+    onAction: () => unawaited(explore.refresh()),
+  );
 
   /// 登入提示的登入掣：跟模組申報的登入方式出返對應入口（同
   /// 登入與驗證中心 _LoginCard 一致）。保存成功後清登入狀態
@@ -332,7 +329,10 @@ class ExplorePageState extends State<ExplorePage> {
     final value = await showChoicePanel<String>(
       context: anchor,
       title: zh('全部分类'),
-      options: [for (final tab in explore.tabs) ChoiceOption(tab.id, zhContent(tab.name))],
+      options: [
+        for (final tab in explore.tabs)
+          ChoiceOption(tab.id, zhContent(tab.name)),
+      ],
       selected: explore.tab.id,
       grid: ChoiceGrid.categories,
     );
@@ -392,9 +392,7 @@ class ExplorePageState extends State<ExplorePage> {
               icon: blur.mode != CoverBlur.off
                   ? Icons.visibility_off_rounded
                   : Icons.visibility_rounded,
-              tooltip: blur.mode != CoverBlur.off
-                  ? zh('显示封面')
-                  : zh('模糊封面'),
+              tooltip: blur.mode != CoverBlur.off ? zh('显示封面') : zh('模糊封面'),
               onPressed: blur.onToggle,
             ),
       ],
@@ -412,7 +410,9 @@ class ExplorePageState extends State<ExplorePage> {
           CatalogDisplayToggle(
             value: widget.store.catalogDisplayMode,
             onChanged: (mode) => unawaited(
-              widget.store.setCatalogDisplayMode(mode).catchError((Object _) {}),
+              widget.store
+                  .setCatalogDisplayMode(mode)
+                  .catchError((Object _) {}),
             ),
           ),
         if (desktop)
@@ -527,7 +527,8 @@ class ExplorePageState extends State<ExplorePage> {
         child: CategoryTabs<String>(
           key: _tabsKey,
           options: [
-            for (final tab in explore.tabs) ChoiceOption(tab.id, zhContent(tab.name)),
+            for (final tab in explore.tabs)
+              ChoiceOption(tab.id, zhContent(tab.name)),
           ],
           selected: explore.tab.id,
           pager: _paged && !source.shortVideo ? _pagerFor(explore) : null,
@@ -545,14 +546,14 @@ class ExplorePageState extends State<ExplorePage> {
                 if (!television)
                   // 錯誤／空狀態時站源列必須常駐可見：HideOnScroll 喺
                   // 冇得捲嘅狀態頁收埋咗就冇辦法換源，會變死胡同。
-                if ((explore.feed?.error.isNotEmpty ?? false) ||
-                    (explore.feed?.items.isEmpty ?? false))
-                  _sourceBar(explore, source, desktop: desktop)
-                else
-                  HideOnScroll(
-                    alignment: Alignment.bottomCenter,
-                    child: _sourceBar(explore, source, desktop: desktop),
-                  ),
+                  if ((explore.feed?.error.isNotEmpty ?? false) ||
+                      (explore.feed?.items.isEmpty ?? false))
+                    _sourceBar(explore, source, desktop: desktop)
+                  else
+                    HideOnScroll(
+                      alignment: Alignment.bottomCenter,
+                      child: _sourceBar(explore, source, desktop: desktop),
+                    ),
                 if (!television || (explore.feed?.items.isEmpty ?? true)) tabs,
                 Expanded(
                   child: source.shortVideo
@@ -720,6 +721,7 @@ class ExplorePageState extends State<ExplorePage> {
           feed,
           inset,
           widget.store.coverCardAspectFor(explore.source?.id ?? '', tab.id),
+          tab,
         ),
       );
     } else {
@@ -766,7 +768,12 @@ class ExplorePageState extends State<ExplorePage> {
     );
   }
 
-  Widget _status(DramaFeed feed, double inset, String coverAspect) {
+  Widget _status(
+    DramaFeed feed,
+    double inset,
+    String coverAspect,
+    CatalogCategory tab,
+  ) {
     if (feed.loading) {
       final desktop = AppScope.formFactorOf(context) == FormFactor.window;
       return DramaGridSkeleton(
@@ -787,9 +794,15 @@ class ExplorePageState extends State<ExplorePage> {
         onRetry: () => feed.reload(force: true),
       );
     }
+    final source = _explore?.source;
     return StatusView(
       key: const ValueKey('empty'),
-      title: '这里还没有剧',
+      title: catalogEmptyTitle(
+        kind: tab.kind,
+        comic: source?.comic ?? false,
+        novel: source?.novel ?? false,
+        image: source?.image ?? false,
+      ),
       message: '换一个分类看看',
       icon: Icons.inbox_outlined,
       action: '刷新',
@@ -987,3 +1000,25 @@ class _CategoryPageState extends State<_CategoryPage> {
   @override
   Widget build(BuildContext context) => widget.builder(context, this);
 }
+
+/// 目錄空狀態文案按內容類型分：分類申報 kind 優先，冇申報先
+/// 跟站源級 novel／image／comic；影片／未知維持「剧」。
+String catalogEmptyTitle({
+  required String kind,
+  bool comic = false,
+  bool novel = false,
+  bool image = false,
+}) => switch (kind) {
+  'novel' => '这里还没有小说',
+  'image' => '这里还没有图片',
+  'comic' => '这里还没有漫画',
+  'video' => '这里还没有剧',
+  _ =>
+    novel
+        ? '这里还没有小说'
+        : image
+        ? '这里还没有图片'
+        : comic
+        ? '这里还没有漫画'
+        : '这里还没有剧',
+};

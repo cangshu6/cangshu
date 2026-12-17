@@ -61,4 +61,44 @@ void main() {
     expect(store.following(ongoing.id)?.newEpisodes, 10);
     expect(store.following(finished.id)?.hasUpdates, isFalse);
   });
+
+  test('tmdb follow caption is category and score, not watch state', () {
+    expect(
+      tmdbFollowCaption(
+        Drama(
+          id: 'tmdb:tv:1',
+          source: 'tmdb',
+          title: '剧',
+          category: '剧集',
+          score: '8.7',
+        ),
+      ),
+      '剧集 · ★ 8.7',
+    );
+    expect(
+      tmdbFollowCaption(
+        Drama(id: 'tmdb:movie:2', source: 'tmdb', title: '片', category: '电影'),
+      ),
+      '电影',
+    );
+  });
+
+  test('update check skips tmdb favorites', () async {
+    final store = await openStore();
+    final repository = FakeRepository();
+    final tmdb = Drama(
+      id: 'tmdb:movie:603',
+      source: 'tmdb',
+      title: '黑客帝国',
+      cover: 'https://image.tmdb.org/t/p/w500/p.jpg',
+      category: '电影',
+    );
+    await store.toggleFavorite(tmdb);
+    expect(store.favorites.map((e) => e.id), contains(tmdb.id));
+    final updater = FollowUpdater(repository, store);
+    addTearDown(updater.dispose);
+    await updater.run();
+    expect(repository.detailRequests, 0);
+    expect(store.followChecks.containsKey(tmdb.id), isFalse);
+  });
 }

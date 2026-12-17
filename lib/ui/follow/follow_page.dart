@@ -10,6 +10,7 @@ import '../../models.dart';
 import '../../source_modules.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
+import '../cover_blur.dart';
 import '../detail/detail_page.dart';
 import '../history/history_page.dart';
 import '../../javbus.dart';
@@ -276,7 +277,17 @@ class _FollowPageState extends State<FollowPage> {
 
   void _openTag(FavoriteTag item) {
     final site = SourceSite.byId(item.source);
-    if (!site.onlineSearch || !widget.store.allowsSource(site.id)) return;
+    if (!site.onlineSearch || !widget.store.allowsSource(site.id)) {
+      // 收藏 tag 撳落去冇反應好易以為死掣：講明係站源唔支援
+      // 按標籤搜尋，定係站源而家唔可用（停用／未解鎖／已移除）。
+      final message = !site.onlineSearch
+          ? '「${site.displayName}」不支持按标签搜索，无法打开该收藏标签。'
+          : '「${site.displayName}」当前不可用（可能已停用或未解锁），无法打开该收藏标签。';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(persist: false, content: Text(zh(message))));
+      return;
+    }
     openPage<void>(
       context,
       (_) => SearchPage(
@@ -2026,8 +2037,12 @@ class _FollowPageState extends State<FollowPage> {
     final watch = widget.store.watched(drama.id);
     final state = widget.store.following(drama.id);
     final total = drama.episodes;
+    final isTmdb = drama.source == 'tmdb';
     final String caption;
-    if (watch == null) {
+    if (isTmdb) {
+      // TMDB 卡跟 TMDB tab 一致：分類／評分，唔出假「未观看」。
+      caption = tmdbFollowCaption(drama);
+    } else if (watch == null) {
       caption = total > 0 ? zh('未观看 · 共 $total 集') : zh('未观看');
     } else if (total > 0 && watch.episode >= total && watch.finished) {
       caption = zh('已看完');
@@ -2037,15 +2052,20 @@ class _FollowPageState extends State<FollowPage> {
           ? long
           : zh('看到第 ${watch.episode} 集');
     }
-    return ProgressPoster(
+    final poster = ProgressPoster(
       drama: drama,
       width: width,
       coverAspect: widget.store.coverCardAspect,
       focusNode: focusNode,
-      progress: watch != null && total > 0 ? watch.episode / total : 0,
+      progress: isTmdb
+          ? null
+          : watch != null && total > 0
+          ? watch.episode / total
+          : 0,
       caption: caption,
-      tag: drama.source == 'tmdb' ? 'TMDB' : SourceSite.byId(drama.source).name,
-      badge: state != null && state.hasUpdates
+      // TMDB 唔入 SourceSite，byId fallback 會出細楷 'tmdb'。
+      tag: isTmdb ? 'TMDB' : SourceSite.byId(drama.source).name,
+      badge: !isTmdb && state != null && state.hasUpdates
           ? zh('${state.newEpisodes} 集更新')
           : null,
       selected: selection?.contains(drama.id),
@@ -2053,6 +2073,16 @@ class _FollowPageState extends State<FollowPage> {
       onMore: selection == null
           ? () => setState(() => _selection = {drama.id})
           : null,
+    );
+    if (!isTmdb) return poster;
+    // TMDB tab 眼仔模糊開咗，追劇 TMDB 卡跟住模糊，唔好
+    // 一邊模糊一邊清。開關喺 TMDB tab，呢度淨跟設定。
+    return CoverBlurScope(
+      mode: CoverBlur.all,
+      enabled: widget.store.blurAdultCoversFor('tmdb'),
+      everywhere: true,
+      onToggle: () {},
+      child: poster,
     );
   }
 

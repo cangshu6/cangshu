@@ -26,10 +26,7 @@ class SyncAccountView extends StatelessWidget {
   Widget build(BuildContext context) {
     final engine = AppScope.of(context).syncEngine;
     if (engine == null) {
-      return SettingsTile(
-        title: '账号同步',
-        subtitle: '同步引擎未就绪，请重启应用',
-      );
+      return SettingsTile(title: '账号同步', subtitle: '同步引擎未就绪，请重启应用');
     }
     return ListenableBuilder(
       listenable: Listenable.merge([store, engine]),
@@ -336,7 +333,7 @@ class _LoggedInState extends State<_LoggedIn> {
             SettingsTile(
               icon: Icons.person_rounded,
               title: username,
-              subtitle: state.adultUnlocked ? zh('赞助状态：已赞助') : zh('赞助状态：未赞助'),
+              subtitle: state.showsSponsored ? zh('赞助状态：已赞助') : zh('赞助状态：未赞助'),
             ),
             // 試用期內顯示剩餘日數（經 SettingsTile 內部 zh() 跟繁簡）；
             // 到期後 / 冇試用資料唔顯示。
@@ -346,7 +343,7 @@ class _LoggedInState extends State<_LoggedIn> {
                 title: '试用期',
                 subtitle: '试用期剩余 ${trial.daysLeft} 天',
               ),
-            if (!state.adultUnlocked)
+            if (state.showRedeemEntry)
               SettingsTile(
                 title: zh('输入赞助码'),
                 subtitle: zh('兑换后此账号在所有装置上都可解锁限制级站源'),
@@ -358,7 +355,7 @@ class _LoggedInState extends State<_LoggedIn> {
             SettingsTile(
               icon: Icons.telegram,
               title: zh('Telegram 赞助/找回密码'),
-              subtitle: state.adultUnlocked
+              subtitle: state.showsSponsored
                   ? zh('忘记密码可在 bot 使用 /reset 自助重设')
                   : zh('在 Telegram 赞助后即时取得赞助码'),
               onTap: () => openSponsorBot(context),
@@ -378,9 +375,7 @@ class _LoggedInState extends State<_LoggedIn> {
             ),
             SettingsTile(
               title: '上次同步',
-              subtitle: engine.busy
-                  ? '正在同步…'
-                  : _formatTime(state.lastSyncAt),
+              subtitle: engine.busy ? '正在同步…' : _formatTime(state.lastSyncAt),
               trailing: engine.busy
                   ? const SizedBox.square(
                       dimension: 20,
@@ -427,9 +422,8 @@ class _LoggedInState extends State<_LoggedIn> {
     if (!unlocked) return;
     await widget.engine.refreshEntitlements();
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(zh('已解鎖限制級站源'))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(zh('已解鎖限制級站源'))));
     }
   }
 

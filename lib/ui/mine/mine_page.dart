@@ -28,7 +28,6 @@ class MinePage extends StatelessWidget {
     required this.entryFocus,
     required this.onExitUp,
     required this.onOpenTab,
-    this.liveAvailable = true,
   });
   final LocalStore store;
   final DownloadOverview downloads;
@@ -40,10 +39,6 @@ class MinePage extends StatelessWidget {
   /// 開收納 tab：交 shell 切換分頁（保留底部 bar／側欄），
   /// 唔好 push 全屏頁蓋走導航，否則 tab 根頁冇返回掣會卡死。
   final ValueChanged<AppTab> onOpenTab;
-
-  /// 直播探測結果（shell 傳入）：唔可用時收納入口唔出，
-  /// 同 shell 切換守衛一致，唔好出死入口撳落靜默冇反應。
-  final bool liveAvailable;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -107,7 +102,7 @@ class MinePage extends StatelessWidget {
     );
     add(
       StowableTab.live,
-      available: liveAvailable,
+      available: true,
       icon: Icons.live_tv_outlined,
       title: '直播',
       onTap: () => onOpenTab(AppTab.live),
@@ -256,6 +251,15 @@ class MinePage extends StatelessWidget {
                   onTap: () => openSyncAccount(context, store),
                 ),
               ),
+              if (store.canDownload)
+                Expanded(
+                  child: _TelevisionEntry(
+                    icon: Icons.download_rounded,
+                    title: '下载',
+                    subtitle: '查看与管理下载',
+                    onTap: () => _openDownloads(context),
+                  ),
+                ),
               Expanded(
                 child: _TelevisionEntry(
                   icon: Icons.extension_outlined,

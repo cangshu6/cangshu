@@ -80,8 +80,15 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
   List<Episode>? _epubEpisodes;
   Map<int, NovelChapter>? _epubChapters;
 
-  /// EPUB 展開後嘅分集，否則就係傳入嘅分集。
-  List<Episode> get _episodes => _epubEpisodes ?? widget.episodes;
+  /// 空章節重試時重新向站源攞詳情得到嘅分集。
+  List<Episode>? _reloadedEpisodes;
+  bool _retryingEmpty = false;
+  String? _emptyError;
+
+  /// EPUB 展開後嘅分集；空章節重試攞到新分集用新嘅；否則
+  /// 就係傳入嘅分集。
+  List<Episode> get _episodes =>
+      _epubEpisodes ?? _reloadedEpisodes ?? widget.episodes;
 
   static bool _isEpub(Episode episode) =>
       episode.fileUrl.toLowerCase().split('?').first.endsWith('.epub');
@@ -145,16 +152,13 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
         };
         _epubEpisodes = [
           for (var i = 0; i < book.chapters.length; i++)
-            Episode(
-              {
-                'id': 'epub:${i + 1}',
-                'title': book.chapters[i].title,
-                'currentEpisode': i + 1,
-              },
-              i + 1,
-            ),
+            Episode({
+              'id': 'epub:${i + 1}',
+              'title': book.chapters[i].title,
+              'currentEpisode': i + 1,
+            }, i + 1),
         ];
-        if (widget.resume) {
+        if (widget.resume && _epubEpisodes!.isNotEmpty) {
           final watch = widget.store.watched(widget.drama.id);
           if (watch != null) {
             _chapterIndex = (watch.episode - 1).clamp(
@@ -196,7 +200,55 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     super.dispose();
   }
 
+  /// 空章節重試：EPUB 重新下載展開；普通小說重新向站源攞
+  /// 詳情分集（傳入嗰陣冇章節可能係站源當時回空）。
+  Future<void> _retryEmpty() async {
+    if (_retryingEmpty) return;
+    setState(() {
+      _retryingEmpty = true;
+      _emptyError = null;
+    });
+    try {
+      if (widget.episodes.isNotEmpty && _isEpub(widget.episodes.first)) {
+        _epubEpisodes = null;
+        _epubChapters = null;
+        final ok = await _expandEpub();
+        if (!mounted) return;
+        if (ok && _episodes.isNotEmpty) {
+          _chapterIndex = _chapterIndex.clamp(0, _episodes.length - 1);
+          await _loadChapter(resume: widget.resume);
+        } else {
+          setState(() => _emptyError = _error ?? zh('仍未取得章节，请稍后重试。'));
+        }
+        return;
+      }
+      // force 繞過 90 秒詳情快取：快取嗰份正係冇章節嗰份。
+      final detail = await AppScope.of(
+        context,
+      ).repository.detail(widget.drama, force: true);
+      if (!mounted) return;
+      if (detail.episodes.isEmpty) {
+        setState(() => _emptyError = zh('站源仍未返回章节，请稍后重试。'));
+        return;
+      }
+      setState(() {
+        _reloadedEpisodes = detail.episodes;
+        _chapterIndex = widget.initialIndex.clamp(
+          0,
+          detail.episodes.length - 1,
+        );
+      });
+      await _loadChapter(resume: widget.resume);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _emptyError = '$error');
+    } finally {
+      if (mounted) setState(() => _retryingEmpty = false);
+    }
+  }
+
   Future<void> _loadChapter({bool resume = false}) async {
+    if (_episodes.isEmpty) return;
     final generation = ++_generation;
     final index = _chapterIndex;
     final cached = _cache[index];
@@ -271,10 +323,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     try {
       final repository = AppScope.of(context).repository;
       await repository.ensureVerified(widget.drama.source);
-      final chapter = await repository.novelText(
-        widget.drama,
-        _episodes[next],
-      );
+      final chapter = await repository.novelText(widget.drama, _episodes[next]);
       _cache[next] = chapter;
       _evictCache();
     } catch (_) {
@@ -368,9 +417,8 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     );
   }
 
-  String _chapterLabel(Episode episode) => episode.named
-      ? zhContent(episode.title.trim())
-      : '第 ${episode.number} 章';
+  String _chapterLabel(Episode episode) =>
+      episode.named ? zhContent(episode.title.trim()) : '第 ${episode.number} 章';
 
   String get _chapterTitle {
     final title = _chapter?.title.trim() ?? '';
@@ -439,9 +487,8 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
                               setState(() => _fontSize = value);
                               setSheetState(() {});
                             },
-                            onChangeEnd: (value) => unawaited(
-                              widget.store.setNovelFontSize(value),
-                            ),
+                            onChangeEnd: (value) =>
+                                unawaited(widget.store.setNovelFontSize(value)),
                           ),
                         ),
                         Text(
@@ -677,9 +724,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
                   : null,
               style: OutlinedButton.styleFrom(
                 foregroundColor: theme.foreground,
-                side: BorderSide(
-                  color: theme.foreground.withValues(alpha: .4),
-                ),
+                side: BorderSide(color: theme.foreground.withValues(alpha: .4)),
               ),
               child: Text(zh('上一章')),
             ),
@@ -1000,9 +1045,50 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
           ),
         ),
         body: Center(
-          child: Text(
-            zh('暂时没有可阅读的章节'),
-            style: TextStyle(color: theme.foreground),
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  zh('暂时没有可阅读的章节'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: theme.foreground),
+                ),
+                if (_emptyError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    zh(_emptyError!),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: theme.foreground),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                FilledButton.tonal(
+                  onPressed: _retryingEmpty
+                      ? null
+                      : () => unawaited(_retryEmpty()),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: theme.foreground,
+                    foregroundColor: theme.background,
+                  ),
+                  child: _retryingEmpty
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(zh('重试中…')),
+                          ],
+                        )
+                      : Text(zh('重试')),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -1013,11 +1099,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
       drawer: _drawer(),
       body: Stack(
         fit: StackFit.expand,
-        children: [
-          _body(),
-          _topHud(),
-          if (_chapter != null) _bottomHud(),
-        ],
+        children: [_body(), _topHud(), if (_chapter != null) _bottomHud()],
       ),
     );
   }

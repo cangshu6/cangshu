@@ -258,4 +258,118 @@ void main() {
       expect(find.text('演員甲'), findsNothing);
     });
   });
+
+  group('audit batch B', () {
+    test('person works include crew, dedupe cast/crew same work', () {
+      final works = parseTmdbPersonWorks({
+        'cast': [
+          {
+            'id': 1,
+            'media_type': 'movie',
+            'title': '演员作',
+            'release_date': '2020-01-01',
+          },
+          {
+            'id': 2,
+            'media_type': 'tv',
+            'name': '兼任作',
+            'first_air_date': '2022-01-01',
+          },
+        ],
+        'crew': [
+          {
+            'id': 2,
+            'media_type': 'tv',
+            'name': '兼任作',
+            'first_air_date': '2022-01-01',
+            'job': 'Director',
+          },
+          {
+            'id': 3,
+            'media_type': 'movie',
+            'title': '导演作',
+            'release_date': '2023-01-01',
+            'job': 'Director',
+          },
+          {'id': 4, 'media_type': 'person', 'name': '不是作品'},
+        ],
+      });
+      expect(works.map((e) => e.title), ['导演作', '兼任作', '演员作']);
+      expect(parseTmdbPersonWorks(null), isEmpty);
+      expect(parseTmdbPersonWorks({'crew': 'junk'}), isEmpty);
+    });
+
+    test('multi search page: person rows out, hasMore counts pages', () {
+      final personOnly = parseTmdbMultiSearchPage({
+        'total_pages': 3,
+        'results': [
+          {'id': 31, 'media_type': 'person', 'name': '演员甲'},
+        ],
+      }, 1);
+      expect(personOnly.items, isEmpty);
+      expect(personOnly.hasMore, isTrue);
+      final last = parseTmdbMultiSearchPage({
+        'total_pages': 3,
+        'results': [
+          {'id': 603, 'media_type': 'movie', 'title': '黑客帝国'},
+        ],
+      }, 3);
+      expect(last.items.single.title, '黑客帝国');
+      expect(last.hasMore, isFalse);
+    });
+
+    test('tv runtime falls back to episode_run_time', () {
+      expect(tmdbDetailRuntime({'runtime': 120}), 120);
+      expect(
+        tmdbDetailRuntime({
+          'episode_run_time': [52, 48],
+        }),
+        52,
+      );
+      expect(
+        tmdbDetailRuntime({
+          'episode_run_time': [0, 45],
+        }),
+        45,
+      );
+      expect(
+        tmdbDetailRuntime({
+          'episode_run_time': <int>[],
+          'last_episode_to_air': {'runtime': 41},
+        }),
+        41,
+      );
+      expect(tmdbDetailRuntime({}), 0);
+    });
+
+    test('specials counted apart from regular seasons', () {
+      final detail = TmdbDetail(
+        item: TmdbItem(id: 1, mediaType: 'tv', title: '剧'),
+        seasons: 2,
+        episodes: 20,
+        seasonList: parseTmdbSeasons([
+          {'season_number': 0, 'episode_count': 3},
+          {'season_number': 1, 'episode_count': 10},
+          {'season_number': 2, 'episode_count': 10},
+        ]),
+      );
+      expect(detail.regularSeasons, 2);
+      expect(detail.hasSpecials, isTrue);
+      expect(detail.specialEpisodes, 3);
+    });
+
+    test('versions title match: empty wanted never matches all', () {
+      expect(tmdbVersionTitleMatches('任何作品', '', ''), isFalse);
+      expect(tmdbVersionTitleMatches('任何作品', '', '任何作品'), isTrue);
+      expect(tmdbVersionTitleMatches('黑客帝国4', '黑客帝国', ''), isTrue);
+      expect(tmdbVersionTitleMatches('', '黑客帝国', ''), isFalse);
+    });
+
+    test('cached episode count: -1 treated as not filled', () {
+      expect(tmdbCachedEpisodeCount(-1), isNull);
+      expect(tmdbCachedEpisodeCount(null), isNull);
+      expect(tmdbCachedEpisodeCount(0), 0);
+      expect(tmdbCachedEpisodeCount(12), 12);
+    });
+  });
 }

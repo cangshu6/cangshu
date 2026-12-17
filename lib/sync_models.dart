@@ -189,8 +189,7 @@ class SyncMeta {
 
   bool get hasDirty => dirty.values.any((ids) => ids.isNotEmpty);
 
-  int get dirtyCount =>
-      dirty.values.fold(0, (sum, ids) => sum + ids.length);
+  int get dirtyCount => dirty.values.fold(0, (sum, ids) => sum + ids.length);
 
   /// 記錄一次使用者意圖改動。 [updatedAt] 唔傳就用嚴格遞增
   /// 發生器出新時間；history 用 WatchEntry 自身時間傳入。
@@ -262,9 +261,7 @@ class SyncMeta {
     'version': 1,
     'lastIssuedMs': lastIssuedMs,
     'migratedAt': migratedAt,
-    'items': {
-      for (final entry in items.entries) entry.key: entry.value,
-    },
+    'items': {for (final entry in items.entries) entry.key: entry.value},
     'tombstones': [for (final item in tombstones) item.toJson()],
     'dirty': {
       for (final entry in dirty.entries) entry.key: entry.value.toList(),
@@ -311,8 +308,7 @@ class SyncMeta {
       items: items,
       tombstones: [
         for (final row in json['tombstones'] as List? ?? const [])
-          if (row is Map)
-            SyncItem.fromJson(Map<String, dynamic>.from(row)),
+          if (row is Map) SyncItem.fromJson(Map<String, dynamic>.from(row)),
       ],
       dirty: dirty,
       modulePayloads: payloads,
@@ -401,6 +397,12 @@ class SyncState {
   TrialStatus get trialStatus => TrialStatus.fromStored(trialUntilMs);
 
   bool get paired => token.isNotEmpty;
+
+  /// 贊助狀態顯示同贊助碼入口只認真贊助 [sponsored]：試用期內
+  /// [adultUnlocked] 都係 true，用佢判斷會顯示「已贊助」兼收埋
+  /// 贊助碼入口，試用用戶冇得提前兌換。
+  bool get showsSponsored => sponsored;
+  bool get showRedeemEntry => !sponsored;
 
   SyncState copyWith({
     String? token,

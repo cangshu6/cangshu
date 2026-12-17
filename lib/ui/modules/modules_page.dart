@@ -116,10 +116,7 @@ class _SectionHeader extends StatelessWidget {
           ),
           if (onSelectAll case final onSelectAll?) ...[
             const Spacer(),
-            TextButton(
-              onPressed: onSelectAll,
-              child: Text(zh('全选本组')),
-            ),
+            TextButton(onPressed: onSelectAll, child: Text(zh('全选本组'))),
           ],
         ],
       ),
@@ -168,6 +165,7 @@ class _ModulesPageState extends State<ModulesPage>
     await saveSetting(context, () => _store.setSourceLatency(latency));
     if (mounted) setState(() => _checkingHealth = false);
   }
+
   List<String>? _moving;
   String? _error;
   ModuleStore? _index;
@@ -362,9 +360,8 @@ class _ModulesPageState extends State<ModulesPage>
 
   void _show(String message) {
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -401,7 +398,11 @@ class _ModulesPageState extends State<ModulesPage>
         return;
       }
       if (gate.needsRedeem(entry)) {
-        final unlocked = await showRedeemDialog(context, _store, gateIntro: true);
+        final unlocked = await showRedeemDialog(
+          context,
+          _store,
+          gateIntro: true,
+        );
         if (!unlocked || !mounted) return;
         await _loadIndex();
         if (!mounted) return;
@@ -689,8 +690,7 @@ class _ModulesPageState extends State<ModulesPage>
   /// 「需登入」判定同登入與驗證專頁一致：manifest 有 auth 申報
   /// （含 authUrl fallback）而且有 account 能力。
   bool _needsLogin(SourceModule module) =>
-      module.effectiveAuth != null &&
-      module.capabilities.contains('account');
+      module.effectiveAuth != null && module.capabilities.contains('account');
 
   /// [updateIds] 係有可用更新嘅已安裝模組 id（跟「更新全部」
   /// 同一偵測 availableModuleUpdates，尊重「此版本不再提醒」）。
@@ -727,10 +727,7 @@ class _ModulesPageState extends State<ModulesPage>
   });
 
   /// 批量啟用／停用：逐個行返單個開關嘅邏輯（停用時暫停該源下載）。
-  Future<void> _batchSetEnabled(
-    List<SourceModule> modules,
-    bool value,
-  ) async {
+  Future<void> _batchSetEnabled(List<SourceModule> modules, bool value) async {
     final targets = _selectedModules(modules)
         .where(
           (module) =>
@@ -749,7 +746,9 @@ class _ModulesPageState extends State<ModulesPage>
           await _repository.controlDownloads('pauseSource', id: module.id);
         }
       }
-      _show(zh(value ? '已启用 ${targets.length} 个模块' : '已停用 ${targets.length} 个模块'));
+      _show(
+        zh(value ? '已启用 ${targets.length} 个模块' : '已停用 ${targets.length} 个模块'),
+      );
     });
   }
 
@@ -895,46 +894,46 @@ class _ModulesPageState extends State<ModulesPage>
           child: Material(
             type: MaterialType.transparency,
             child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  zh('已选 ${_selected.length} 个'),
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    zh('已选 ${_selected.length} 个'),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-                TextButton(
-                  onPressed: visible.isEmpty
-                      ? null
-                      : () => _toggleSelectAll(visible),
-                  child: Text(zh('全选当前')),
-                ),
-                FilledButton.tonal(
-                  onPressed: enabled
-                      ? () => _batchSetEnabled(modules, true)
-                      : null,
-                  child: Text(zh('批量启用')),
-                ),
-                FilledButton.tonal(
-                  onPressed: enabled
-                      ? () => _batchSetEnabled(modules, false)
-                      : null,
-                  child: Text(zh('批量停用')),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: theme.colorScheme.errorContainer,
-                    foregroundColor: theme.colorScheme.onErrorContainer,
+                  TextButton(
+                    onPressed: visible.isEmpty
+                        ? null
+                        : () => _toggleSelectAll(visible),
+                    child: Text(zh('全选当前')),
                   ),
-                  onPressed: enabled ? () => _batchUninstall(modules) : null,
-                  child: Text(zh('批量卸载')),
-                ),
-              ],
-            ),
+                  FilledButton.tonal(
+                    onPressed: enabled
+                        ? () => _batchSetEnabled(modules, true)
+                        : null,
+                    child: Text(zh('批量启用')),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: enabled
+                        ? () => _batchSetEnabled(modules, false)
+                        : null,
+                    child: Text(zh('批量停用')),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: theme.colorScheme.errorContainer,
+                      foregroundColor: theme.colorScheme.onErrorContainer,
+                    ),
+                    onPressed: enabled ? () => _batchUninstall(modules) : null,
+                    child: Text(zh('批量卸载')),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -955,7 +954,14 @@ class _ModulesPageState extends State<ModulesPage>
   List<SourceModule> _grouped(List<SourceModule> modules) => [
     for (var group = 0; group < moduleGroupTitles.length; group++)
       for (final module in modules)
-        if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
+        if (moduleGroupOf(
+              adult: module.adult,
+              comic: module.comic,
+              image: module.image,
+              novel: module.novel,
+              shortDrama: module.shortDrama,
+            ) ==
+            group)
           module,
   ];
 
@@ -972,7 +978,14 @@ class _ModulesPageState extends State<ModulesPage>
     for (var group = 0; group < moduleGroupTitles.length; group++) {
       final members = [
         for (final module in display)
-          if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group)
+          if (moduleGroupOf(
+                adult: module.adult,
+                comic: module.comic,
+                image: module.image,
+                novel: module.novel,
+                shortDrama: module.shortDrama,
+              ) ==
+              group)
             module,
       ];
       if (members.isEmpty) continue;
@@ -1079,7 +1092,8 @@ class _ModulesPageState extends State<ModulesPage>
     );
     final updateIds = {for (final update in updates) update.module.id};
     final header = [
-      if (_error case final error?) _Note(error),
+      if (_error case final error?)
+        _Note(error, onRetry: () => unawaited(_refresh())),
       if (updates.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,
@@ -1121,11 +1135,7 @@ class _ModulesPageState extends State<ModulesPage>
         const _Loading()
       else if (visible != null && visible.isEmpty && modules!.isEmpty)
         _Note(
-          zh(
-            hidesAdult
-                ? '没有符合的模块'
-                : '还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。',
-          ),
+          zh(hidesAdult ? '没有符合的模块' : '还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。'),
         )
       else if (visible != null && visible.isEmpty)
         _Note(zh('没有符合的模块'))
@@ -1133,7 +1143,14 @@ class _ModulesPageState extends State<ModulesPage>
         for (var group = 0; group < moduleGroupTitles.length; group++)
           if (visible.any(
             (module) =>
-                moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) == group,
+                moduleGroupOf(
+                  adult: module.adult,
+                  comic: module.comic,
+                  image: module.image,
+                  novel: module.novel,
+                  shortDrama: module.shortDrama,
+                ) ==
+                group,
           )) ...[
             _SectionHeader(
               title: moduleGroupTitles[group],
@@ -1166,7 +1183,13 @@ class _ModulesPageState extends State<ModulesPage>
                   : null,
             ),
             for (final module in visible)
-              if (moduleGroupOf(adult: module.adult, comic: module.comic, image: module.image, novel: module.novel, shortDrama: module.shortDrama) ==
+              if (moduleGroupOf(
+                    adult: module.adult,
+                    comic: module.comic,
+                    image: module.image,
+                    novel: module.novel,
+                    shortDrama: module.shortDrama,
+                  ) ==
                   group)
                 card(module),
           ],
@@ -1216,13 +1239,10 @@ class _ModulesPageState extends State<ModulesPage>
     final warning = bundled ? '' : _index?.warning ?? '';
     // 綠色模式：成人模組唔入清單，分類 chips 數目同
     // 「安裝全部」自然唔計佢哋，口徑跟顯示一致。
-    final listed = visibleCatalogEntries(
-      [
-        for (final entry in _index?.entries ?? const <ModuleIndexEntry>[])
-          if (entry.bundled == bundled) entry,
-      ],
-      showAdultContent: _showAdult,
-    );
+    final listed = visibleCatalogEntries([
+      for (final entry in _index?.entries ?? const <ModuleIndexEntry>[])
+        if (entry.bundled == bundled) entry,
+    ], showAdultContent: _showAdult);
     // 清單空但其實有成人模組俾綠色模式隱藏：空狀態唔好講
     // 「還沒有模組／都已安裝」，講沒有符合的模組。
     final hiddenUninstalled =
@@ -1246,7 +1266,13 @@ class _ModulesPageState extends State<ModulesPage>
       for (var group = 0; group < moduleGroupTitles.length; group++)
         ...([
               for (final (index, entry) in unordered.indexed)
-                if (moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
+                if (moduleGroupOf(
+                      adult: entry.adult,
+                      comic: entry.comic,
+                      image: entry.image,
+                      novel: entry.novel,
+                      shortDrama: entry.shortDrama,
+                    ) ==
                     group)
                   (index, entry),
             ]..sort((a, b) {
@@ -1260,8 +1286,8 @@ class _ModulesPageState extends State<ModulesPage>
     // 「安裝全部」仍以全部未安裝為準。揀咗嗰組已經冇未安裝
     // 模組（例如啱啱裝晒）就當全部，唔好俾用戶困喺空清單。
     final counts = catalogGroupCounts(entries);
-    final selectedGroup = bundled ||
-            (_catalogGroup != null && counts[_catalogGroup!] == 0)
+    final selectedGroup =
+        bundled || (_catalogGroup != null && counts[_catalogGroup!] == 0)
         ? null
         : _catalogGroup;
     final visible = bundled
@@ -1269,7 +1295,8 @@ class _ModulesPageState extends State<ModulesPage>
         : filterCatalogEntries(entries, group: selectedGroup, query: _query);
     return _list([
       if (warning.isNotEmpty) _Note(warning),
-      if (!bundled && entries.isNotEmpty) _catalogGroupBar(counts, selectedGroup),
+      if (!bundled && entries.isNotEmpty)
+        _catalogGroupBar(counts, selectedGroup),
       if (!bundled && entries.isNotEmpty)
         SettingsCard(
           children: [
@@ -1283,7 +1310,13 @@ class _ModulesPageState extends State<ModulesPage>
           ],
         ),
       if (_indexError ?? _error case final error?)
-        _Note(error)
+        _Note(
+          error,
+          onRetry: () {
+            unawaited(_refresh());
+            unawaited(_loadIndex());
+          },
+        )
       else if (_index == null || _modules == null)
         const _Loading()
       else if (listed.isEmpty && warning.isEmpty)
@@ -1312,7 +1345,14 @@ class _ModulesPageState extends State<ModulesPage>
         for (var group = 0; group < moduleGroupTitles.length; group++)
           if (visible.any(
             (entry) =>
-                moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group,
+                moduleGroupOf(
+                  adult: entry.adult,
+                  comic: entry.comic,
+                  image: entry.image,
+                  novel: entry.novel,
+                  shortDrama: entry.shortDrama,
+                ) ==
+                group,
           )) ...[
             // 揀咗單一分類時 chip 本身已標明，唔重複分段標題。
             if (selectedGroup == null)
@@ -1321,17 +1361,29 @@ class _ModulesPageState extends State<ModulesPage>
                 count: visible
                     .where(
                       (entry) =>
-                          moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) ==
+                          moduleGroupOf(
+                            adult: entry.adult,
+                            comic: entry.comic,
+                            image: entry.image,
+                            novel: entry.novel,
+                            shortDrama: entry.shortDrama,
+                          ) ==
                           group,
                     )
                     .length,
               ),
             for (final entry in visible)
-              if (moduleGroupOf(adult: entry.adult, comic: entry.comic, image: entry.image, novel: entry.novel, shortDrama: entry.shortDrama) == group)
+              if (moduleGroupOf(
+                    adult: entry.adult,
+                    comic: entry.comic,
+                    image: entry.image,
+                    novel: entry.novel,
+                    shortDrama: entry.shortDrama,
+                  ) ==
+                  group)
                 _IndexCard(
                   entry: entry,
-                  installButtonKey:
-                      !bundled && entry.id == visible.first.id
+                  installButtonKey: !bundled && entry.id == visible.first.id
                       ? _coachInstallKey
                       : null,
                   records: missing[entry.id],
@@ -1423,9 +1475,8 @@ class _ModulesPageState extends State<ModulesPage>
   FocusNode? _detailTarget({required bool resume}) {
     final last = _detailScope.focusedChild;
     if (resume && last != null && last.canRequestFocus) return last;
-    final first = FocusTraversalGroup.of(
-      context,
-    ).findFirstFocus(_detailScope, ignoreCurrentFocus: true);
+    final first = FocusTraversalGroup.of(context)
+        .findFirstFocus(_detailScope, ignoreCurrentFocus: true);
     return first == _detailScope ? null : first;
   }
 
@@ -1466,10 +1517,8 @@ class _ModulesPageState extends State<ModulesPage>
               padding: const EdgeInsets.only(left: 8),
               child: Text(
                 zh('模块'),
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                ),
+                style: Theme.of(context).textTheme.headlineSmall
+                    ?.copyWith(fontSize: 22, fontWeight: FontWeight.w800),
               ),
             ),
           ),
@@ -1516,10 +1565,8 @@ class _ModulesPageState extends State<ModulesPage>
                     zh(_tabLabels[_tabs.index]),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(fontSize: 22, fontWeight: FontWeight.w700),
                   ),
                 ),
               ),
@@ -1622,13 +1669,10 @@ class _ModulesPageState extends State<ModulesPage>
             ),
             body: DropTarget(
               onDragDone: (details) => unawaited(
-                _installDropped([
-                  for (final file in details.files) file.path,
-                ]),
+                _installDropped([for (final file in details.files) file.path]),
               ),
               child: _body(),
             ),
           ),
   );
 }
-

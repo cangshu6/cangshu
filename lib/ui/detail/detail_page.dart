@@ -45,6 +45,19 @@ import 'television_detail.dart';
 
 part 'detail_widgets.dart';
 
+/// 詳情「共 X 集／话／章」單位：逐件 kind 優先，冇申報先跟
+/// 站源級 comic／novel（同 _comic／_novel 判定一致）。
+/// _play 嘅 index 必須喺現有集數範圍內（刷新後集數可能縮水）。
+bool detailPlayIndexInRange(int index, int episodeCount) =>
+    index >= 0 && index < episodeCount;
+
+String detailEpisodeUnit(Drama drama) {
+  final source = SourceSite.byId(drama.source);
+  if (drama.isNovelKind || (drama.kind.isEmpty && source.novel)) return '章';
+  if (drama.isComicKind || (drama.kind.isEmpty && source.comic)) return '话';
+  return '集';
+}
+
 class _Metrics {
   const _Metrics({
     required this.cover,
@@ -409,8 +422,9 @@ class _DetailPageState extends State<DetailPage> {
     // 同番號版本一樣跳過快取重查。
     unawaited(_loadRelatedVersions(force: true));
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(zh(details.error!))));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(zh(details.error!))));
   }
 
   double _startAt(int index, {required bool resume}) {
@@ -623,6 +637,11 @@ class _DetailPageState extends State<DetailPage> {
     bool fromAutoplay = false,
   }) async {
     final details = _details!;
+    // index 可能嚟自舊集數清單（刷新後集數縮水／resumeIndex
+    // 過時）：越界直接唔播，唔好喺 episodes[index] 炸。
+    if (!detailPlayIndexInRange(index, details.episodes.length)) {
+      return false;
+    }
     if (_moduleLocked(details.drama.source)) {
       // 下載／安裝嗰陣 needsRedeem 已經閘咗，呢度補返播放嗰陣
       // 嘅檢查：試用已到期但模組仲喺機入面，唔可以直接播。
@@ -666,6 +685,11 @@ class _DetailPageState extends State<DetailPage> {
         if (!redeemed || !mounted) return false;
       }
     }
+    // 上面權益刷新／兌換彈窗 await 期間集數可能已變，入
+    // 閱讀器前再驗一次 index。
+    if (!detailPlayIndexInRange(index, details.episodes.length)) {
+      return false;
+    }
     if (_comic) {
       await _read(index, resume: resume);
       return true;
@@ -693,6 +717,9 @@ class _DetailPageState extends State<DetailPage> {
         if (!redeemed || !mounted) return false;
       }
     }
+    if (!detailPlayIndexInRange(index, details.episodes.length)) {
+      return false;
+    }
     final episode = details.episodes[index];
     if (episode.vip &&
         SourceSite.byId(details.drama.source).vipPrompt &&
@@ -717,6 +744,10 @@ class _DetailPageState extends State<DetailPage> {
       return false;
     }
     if (!mounted || !details.allowed) return false;
+    // VIP 彈窗 await 期間集數可能已變，_startAt／_open 前再驗。
+    if (!detailPlayIndexInRange(index, details.episodes.length)) {
+      return false;
+    }
     final position = _startAt(index, resume: resume);
     final handle = _handle ?? _open(index, position: position);
     _handle = null;
@@ -782,6 +813,35 @@ class _DetailPageState extends State<DetailPage> {
     _openCastLegacy(drama, member);
   }
 
+  /// 演員撳唔撳得：同 _openCast／_openCastLegacy 實際去向
+  /// 一致先包 InkWell，唔好有 ripple 但撳落去靜默冇反應。
+  /// 日本AV 女優對照開到時，即使舊路（搜尋／actor 目錄）唔通
+  /// 都值得撳；MacCMS／WebDAV 永遠只顯示。
+  bool _castTappable(Drama drama, CastMember member) {
+    if (isMacCmsSource(widget.store, drama.source)) return false;
+    if (_isWebdavSource(drama.source)) return false;
+    if (drama.source != 'javbus' &&
+        javbusGateOpen(widget.store) &&
+        member.name.trim().isNotEmpty) {
+      return true;
+    }
+    if (!widget.store.allowsSource(drama.source)) return false;
+    if (member.actor.trim().isNotEmpty) return true;
+    return SourceSite.byId(drama.source).onlineSearch &&
+        member.name.trim().isNotEmpty;
+  }
+
+  void _showCastUnavailable(Drama drama) {
+    if (!mounted) return;
+    final site = SourceSite.byId(drama.source);
+    final message = !widget.store.allowsSource(site.id)
+        ? '「${site.displayName}」当前不可用（可能已停用或未解锁），无法查看该演员的作品。'
+        : '「${site.displayName}」不支持按演员搜索，无法查看该演员的作品。';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(persist: false, content: Text(zh(message))));
+  }
+
   void _openCastLegacy(Drama drama, CastMember member) {
     // MacCMS 搜唔到演員，演員列只顯示（_castSection 已唔包撳壓，
     // 呢度再兜底一次）。
@@ -791,11 +851,21 @@ class _DetailPageState extends State<DetailPage> {
     if (_isWebdavSource(drama.source)) return;
     final ref = member.actor.trim();
     if (ref.isEmpty) {
+      // _openTag 本身靜默 return：呢度先講明點解開唔到，
+      // 唔好撳完冇反應（例如日本AV對照唔到又跌返嚟）。
+      final site = SourceSite.byId(drama.source);
+      if (!site.onlineSearch || !widget.store.allowsSource(site.id)) {
+        _showCastUnavailable(drama);
+        return;
+      }
       _openTag(drama, member.name);
       return;
     }
     final site = SourceSite.byId(drama.source);
-    if (!widget.store.allowsSource(site.id)) return;
+    if (!widget.store.allowsSource(site.id)) {
+      _showCastUnavailable(drama);
+      return;
+    }
     openPage<void>(
       context,
       (_) => ActorCatalogPage(
@@ -840,8 +910,9 @@ class _DetailPageState extends State<DetailPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -1445,7 +1516,7 @@ class _DetailPageState extends State<DetailPage> {
     );
     final meta = [
       SourceSite.byId(drama.source).displayName,
-      if (drama.episodes > 0) '共 ${drama.episodes} 集',
+      if (drama.episodes > 0) '共 ${drama.episodes} ${detailEpisodeUnit(drama)}',
       if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
         drama.releaseLabel,
     ];
@@ -1799,7 +1870,7 @@ class _DetailPageState extends State<DetailPage> {
         ? '章'
         : _comic
         ? '话'
-        : '集';
+        : detailEpisodeUnit(details.drama);
     final summary = [
       '${details.episodes.length} $unit',
       if (current != null) '当前第 ${details.episodes[current].number} $unit',
@@ -1857,9 +1928,6 @@ class _DetailPageState extends State<DetailPage> {
     // WebDAV 行專用鏈（gfriends → TMDB，冇就首字佔位）。
     final adult = SourceSite.isAdult(details.drama.source);
     final webdav = _isWebdavSource(details.drama.source);
-    // 影視庫（MacCMS）API 搜唔到演員，演員列只顯示、唔可撳。
-    // WebDAV 一樣：演員嚟自 .nfo，撳入去搜尋無意義，只顯示。
-    final macCms = isMacCmsSource(widget.store, details.drama.source);
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
@@ -1940,8 +2008,12 @@ class _DetailPageState extends State<DetailPage> {
                         ],
                       ),
                     );
-                    // MacCMS／WebDAV 演員只顯示，唔包 InkWell（冇撳壓效果）。
-                    if (macCms || webdav) return content;
+                    // 撳唔到嘅演員只顯示，唔包 InkWell（冇 ripple
+                    // 死掣）：MacCMS／WebDAV、站源唔可用、冇 actor
+                    // 參照又唔支援搜尋，全部喺 _castTappable 判定。
+                    if (!_castTappable(details.drama, member)) {
+                      return content;
+                    }
                     return Material(
                       type: MaterialType.transparency,
                       child: InkWell(
@@ -2639,7 +2711,13 @@ class _DetailPageState extends State<DetailPage> {
     bool filling,
   ) {
     final episodes = match.knownEpisodes != null
-        ? zh('共 ${match.knownEpisodes} 集')
+        ? zh(
+            '共 ${match.knownEpisodes} ${_novel
+                ? '章'
+                : _comic
+                ? '话'
+                : '集'}',
+          )
         : filling
         ? zh('正在查询集数…')
         : zh('集数未知');
