@@ -599,6 +599,7 @@ class _TmdbPageState extends State<TmdbPage> {
   String _minRating = '';
   List<({int id, String name})> _genres = const [];
   var _generation = 0;
+  var _lastKey = '';
 
   bool get _hasKey => widget.store.tmdbApiKey.trim().isNotEmpty;
   String get _mediaType => _section == 0 ? 'movie' : 'tv';
@@ -634,12 +635,23 @@ class _TmdbPageState extends State<TmdbPage> {
   void initState() {
     super.initState();
     _scroll.addListener(_maybeLoadMore);
+    _lastKey = widget.store.tmdbApiKey.trim();
     widget.store.addListener(_onStore);
     _reload();
   }
 
   void _onStore() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final key = widget.store.tmdbApiKey.trim();
+    if (key != _lastKey) {
+      _lastKey = key;
+      // 填咗 key 返嚟自動載入，唔使下拉刷新／切 section。
+      if (key.isNotEmpty) {
+        unawaited(_reload());
+        return;
+      }
+    }
+    setState(() {});
   }
 
   @override
@@ -989,6 +1001,15 @@ class _NoKeyGuide extends StatelessWidget {
                         ),
                         child: Text(zh('前往设置')),
                       ),
+                      if (tmdbFollowedPeople(store).isNotEmpty) ...[
+                        const SizedBox(height: 24),
+                        Text(zh('已追踪演员')),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          height: 180,
+                          child: TmdbFollowList(store: store),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -2437,7 +2458,8 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
             {
               'site': row.site.id,
               'drama': row.drama.toJson(),
-              if (row.episodeCount != null) 'episodeCount': row.episodeCount,
+              if (row.episodeCount != null && row.episodeCount! > 0)
+                'episodeCount': row.episodeCount,
             },
         ],
       }),
@@ -2466,16 +2488,21 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
           final detail = await repository
               .detail(row.drama)
               .timeout(const Duration(seconds: 60));
-          row.episodeCount = detail.episodes.length;
+          row.episodeCount = detail.episodes.isEmpty
+              ? -1
+              : detail.episodes.length;
         } catch (_) {
           row.episodeCount = -1;
         }
+        // 補到即 persist（未知唔入快取）：閂 sheet 中途都寫低，
+        // 下次開未知嗰啲會再查，唔鎖死 7 日。
+        if (generation == _generation) _persist(cacheKey);
         if (mounted && generation == _generation) setState(() {});
       }
     }
 
     await Future.wait([for (var i = 0; i < 4; i++) worker()]);
-    if (mounted && generation == _generation) _persist(cacheKey);
+    if (generation == _generation) _persist(cacheKey);
   }
 
   String _subtitle(_VersionRow row) {

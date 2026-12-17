@@ -219,8 +219,52 @@ class SourceCatalog {
       page: page,
       filters: await _filtersAllowed() ? filters : const {},
     );
+    // 搜尋冇分類上下文：逐件已有 kind 照用；冇嘅按 item 分類名
+    // 對返分類申報 kind 蓋章，唔好漫畫／小說搜尋結果當影片開。
+    if (_remote.isEmpty) {
+      try {
+        _remote = await repository.categories(source.id);
+      } catch (_) {}
+    }
+    final kindByCategory = <String, String>{
+      for (final category in _remote)
+        if (category.kind.isNotEmpty) ...{
+          category.id: category.kind,
+          categoryName(category.name): category.kind,
+        },
+    };
+    final items = [
+      for (final drama in result.items)
+        if (drama.kind.isEmpty &&
+            (kindByCategory[drama.category] ??
+                    kindByCategory[categoryName(drama.category)]) !=
+                null)
+          drama.copyWith(
+            kind:
+                kindByCategory[drama.category] ??
+                kindByCategory[categoryName(drama.category)],
+            comic:
+                (kindByCategory[drama.category] ??
+                            kindByCategory[categoryName(drama.category)]) ==
+                        'comic' ||
+                    (kindByCategory[drama.category] ??
+                            kindByCategory[categoryName(drama.category)]) ==
+                        'image'
+                ? true
+                : drama.comic,
+            novel:
+                (kindByCategory[drama.category] ??
+                        kindByCategory[categoryName(drama.category)]) ==
+                    'novel'
+                ? true
+                : drama.novel,
+          )
+        else
+          drama,
+    ];
+    remember(items);
     return CatalogPage(
-      result.items,
+      items,
       hasMore: source.pagedSearch && result.hasMore,
       warning: result.warning,
       page: result.page,

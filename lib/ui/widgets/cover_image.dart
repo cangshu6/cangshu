@@ -403,12 +403,14 @@ class _CoverImageState extends State<CoverImage> {
     _request = null;
     _known = widget.repository.knownCover(widget.drama) ?? _lastPath;
     _file = CoverLoader.cached(widget.repository, widget.drama);
+    // FutureBuilder 下一幀先聽；快失敗唔 ignore 會變 unhandled error。
+    _file?.ignore();
     if (_file != null) return;
     final request = _request = CoverLoader.request(
       widget.repository,
       widget.drama,
     );
-    _file = request.file;
+    _file = request.file..ignore();
   }
 
   void _metadataChanged() {
@@ -459,7 +461,7 @@ class _CoverImageState extends State<CoverImage> {
       _file = widget.repository.cover(
         widget.repository.catalogUpdates.current(widget.drama),
         force: true,
-      );
+      )..ignore();
     });
   }
 

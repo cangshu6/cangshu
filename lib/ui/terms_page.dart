@@ -100,8 +100,9 @@ class _TermsPageState extends State<TermsPage> {
                         TextSpan(
                           text: '${index + 1}. ',
                           children: [
-                            for (final (part, text)
-                                in zh(clause).split('**').indexed)
+                            for (final (part, text) in zh(
+                              clause,
+                            ).split('**').indexed)
                               TextSpan(
                                 text: text,
                                 style: part.isOdd ? emphasis : null,
@@ -120,12 +121,14 @@ class _TermsPageState extends State<TermsPage> {
                         onTap: _busy ? null : _toggleAgreed,
                         child: Row(
                           children: [
-                            ExcludeFocus(
-                              child: Checkbox(
-                                value: _agreed,
-                                onChanged: _busy
-                                    ? null
-                                    : (_) => _toggleAgreed(),
+                            // IgnorePointer：成行 InkWell 已 toggle，
+                            // Checkbox 自己再 toggle 會雙重抵消勾唔到。
+                            IgnorePointer(
+                              child: ExcludeFocus(
+                                child: Checkbox(
+                                  value: _agreed,
+                                  onChanged: _busy ? null : (_) {},
+                                ),
                               ),
                             ),
                             Expanded(

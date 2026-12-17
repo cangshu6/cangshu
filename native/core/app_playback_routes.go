@@ -24,6 +24,8 @@ type nativePlaybackChoice struct {
 	adBlock       bool
 }
 
+var errPlaybackCredentialExpired = errors.New("播放凭证已过期，请重新解析播放")
+
 func nativePlaybackChoices(media ProviderMedia, quality int) nativePlaybackChoice {
 	choice := nativePlaybackChoice{qualities: []int{}, adBlock: true}
 	seen := map[string]bool{}
@@ -121,7 +123,7 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	}
 	if media.Credentials != nil && !media.Credentials.Expires.IsZero() {
 		if !time.Now().Before(media.Credentials.Expires) {
-			return nativePlan{}, errors.New("播放凭证已过期，请重新解析播放")
+			return nativePlan{}, errPlaybackCredentialExpired
 		}
 		plan.ExpiresAt = media.Credentials.Expires.UnixMilli()
 	}

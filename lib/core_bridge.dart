@@ -152,7 +152,8 @@ abstract class AppRepository {
     bool online = false,
     bool adBlock = true,
   }) async => null;
-  Future<List<CastDevice>> castDevices() async => throw AppFailure(zh('当前环境不支持投屏'));
+  Future<List<CastDevice>> castDevices() async =>
+      throw AppFailure(zh('当前环境不支持投屏'));
   Future<void> castPlay(
     CastDevice device,
     Drama drama,
@@ -168,6 +169,7 @@ abstract class AppRepository {
     required int startMs,
     required int durationMs,
   }) async => throw AppFailure(zh('当前环境不支持弹幕'));
+
   /// 只取消指定站源的目錄讀取（source 空＝全部）。探索頁換源／
   /// dispose 只取消自己站源，唔好全域取消誤殺其他 tab（例如
   /// 日本AV列表開 app 已在 IndexedStack 預載）。
@@ -208,7 +210,8 @@ abstract class AppRepository {
   Future<void> searchCancel(String id) async {}
   bool get supportsSourceManagement => false;
   Future<List<SourceModule>> modules() async => const [];
-  Future<ModuleStore> moduleIndex() async => throw AppFailure(zh('当前环境不支持模块商店'));
+  Future<ModuleStore> moduleIndex() async =>
+      throw AppFailure(zh('当前环境不支持模块商店'));
 
   /// 只攞內置模組索引（唔上網）：商店閘門經伺服器攞線上索引時，
   /// 用嚟補返內置清單。
@@ -243,7 +246,8 @@ abstract class AppRepository {
   Future<int> workLease(String id, String command) async => 0;
   Future<int> cacheBytes() async => 0;
   Future<void> clearCache() async => throw AppFailure(zh('当前环境不支持清理缓存'));
-  Future<List<String>> deleteAllData() async => throw AppFailure(zh('当前环境不支持删除数据'));
+  Future<List<String>> deleteAllData() async =>
+      throw AppFailure(zh('当前环境不支持删除数据'));
   bool get supportsDownloads => false;
   Future<List<DownloadJob>> downloads() async => [];
   Future<int> enqueueDownloads(
@@ -315,10 +319,8 @@ abstract class AppRepository {
   /// authQrCancel 取消未完成的掃碼（模組未導出時核心吞錯回 ok）。
   Future<Map<String, dynamic>> authQr(String source) async =>
       throw AppFailure(zh('当前版本不支持扫码登录'));
-  Future<Map<String, dynamic>> authQrPoll(
-    String source,
-    String token,
-  ) async => throw AppFailure(zh('当前版本不支持扫码登录'));
+  Future<Map<String, dynamic>> authQrPoll(String source, String token) async =>
+      throw AppFailure(zh('当前版本不支持扫码登录'));
   Future<Map<String, dynamic>> authQrCancel(
     String source,
     String token,
@@ -801,13 +803,22 @@ class NativeRepository extends AppRepository {
 
     sourcesRevision.addListener(check);
     try {
-      await done.future.timeout(
-        const Duration(seconds: 8),
-        onTimeout: () {},
-      );
+      await done.future.timeout(const Duration(seconds: 8), onTimeout: () {});
     } finally {
       sourcesRevision.removeListener(check);
     }
+  }
+
+  // 封面專用授權：TMDB 內建 tab 冇 SourceSite，收藏封面照准載；
+  // 其他 action 照舊經 _authorize 擋。
+  void _authorizeCover(String source) {
+    if (source == 'tmdb') {
+      if (access != null && (access!.locked || !access!.allowsSource(source))) {
+        throw AppFailure(zh('没有此操作权限'));
+      }
+      return;
+    }
+    _authorize(source);
   }
 
   void _authorize(String source, {bool download = false}) {
@@ -961,10 +972,8 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<Map<String, dynamic>> authQr(String source) => _call({
-    'action': 'authQr',
-    'source': source,
-  });
+  Future<Map<String, dynamic>> authQr(String source) =>
+      _call({'action': 'authQr', 'source': source});
 
   @override
   Future<Map<String, dynamic>> authQrPoll(String source, String token) =>
@@ -1033,8 +1042,7 @@ class NativeRepository extends AppRepository {
     });
     return [
       for (final row in result['items'] as List? ?? const [])
-        if (row is Map)
-          Drama.fromJson(Map<String, dynamic>.from(row)),
+        if (row is Map) Drama.fromJson(Map<String, dynamic>.from(row)),
     ].where((version) => version.id != drama.id).toList();
   }
 
@@ -1182,10 +1190,7 @@ class NativeRepository extends AppRepository {
         // 攞頁失敗自愈頁會再兜（手動驗證入口）。
         if (restoreOnly) return;
         try {
-          final result = await WebViewBridge.verifySourceDetailed(
-            this,
-            source,
-          );
+          final result = await WebViewBridge.verifySourceDetailed(this, source);
           if (result == VerifyOutcome.success ||
               result == VerifyOutcome.noChallenge) {
             await store.markVerified(source);
@@ -1280,7 +1285,8 @@ class NativeRepository extends AppRepository {
                 'disconnect',
               }.contains(input['command']);
       final epoch = access?.profileEpoch;
-      if (!unrestricted && access?.locked == true) throw AppFailure(zh('记录已锁定'));
+      if (!unrestricted && access?.locked == true)
+        throw AppFailure(zh('记录已锁定'));
       if ({
         'catalog',
         'cached',
@@ -1633,7 +1639,7 @@ class NativeRepository extends AppRepository {
             // 搜尋都要帶 lane：唔帶嘅話同站源搜尋（例如日本AV
             // ⇄ 查番號）同模組搜尋頁共用 scope 互相取消。
             (false, _) =>
-                'catalog-$source-search${lane.isEmpty ? '' : '-$lane'}',
+              'catalog-$source-search${lane.isEmpty ? '' : '-$lane'}',
             (true, true) => 'catalog-$source',
             (true, false) => 'catalog-$source-$lane',
           }) +
@@ -1709,7 +1715,7 @@ class NativeRepository extends AppRepository {
     final key = '${drama.id}\u0000${drama.cover}';
     final known = force ? null : _coverPaths[key];
     if (known != null) {
-      _authorize(drama.source);
+      _authorizeCover(drama.source);
       if (await File(known).exists()) return known;
       _coverPaths.remove(key);
     }
@@ -1727,7 +1733,7 @@ class NativeRepository extends AppRepository {
       () => _call({'action': 'prepareCover', 'drama': drama.toJson()}),
       force: force,
     );
-    _authorize(drama.source);
+    _authorizeCover(drama.source);
     if (epoch != access?.profileEpoch) throw AppFailure(zh('数据已变更，请重新操作'));
     return _rememberCover(key, converted);
   }
@@ -1755,9 +1761,24 @@ class NativeRepository extends AppRepository {
     }
     _detailCache.remove(key);
     await _awaitSource(drama.source);
-    final result = DramaDetail.fromJson(
+    var result = DramaDetail.fromJson(
       await _callRetryTimeout({'action': 'detail', 'drama': drama.toJson()}),
     );
+    // 詳情回傳冇 kind 時保留入口蓋章：收藏記錄先至有 kind，
+    // 追劇重開先路由得啱閱讀器／播放器。
+    if (result.drama.kind.isEmpty && drama.kind.isNotEmpty) {
+      result = DramaDetail(
+        result.drama.copyWith(
+          kind: drama.kind,
+          comic: drama.comic || result.drama.comic,
+          novel: drama.novel || result.drama.novel,
+        ),
+        result.episodes,
+        warning: result.warning,
+        seasons: result.seasons,
+        cast: result.cast,
+      );
+    }
     // 詳情冇劇照多數係限流跌後備嘅殘缺結果，唔好快取足
     // 90 秒令重入都冇劇照：只留約 4 秒，背景重試／重入
     // 好快攞返完整詳情。有劇照照舊 90 秒。
@@ -1934,9 +1955,7 @@ class NativeRepository extends AppRepository {
     if (epoch != access?.profileEpoch) throw AppFailure(zh('数据已变更，请重新操作'));
     final result = await _call({
       'action': 'enqueueDownloads',
-      'kind':
-          (detail.drama.comic ||
-              SourceSite.byId(detail.drama.source).comic)
+      'kind': (detail.drama.comic || SourceSite.byId(detail.drama.source).comic)
           ? 'comic'
           : '',
       'drama': detail.drama.toJson(),
@@ -1958,8 +1977,7 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<String> startWebDAVUpload(String jobId) async {
-    final result =
-        await _call({'action': 'startWebDAVUpload', 'jobId': jobId});
+    final result = await _call({'action': 'startWebDAVUpload', 'jobId': jobId});
     final id = result['uploadId'] as String? ?? '';
     if (id.isEmpty) throw AppFailure(zh('上传失败，请重试'));
     return id;
@@ -1987,9 +2005,7 @@ class NativeRepository extends AppRepository {
     final result = await _call({
       'action': 'enqueueDownloads',
       'force': true,
-      'kind':
-          (detail.drama.comic ||
-              SourceSite.byId(detail.drama.source).comic)
+      'kind': (detail.drama.comic || SourceSite.byId(detail.drama.source).comic)
           ? 'comic'
           : '',
       'drama': detail.drama.toJson(),
@@ -2008,7 +2024,8 @@ class NativeRepository extends AppRepository {
   ) async {
     _downloadPermission();
     final epoch = access?.profileEpoch;
-    if (ids.isEmpty || ids.length > 500) throw AppFailure(zh('每批请选择 1 至 500 个任务'));
+    if (ids.isEmpty || ids.length > 500)
+      throw AppFailure(zh('每批请选择 1 至 500 个任务'));
     final visible = (await downloads()).map((job) => job.id).toSet();
     if (ids.any((id) => !visible.contains(id))) {
       throw AppFailure(zh('部分任务已删除，请刷新'));

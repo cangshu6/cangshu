@@ -251,8 +251,7 @@ class SameTitleSnapshot {
           'source': match.source.id,
           'drama': match.drama.toJson(),
           'confidence': match.confidence,
-          if (match.episodeCount != null)
-            'episodeCount': match.episodeCount,
+          if (match.episodeCount != null) 'episodeCount': match.episodeCount,
         },
     ],
   };
@@ -302,10 +301,8 @@ String sameTitleAgeText(DateTime fetchedAt) {
 }
 
 /// 單一模組搜尋：回該模組搜尋劇名嘅第一頁。
-typedef SameTitleSearch = Future<CatalogPage> Function(
-  String sourceId,
-  String query,
-);
+typedef SameTitleSearch =
+    Future<CatalogPage> Function(String sourceId, String query);
 
 /// 單一命中結果開詳情頁攞集數：回詳情，集清單長度即最新集數；
 /// 清單為空即係集數未知，唔用任何自帶 episodes 數字頂替。
@@ -488,9 +485,7 @@ class SameTitleFinder {
           );
           if (index < 0 || latest.matches[index].hasEpisodeCount) continue;
           final nextMatches = [...latest.matches]
-            ..[index] = latest.matches[index].copyWith(
-              episodeCount: count,
-            );
+            ..[index] = latest.matches[index].copyWith(episodeCount: count);
           final merged = SameTitleSnapshot(
             matches: nextMatches,
             fetchedAt: latest.fetchedAt,
@@ -499,6 +494,9 @@ class SameTitleFinder {
             pendingSourceIds: latest.pendingSourceIds,
           );
           _cache[key] = merged;
+          // 集數持久化：補到即寫 7 日快取，重開唔使逐個再補；
+          // 閂 sheet 中途都已寫低補到嗰啲。
+          if (merged.complete) onPersist?.call(key, merged);
           onProgress?.call(_visible(merged, excludeSourceId, sources));
         } catch (_) {}
       }
@@ -517,16 +515,12 @@ class SameTitleFinder {
   /// 可能已經有另一路（懶補集數）寫入咗嘅集數，唔好因為新一輪
   /// 搜尋出咗只有劇名嘅快照就洗走佢哋。只合併新鮮快取嘅集數，
   /// 過期快取嘅舊集數唔合併（等開下拉嗰陣重新補）。
-  SameTitleSnapshot _withCachedCounts(
-    SameTitleSnapshot snapshot,
-    String key,
-  ) {
+  SameTitleSnapshot _withCachedCounts(SameTitleSnapshot snapshot, String key) {
     final prev = _cache[key];
     if (prev == null || prev.isStale) return snapshot;
     final counts = <String, int>{
       for (final match in prev.matches)
-        if (match.episodeCount != null)
-          match.source.id: match.episodeCount!,
+        if (match.episodeCount != null) match.source.id: match.episodeCount!,
     };
     if (counts.isEmpty) return snapshot;
     var changed = false;
@@ -645,9 +639,7 @@ class SameTitleFinder {
             if (!searchedIds.contains(source.id)) source.id,
         ],
       );
-      final merged = mergeCachedCounts
-          ? _withCachedCounts(raw, key)
-          : raw;
+      final merged = mergeCachedCounts ? _withCachedCounts(raw, key) : raw;
       final signature = [
         for (final match in merged.matches)
           '${match.source.id}:${match.episodeCount}',

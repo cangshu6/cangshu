@@ -218,41 +218,39 @@ void main() {
     }
   });
 
-    test('residual settings without profiles heal as first install',
-        () async {
-      final store = await _open({
-        LocalSnapshot.storageKey: jsonEncode({
-          'version': 1,
-          'values': {'themeMode': 'dark', 'displayMode': 'pad'},
-        }),
-      });
-      expect(store.configurationError, isNull);
-      expect(store.locked, isFalse);
-      expect(store.themeMode, 'dark');
-      expect(store.displayMode, 'pad');
-      final restarted = await restartStore(store);
-      expect(restarted.configurationError, isNull);
+  test('residual settings without profiles heal as first install', () async {
+    final store = await _open({
+      LocalSnapshot.storageKey: jsonEncode({
+        'version': 1,
+        'values': {'themeMode': 'dark', 'displayMode': 'pad'},
+      }),
     });
+    expect(store.configurationError, isNull);
+    expect(store.locked, isFalse);
+    expect(store.themeMode, 'dark');
+    expect(store.displayMode, 'pad');
+    final restarted = await restartStore(store);
+    expect(restarted.configurationError, isNull);
+  });
 
-    test('stray activeProfile without records heals as first install',
-        () async {
-      final store = await _open({'activeProfile': 'default'});
-      expect(store.configurationError, isNull);
-      expect(store.locked, isFalse);
-    });
+  test('stray activeProfile without records heals as first install', () async {
+    final store = await _open({'activeProfile': 'default'});
+    expect(store.configurationError, isNull);
+    expect(store.locked, isFalse);
+  });
 
-    test('broken snapshot with library data still locks', () async {
-      final store = await _open({
-        LocalSnapshot.storageKey: jsonEncode({
-          'version': 1,
-          'values': {
-            'favorites': jsonEncode([first.toJson()]),
-          },
-        }),
-      });
-      expect(store.configurationError, isNotNull);
-      expect(store.locked, isTrue);
+  test('broken snapshot with library data still locks', () async {
+    final store = await _open({
+      LocalSnapshot.storageKey: jsonEncode({
+        'version': 1,
+        'values': {
+          'favorites': jsonEncode([first.toJson()]),
+        },
+      }),
     });
+    expect(store.configurationError, isNotNull);
+    expect(store.locked, isTrue);
+  });
 
   group('files', () {
     test('a broken record file is set aside and the rest loads', () async {
@@ -267,10 +265,7 @@ void main() {
       expect(restarted.configurationError, isNull);
       expect(restarted.history, isEmpty);
       expect(restarted.favorites.single.id, first.id);
-      expect(
-        _file(restarted, 'history.json.corrupt').existsSync(),
-        isTrue,
-      );
+      expect(_file(restarted, 'history.json.corrupt').existsSync(), isTrue);
     });
 
     test('a broken file falls back to its previous version', () async {
@@ -309,8 +304,10 @@ void main() {
       final store = await _open();
       // 單用戶佈局寫入根目錄，遷移只讀 users/default/ 舊檔：
       // 直接寫舊檔，模擬 v1 升級前嘅資料。
-      _file(store, 'users/default/favorites.json')
-          .writeAsStringSync(jsonEncode([first.toJson()]));
+      _file(
+        store,
+        'users/default/favorites.json',
+      ).writeAsStringSync(jsonEncode([first.toJson()]));
       for (final name in ['users.json', 'users.json.bak']) {
         _file(store, name).writeAsStringSync('[]');
       }
@@ -332,8 +329,7 @@ void main() {
       expect(restarted.favorites.single.id, first.id);
     });
 
-    test('a broken users file without data heals as first install',
-        () async {
+    test('a broken users file without data heals as first install', () async {
       final store = await _open();
       for (final name in ['users.json', 'users.json.bak']) {
         _file(store, name).writeAsStringSync('[]');
@@ -377,8 +373,7 @@ void main() {
   });
 
   group('failed writes', () {
-    Future<LocalStore> launch(_FailingFiles files) =>
-        openStore({}, files);
+    Future<LocalStore> launch(_FailingFiles files) => openStore({}, files);
 
     for (final failure in ['throw', 'after']) {
       test('a "$failure" failure leaves memory and disk unchanged', () async {

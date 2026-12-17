@@ -238,6 +238,9 @@ type nativeEngine struct {
 	playbackSequence    int64
 	playbackCancel      context.CancelFunc
 	sourceCatalogMu     sync.Mutex
+	storeIDsMu          sync.Mutex
+	storeIDs            map[string]bool
+	storeIDsAt          time.Time
 	sourceCatalogs      map[string]chan struct{}
 	// 跨源聚合搜索的进行中会话：searchStart 建会话，searchPoll 读快照。
 	searchMu sync.Mutex
@@ -802,7 +805,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	// 忽略，行返無篩選的舊行為（唔傳第三參數俾模組）。但 folder
 	// 係文件夾導航鍵（唔係用戶篩選選擇），要保留——否則本地
 	// 側載測試文件夾鑽入會靜默跌回根目錄。
-	if !engine.downloader.moduleFiltersAllowed(source) {
+	if !engine.moduleFiltersAllowed(ctx, source) {
 		filters = nativeKeepFolderFilter(filters)
 	}
 	cacheKey := nativeCatalogKey(source, category)
@@ -1046,26 +1049,34 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 		}
 	}
 	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index}
-	media, err := engine.downloader.resolveProviderMedia(ctx, task)
-	if err != nil {
-		// 需要浏览器验证时不算失败：把短链地址回给前端，由它走完验证再重新解析。
-		var verify BrowserVerifyError
-		if errors.As(err, &verify) {
-			return nativePlan{Verify: verify.Address}, nil
+	// 憑證已過期（模組回舊解析結果／有效期太短）：自動重新解析
+	// 一次，主播放同預載共用；第二次仲過期先報錯。
+	for attempt := 0; ; attempt++ {
+		media, err := engine.downloader.resolveProviderMedia(ctx, task)
+		if err != nil {
+			// 需要浏览器验证时不算失败：把短链地址回给前端，由它走完验证再重新解析。
+			var verify BrowserVerifyError
+			if errors.As(err, &verify) {
+				return nativePlan{Verify: verify.Address}, nil
+			}
+			return nativePlan{}, err
 		}
-		return nativePlan{}, err
-	}
-	choice := nativePlaybackChoices(media, input.Quality)
-	if input.AdBlock != nil {
-		choice.adBlock = *input.AdBlock
-	}
-	choice.source = SourceFromDramaID(task.DramaID)
-	if p, ok := engine.downloader.provider(choice.source); ok {
-		if danmaku, ok := providerAs[DanmakuProvider](p); ok {
-			if series, video, valid := danmaku.DanmakuIDs(task); valid {
-				choice.danmakuSource, choice.danmakuSeries, choice.danmakuVideo = p.Descriptor().ID, series, video
+		choice := nativePlaybackChoices(media, input.Quality)
+		if input.AdBlock != nil {
+			choice.adBlock = *input.AdBlock
+		}
+		choice.source = SourceFromDramaID(task.DramaID)
+		if p, ok := engine.downloader.provider(choice.source); ok {
+			if danmaku, ok := providerAs[DanmakuProvider](p); ok {
+				if series, video, valid := danmaku.DanmakuIDs(task); valid {
+					choice.danmakuSource, choice.danmakuSeries, choice.danmakuVideo = p.Descriptor().ID, series, video
+				}
 			}
 		}
+		plan, err := engine.nativeOpenPlayback(ctx, choice)
+		if errors.Is(err, errPlaybackCredentialExpired) && attempt == 0 {
+			continue
+		}
+		return plan, err
 	}
-	return engine.nativeOpenPlayback(ctx, choice)
 }

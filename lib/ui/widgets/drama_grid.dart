@@ -67,7 +67,11 @@ SliverGridDelegate dramaGridDelegate(
     crossAxisCount: columns,
     crossAxisSpacing: spacing,
     mainAxisSpacing: runSpacing,
-    mainAxisExtent: DramaTile.extentFor(context, tile, coverAspect: coverAspect),
+    mainAxisExtent: DramaTile.extentFor(
+      context,
+      tile,
+      coverAspect: coverAspect,
+    ),
   );
 }
 
@@ -186,16 +190,14 @@ class DramaSliverGrid extends StatelessWidget {
         child: tile,
       );
     }
+
     if (list) {
       return SliverList.builder(
         itemCount: unique.length,
         itemBuilder: (context, index) => Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            itemBuilder(context, index),
-            const Divider(height: 1),
-          ],
+          children: [itemBuilder(context, index), const Divider(height: 1)],
         ),
       );
     }
@@ -409,9 +411,9 @@ class _SkeletonTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
-    final title = scaler.scale(DramaTile.titleStyle(context).fontSize!) * 1.3;
+    final title = scaler.scale(DramaTile.titleStyle(context).fontSize!) * 1.28;
     final subtitle =
-        scaler.scale(DramaTile.subtitleStyle(context).fontSize!) * 1.3;
+        scaler.scale(DramaTile.subtitleStyle(context).fontSize!) * 1.28;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -423,7 +425,7 @@ class _SkeletonTile extends StatelessWidget {
         const SizedBox(height: 7),
         SkeletonLine(height: title, widthFactor: .9),
         SkeletonLine(height: title, widthFactor: .6),
-        const SizedBox(height: 4),
+        const SizedBox(height: 3),
         SkeletonLine(height: subtitle, widthFactor: .4),
       ],
     );

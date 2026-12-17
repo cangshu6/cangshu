@@ -439,3 +439,31 @@ func readPackageFile(file *zip.File, limit int) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// moduleFiltersAllowed（engine 版）：origin 明確 store/builtin 照
+// downloader 版；origin 空（舊安裝冇 sidecar）按商店索引推斷，
+// 同 Dart 篩選／同步語義一致。索引 id 快取 30 分鐘；攞唔到
+// 索引用舊快取，冇快取拒——本地模組漏 origin 唔漏篩選。
+func (engine *nativeEngine) moduleFiltersAllowed(ctx context.Context, id string) bool {
+	if engine.downloader.moduleFiltersAllowed(id) {
+		return true
+	}
+	if engine.downloader.moduleOrigin(id) != "" {
+		return false
+	}
+	engine.storeIDsMu.Lock()
+	defer engine.storeIDsMu.Unlock()
+	if engine.storeIDs == nil || time.Since(engine.storeIDsAt) > 30*time.Minute {
+		entries, _, err := engine.moduleIndex(ctx)
+		if err != nil {
+			return engine.storeIDs[id]
+		}
+		ids := make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			ids[entry.ID] = true
+		}
+		engine.storeIDs = ids
+		engine.storeIDsAt = time.Now()
+	}
+	return engine.storeIDs[id]
+}

@@ -707,6 +707,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _mineEntry,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
       onOpenTab: (tab) => _select(tab, stowed: true),
+      liveAvailable: _liveAvailable,
     ),
   };
 

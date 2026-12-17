@@ -1,6 +1,9 @@
 package core
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 var errNativeBuildSource = errors.New("当前版本不包含此站源")
 
@@ -23,6 +26,24 @@ func nativeDramaAvailable(drama LibraryDrama) bool {
 	source, _, valid := SplitProviderDramaID(drama.ID)
 	return valid && nativeSourceAvailable(source) &&
 		(drama.Source == "" || canonicalProviderSource(drama.Source) == source)
+}
+
+// nativeCoverDramaAvailable：封面專用授權。TMDB 係內建 tab、冇
+// descriptor，但收藏封面要經核心下載；只放行 tmdb:movie:/tv:
+// 形態封面，其他 action 照舊擋。封面 URL 本身仍經
+// ValidNativeCoverURL 驗證。
+func nativeCoverDramaAvailable(drama LibraryDrama) bool {
+	if nativeDramaAvailable(drama) {
+		return true
+	}
+	source, rest, ok := strings.Cut(strings.TrimSpace(drama.ID), ":")
+	if !ok || canonicalProviderSource(source) != "tmdb" {
+		return false
+	}
+	if drama.Source != "" && canonicalProviderSource(drama.Source) != "tmdb" {
+		return false
+	}
+	return strings.HasPrefix(rest, "movie:") || strings.HasPrefix(rest, "tv:")
 }
 
 func nativeChapterAvailable(drama LibraryDrama, chapter Chapter) bool {
@@ -69,7 +90,11 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if input.Command == "play" && !nativeChapterAvailable(input.Drama, input.Chapter) {
 			return errNativeBuildSource
 		}
-	case "cover", "prepareCover", "detail", "seasons", "metadata", "followCheck", "resolve", "preload", "enqueueDownloads", "localPlayback", "libraryWrite", "comicPages", "comicPage", "relatedVersions":
+	case "cover", "prepareCover":
+		if !nativeCoverDramaAvailable(input.Drama) {
+			return errNativeBuildSource
+		}
+	case "detail", "seasons", "metadata", "followCheck", "resolve", "preload", "enqueueDownloads", "localPlayback", "libraryWrite", "comicPages", "comicPage", "relatedVersions":
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}
