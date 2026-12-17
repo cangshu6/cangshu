@@ -1158,7 +1158,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       _requireWritable();
       if (epoch != _epoch) throw StateError(zh('数据已变更，请重试'));
-      final merged = {...order, ...sourceOrder}.take(100).toList();
+      final merged = {...order, ...sourceOrder}.take(1000).toList();
       await _saveSettings({..._settings, 'sourceOrder': merged});
     });
   }
@@ -2570,6 +2570,22 @@ class LocalStore extends ChangeNotifier {
     return content;
   }
 
+  static bool? _backupBool(Object? value) => switch (value) {
+    final bool v => v,
+    final num v => v != 0,
+    'true' || 'on' || '1' => true,
+    'false' || 'off' || '0' => false,
+    _ => null,
+  };
+
+  static List<String> _backupSourceIds(List<dynamic> raw) {
+    final seen = <String>{};
+    return [
+      for (final id in raw)
+        if (id is String && validSourceId(id) && seen.add(id)) id,
+    ];
+  }
+
   Map<String, dynamic> validateBackup(String content) {
     if (utf8.encode(content).length > 8 * 1024 * 1024) {
       throw FormatException(zh('备份文件过大'));
@@ -2636,31 +2652,37 @@ class LocalStore extends ChangeNotifier {
     )) {
       throw FormatException(zh('备份设置无效'));
     }
+    // 舊版備份兼容：站源數目早已過百（商店 147 個），舊上限
+    // 100 會令自己匯出嘅備份還原唔到；舊格式值（0/1、字串）
+    // 同無效項逐項清洗跳過，唔好成份備份拒收。
     if (data['sourceSwitches'] case final Object switches) {
-      if (switches is! Map ||
-          switches.length > 100 ||
-          switches.entries.any(
-            (entry) =>
-                entry.key is! String ||
-                !validSourceId(entry.key as String) ||
-                entry.value is! bool,
-          )) {
+      if (switches is! Map || switches.length > 1000) {
         throw FormatException(zh('备份站源设置无效'));
       }
+      data['sourceSwitches'] = <String, bool>{
+        for (final entry in switches.entries)
+          if (entry.key is String &&
+              validSourceId(entry.key as String) &&
+              _backupBool(entry.value) != null)
+            entry.key as String: _backupBool(entry.value)!,
+      };
     }
     if (data['sourceOrder'] case final Object order) {
-      if (order is! List ||
-          order.length > 100 ||
-          order.any((id) => id is! String || !validSourceId(id))) {
+      if (order is! List || order.length > 1000) {
         throw FormatException(zh('备份站源顺序无效'));
+      }
+      data['sourceOrder'] = _backupSourceIds(order);
+    }
+    if (data['pinnedSources'] case final Object pinned) {
+      if (pinned is List && pinned.length <= 1000) {
+        data['pinnedSources'] = _backupSourceIds(pinned);
       }
     }
     if (data['modules'] case final Object modules) {
-      if (modules is! List ||
-          modules.length > 100 ||
-          modules.any((id) => id is! String || !validSourceId(id))) {
+      if (modules is! List || modules.length > 1000) {
         throw FormatException(zh('备份模块列表无效'));
       }
+      data['modules'] = _backupSourceIds(modules);
     }
     if (data['schema'] == 2) {
       _validateLibrary(data['library'] as Map);

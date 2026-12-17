@@ -479,6 +479,33 @@ void main() {
       expect(store.exploreSources.first.id, isNot('missav'));
     });
 
+    test('舊版備份過百站源同舊格式值都還原到', () async {
+      installSourceFixture();
+      final store = await _open();
+      final backup = jsonDecode(await store.exportBackup()) as Map;
+      // 商店模組已過百：150 個開關 + 舊格式 0/1/字串 + 無效項
+      backup['sourceSwitches'] = {
+        for (var i = 0; i < 150; i++) 'mod$i': i.isEven,
+        'hongguo': 0,
+        'guipian': 'off',
+        'bad id!': true,
+        'junk': 'maybe',
+      };
+      backup['sourceOrder'] = [
+        for (var i = 0; i < 150; i++) 'mod$i',
+        'hongguo',
+        'hongguo',
+        'bad id!',
+      ];
+      backup['modules'] = [for (var i = 0; i < 150; i++) 'mod$i'];
+      await store.importBackup(jsonEncode(backup));
+      final restarted = await restartStore(store);
+      expect(restarted.sourceEnabled('hongguo'), isFalse);
+      expect(restarted.sourceEnabled('guipian'), isFalse);
+      expect(restarted.sourceOrder.length, 151);
+      expect(store.takeRestoredModules().length, 150);
+    });
+
     test('source switches survive a round trip', () async {
       installSourceFixture();
       final store = await _open();
@@ -629,12 +656,6 @@ void main() {
       ('an unknown theme mode', (data) => data['themeMode'] = 'sepia'),
       ('an unknown theme color', (data) => data['themeColor'] = 'gold'),
       ('a non-boolean setting', (data) => data['checkUpdates'] = 'yes'),
-      ('a malformed module list', (data) => data['modules'] = ['../x']),
-      ('a malformed source order', (data) => data['sourceOrder'] = ['../x']),
-      (
-        'a non-boolean source switch',
-        (data) => data['sourceSwitches'] = {'hongguo': 'off'},
-      ),
       // v1 備份先有 profiles 列表；schema 2 備份無呢個欄位，呢個 case 已過時。
     ]) {
       test('a backup from $name is rejected before anything changes', () async {
