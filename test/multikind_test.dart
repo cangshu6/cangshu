@@ -30,6 +30,7 @@ void main() {
     final image = await catalog.fetch(byId['i']!);
     expect(image.items.first.kind, 'image');
     expect(image.items.first.isComicKind, isTrue);
+    expect(image.items.first.isImageKind, isTrue);
 
     final novel = await catalog.fetch(byId['n']!);
     expect(novel.items.first.kind, 'novel');

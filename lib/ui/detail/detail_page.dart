@@ -17,6 +17,7 @@ import '../app_scope.dart';
 import '../javbus/javbus_pages.dart';
 import '../redeem_dialog.dart';
 import '../comic/comic_reader_page.dart';
+import '../image/image_viewer_page.dart';
 import '../novel/novel_reader_page.dart';
 import '../downloads/download_picker_page.dart';
 import '../player/playback_handle.dart';
@@ -51,9 +52,19 @@ part 'detail_widgets.dart';
 bool detailPlayIndexInRange(int index, int episodeCount) =>
     index >= 0 && index < episodeCount;
 
+/// 圖片圖集路由：逐件 kind=image 明示優先；冇逐件 kind 時跟
+/// 站源 manifest 嘅 image 申報。explicit comic/video 唔會俾
+/// image 站源蓋過，混合模組逐件類型仍然準確。
+bool detailUsesImageViewer(Drama drama) {
+  if (drama.isImageKind) return true;
+  if (drama.kind.isNotEmpty) return false;
+  return SourceSite.byId(drama.source).image;
+}
+
 String detailEpisodeUnit(Drama drama) {
   final source = SourceSite.byId(drama.source);
   if (drama.isNovelKind || (drama.kind.isEmpty && source.novel)) return '章';
+  if (detailUsesImageViewer(drama)) return '组';
   if (drama.isComicKind || (drama.kind.isEmpty && source.comic)) return '话';
   return '集';
 }
@@ -387,7 +398,13 @@ class _DetailPageState extends State<DetailPage> {
     super.dispose();
   }
 
+  bool get _image => detailUsesImageViewer(widget.drama);
+
+  // _comic 喺詳情頁代表「逐頁圖片內容」嘅共用閘門（唔自動播放、
+  // 唔預開播放器、經 _read 入閱讀介面）；_image 再分流去專用
+  // 圖片檢視器，其餘先係漫畫閱讀器。
   bool get _comic =>
+      _image ||
       widget.drama.isComicKind ||
       (widget.drama.kind.isEmpty && SourceSite.byId(widget.drama.source).comic);
 
@@ -422,9 +439,8 @@ class _DetailPageState extends State<DetailPage> {
     // 同番號版本一樣跳過快取重查。
     unawaited(_loadRelatedVersions(force: true));
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(zh(details.error!))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(zh(details.error!))));
   }
 
   double _startAt(int index, {required bool resume}) {
@@ -571,13 +587,21 @@ class _DetailPageState extends State<DetailPage> {
     _watching = true;
     await Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
-        builder: (_) => ComicReaderPage(
-          store: widget.store,
-          drama: details.drama,
-          episodes: details.episodes,
-          initialIndex: index,
-          resume: resume,
-        ),
+        builder: (_) => _image
+            ? ImageViewerPage(
+                store: widget.store,
+                drama: details.drama,
+                episodes: details.episodes,
+                initialIndex: index,
+                resume: resume,
+              )
+            : ComicReaderPage(
+                store: widget.store,
+                drama: details.drama,
+                episodes: details.episodes,
+                initialIndex: index,
+                resume: resume,
+              ),
       ),
     );
     _watching = false;
@@ -910,9 +934,8 @@ class _DetailPageState extends State<DetailPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -1760,6 +1783,8 @@ class _DetailPageState extends State<DetailPage> {
         ? details.watch != null && details.episodes.isNotEmpty
               ? zh('继续阅读 · 第 ${details.episodes[details.resumeIndex].number} 章')
               : zh('开始阅读')
+        : _image
+        ? zh('开始观看')
         : _comic
         ? zh('开始阅读')
         : details.watch != null && details.episodes.isNotEmpty
@@ -1781,7 +1806,11 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         icon: Icon(
-          _comic || _novel ? Icons.menu_book_rounded : Icons.play_arrow_rounded,
+          _image
+              ? Icons.photo_library_rounded
+              : _comic || _novel
+              ? Icons.menu_book_rounded
+              : Icons.play_arrow_rounded,
         ),
         label: FadeSwitcher(
           child: Text(
@@ -1850,6 +1879,8 @@ class _DetailPageState extends State<DetailPage> {
           ? '剧集信息暂时不可用'
           : _novel
           ? '暂时没有可阅读的章节'
+          : _image
+          ? '暂时没有可观看的图片组'
           : _comic
           ? '暂时没有可阅读的话数'
           : '暂时没有可播放的集数',
@@ -1866,11 +1897,7 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
     final current = details.currentIndex;
-    final unit = _novel
-        ? '章'
-        : _comic
-        ? '话'
-        : detailEpisodeUnit(details.drama);
+    final unit = detailEpisodeUnit(details.drama);
     final summary = [
       '${details.episodes.length} $unit',
       if (current != null) '当前第 ${details.episodes[current].number} $unit',
@@ -1882,6 +1909,8 @@ class _DetailPageState extends State<DetailPage> {
           zh(
             _novel
                 ? '选章'
+                : _image
+                ? '选组'
                 : _comic
                 ? '选话'
                 : '选集',
@@ -2064,6 +2093,8 @@ class _DetailPageState extends State<DetailPage> {
                       zh(
                         _novel
                             ? '选章'
+                            : _image
+                            ? '选组'
                             : _comic
                             ? '选话'
                             : '选集',

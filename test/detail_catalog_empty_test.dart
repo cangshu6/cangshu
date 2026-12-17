@@ -97,7 +97,7 @@ void main() {
     Drama drama({String source = 'nosearch', String kind = ''}) =>
         Drama(id: 'x', source: source, title: 'x', kind: kind);
     expect(detailEpisodeUnit(drama(kind: 'comic')), '话');
-    expect(detailEpisodeUnit(drama(kind: 'image')), '话');
+    expect(detailEpisodeUnit(drama(kind: 'image')), '组');
     expect(detailEpisodeUnit(drama(kind: 'novel')), '章');
     expect(detailEpisodeUnit(drama(kind: 'video')), '集');
     expect(detailEpisodeUnit(drama(source: 'comicsrc')), '话');

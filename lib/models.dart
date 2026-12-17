@@ -468,7 +468,7 @@ class SourceSite {
   final bool comic;
   // 模組申報自己係圖片圖集源（image）：來源分組歸入「圖片」組
   // （優先於漫畫/限制級分組，adult 仍控制權益把關）；內容仍經
-  // comicPages 攞圖、開漫畫閱讀器。未申報為 false。
+  // comicPages 攞圖、開圖片檢視器。未申報為 false。
   final bool image;
   // 模組申報自己係小說源（novel）：來源分組歸入「小說」組
   // （優先於圖片/漫畫/限制級分組，adult 仍控制權益把關）；
@@ -775,6 +775,7 @@ class Drama {
   final String kind;
   bool get isComicKind =>
       kind == 'comic' || kind == 'image' || (kind.isEmpty && comic);
+  bool get isImageKind => kind == 'image';
   bool get isNovelKind => kind == 'novel' || (kind.isEmpty && novel);
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
