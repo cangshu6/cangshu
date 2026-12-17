@@ -58,33 +58,6 @@ enum AppTab {
   final IconData selectedIcon;
 }
 
-/// 導覽高亮邊個 tab：當前 tab 喺導覽列就高亮佢；收納 tab 由
-/// 「我的」打開、唔喺導覽列嗰陣高亮「我的」。手機底欄、側欄、
-/// TV 頂欄共用，唔好一邊有高亮一邊冇。
-AppTab highlightedShellTab(List<AppTab> tabs, AppTab current) =>
-    tabs.contains(current) ? current : AppTab.mine;
-
-/// Ctrl/Cmd+數字切 tab：數字跟導覽列顯示次序（用戶拖拉排序後
-/// 照跟），唔係固定 enum 次序；超出顯示範圍回 null（唔食鍵）。
-/// 收納／不可用 tab 唔喺 [tabs] 入面，自然唔會切去死掣。
-AppTab? shellTabForDigit(List<AppTab> tabs, int digit) =>
-    digit >= 1 && digit <= tabs.length ? tabs[digit - 1] : null;
-
-/// 收納 tab 由「我的」打開可唔可以切入：一般要本身可用；直播
-/// 例外——「我的」直播入口永遠顯示（探測未有內容都出），直播頁
-/// 本身有「暂无可用的直播源」空狀態，唔俾切入就係死掣。
-bool canOpenStowedShellTab(AppTab tab, {required bool available}) =>
-    available || tab == AppTab.live;
-
-/// 當前 tab 要唔要兜底返發現：唔喺導覽列而且變不可用先兜底
-/// （例如綠色模式收起日本AV）。直播例外：探測結果一時變冇內容
-/// 唔好將使用中嘅直播頁踢走，頁面空狀態會交代。
-bool shellTabNeedsFallback(
-  AppTab tab, {
-  required bool inBar,
-  required bool available,
-}) => !inBar && !available && tab != AppTab.live;
-
 Future<T?> openPage<T>(BuildContext context, WidgetBuilder builder) =>
     Navigator.of(
       context,
@@ -381,9 +354,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _onStoreChanged() {
     // 可見直播源清單變咗（裝/刪直播模組、切換成人內容開關）
     // 就重新探測，直播分頁即時跟返。
-    final liveKey = LiveSource.visibleAll(!widget.store.showAdultContent)
-        .map((source) => source.id)
-        .join(',');
+    final liveKey = LiveSource.visibleAll(
+      !widget.store.showAdultContent,
+    ).map((source) => source.id).join(',');
     if (liveKey != _liveSourcesKey) unawaited(_probeLive());
     final paired = widget.store.syncState.paired;
     // 影視庫清單快取更新（開 app/登入 fetch 完成）都要重建，
@@ -416,6 +389,12 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (engine == null || !mounted) return;
     if (engine.consumeUpdateRequired()) {
       unawaited(checkUpdateManually(context));
+    }
+    final moduleFailure = engine.consumeModuleSyncFailure();
+    if (moduleFailure.isNotEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(moduleFailure)));
     }
   }
 
@@ -463,19 +442,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
     if (focusedTextField() != null) return KeyEventResult.ignored;
-    final digit = switch (key) {
-      LogicalKeyboardKey.digit1 => 1,
-      LogicalKeyboardKey.digit2 => 2,
-      LogicalKeyboardKey.digit3 => 3,
-      LogicalKeyboardKey.digit4 => 4,
-      LogicalKeyboardKey.digit5 => 5,
-      LogicalKeyboardKey.digit6 => 6,
-      LogicalKeyboardKey.digit7 => 7,
-      _ => 0,
+    final tabIndex = switch (key) {
+      LogicalKeyboardKey.digit1 => 0,
+      LogicalKeyboardKey.digit2 => 1,
+      LogicalKeyboardKey.digit3 => 2,
+      LogicalKeyboardKey.digit4 => 3,
+      LogicalKeyboardKey.digit5 => 4,
+      _ => -1,
     };
-    final tab = shellTabForDigit(_tabs, digit);
-    if (tab != null) {
-      _tap(tab);
+    if (tabIndex >= 0 && tabIndex < AppTab.values.length) {
+      _tap(AppTab.values[tabIndex]);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -591,16 +567,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // 收納 tab 由「我的」打開：唔喺底部 bar 都要切到嗰頁，
     // 底部 bar／側欄照顯示，用戶撳其他 tab 就出得返，唔會卡死。
     if (!_tabs.contains(tab) &&
-        !(stowed &&
-            canOpenStowedShellTab(tab, available: _tabAvailable(tab)) &&
-            _stowable(tab) != null)) {
+        !(stowed && _tabAvailable(tab) && _stowable(tab) != null)) {
       return;
-    }
-    // 切去第二個 tab 就取消雙擊返回退出窗口：窗口只屬於撳返回
-    // 嗰陣嘅發現頁，跨 tab 返嚟唔可以唔警告直接退出。
-    if (tab != _tab) {
-      _exitWindow?.cancel();
-      _exitWindow = null;
     }
     _barsShown.value = true;
     setState(() => _tab = tab);
@@ -745,6 +713,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _mineEntry,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
       onOpenTab: (tab) => _select(tab, stowed: true),
+      liveAvailable: _liveAvailable,
     ),
   };
 
@@ -756,13 +725,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final tabs = _tabs;
     // 收納 tab 由「我的」打開時唔喺 bar 入面但仍可用，唔好兜底走；
     // 變不可用（例如綠色模式收起日本AV）先返發現。
-    if (shellTabNeedsFallback(
-      _tab,
-      inBar: tabs.contains(_tab),
-      available: _tabAvailable(_tab),
-    )) {
-      _tab = AppTab.explore;
-    }
+    if (!tabs.contains(_tab) && !_tabAvailable(_tab)) _tab = AppTab.explore;
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
@@ -843,9 +806,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           neon: widget.store.themeStyle == 'neon',
                           // 收納 tab 打開時 bar 冇佢，高亮返「我的」，
                           // 唔好俾 -1 入去令指示器飛出界。
-                          selectedIndex: tabs.indexOf(
-                            highlightedShellTab(tabs, _tab),
-                          ),
+                          selectedIndex: tabs.contains(_tab)
+                              ? tabs.indexOf(_tab)
+                              : tabs.indexOf(AppTab.mine),
                           onSelected: (index) => _tap(tabs[index]),
                           onReorder: _reorderTabs,
                           items: [
@@ -922,7 +885,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   };
 
   Widget _televisionHeader() {
-    final highlighted = highlightedShellTab(_tabs, _tab);
     final tabs = Row(
       key: _televisionTabs,
       spacing: 6,
@@ -930,7 +892,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         for (final tab in _tabs)
           _TelevisionTab(
             tab: tab,
-            selected: tab == highlighted,
+            selected: tab == _tab,
             focusNode: _tabFocus[tab.index],
             onTap: () => _select(tab),
           ),
@@ -959,7 +921,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         children: [
           _SideBar(
             tabs: _tabs,
-            selected: highlightedShellTab(_tabs, _tab),
+            selected: _tab,
             expanded: expanded,
             badged: _badged,
             onSelect: _tap,

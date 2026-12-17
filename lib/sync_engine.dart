@@ -32,6 +32,9 @@ class SyncEngine extends ChangeNotifier {
   bool _disposed = false;
   Timer? _debounce;
   Timer? _periodic;
+  Timer? _moduleRetry;
+  String _moduleSyncFailure = '';
+  final _failedModuleIds = <String>{};
 
   /// 呢次啟動內啱啱註冊成功：帳號頁用嚟彈一次「註冊成功，
   /// 3 日試用」提示（見 [consumeJustRegistered]）。只係
@@ -53,6 +56,14 @@ class SyncEngine extends ChangeNotifier {
     if (!_updateRequired) return false;
     _updateRequired = false;
     return true;
+  }
+
+  /// 模組同步安裝失敗提示（shell 彈 SnackBar 用）：攞走即清，
+  /// 同一輪失敗只彈一次；自動重試再失敗會再 set。
+  String consumeModuleSyncFailure() {
+    final message = _moduleSyncFailure;
+    _moduleSyncFailure = '';
+    return message;
   }
 
   bool get busy => _busy;
@@ -84,7 +95,9 @@ class SyncEngine extends ChangeNotifier {
     // 已登入：先用已存密鑰令加密模組即時可用，再背景刷新密鑰
     // （管理員輪換密鑰後自動跟上）。
     if (paired) {
-      unawaited(_gate.applyStoredModuleKey().then((_) => _gate.fetchModuleKey()));
+      unawaited(
+        _gate.applyStoredModuleKey().then((_) => _gate.fetchModuleKey()),
+      );
     }
     store.onSyncDirty = _schedulePush;
     _periodic ??= Timer.periodic(const Duration(minutes: 15), (_) {
@@ -97,6 +110,7 @@ class SyncEngine extends ChangeNotifier {
     _disposed = true;
     _debounce?.cancel();
     _periodic?.cancel();
+    _moduleRetry?.cancel();
     if (store.onSyncDirty == _schedulePush) store.onSyncDirty = null;
     super.dispose();
   }
@@ -110,10 +124,7 @@ class SyncEngine extends ChangeNotifier {
   void onResume() {
     if (paired && !_authFailed) {
       _debounce?.cancel();
-      _debounce = Timer(
-        const Duration(seconds: 3),
-        () => unawaited(syncNow()),
-      );
+      _debounce = Timer(const Duration(seconds: 3), () => unawaited(syncNow()));
     }
   }
 
@@ -219,7 +230,9 @@ class SyncEngine extends ChangeNotifier {
         body: {
           'username': name,
           'resetCode': resetCode.trim(),
-          'newPass' 'word': newPassword,
+          'newPass'
+                  'word':
+              newPassword,
           'deviceId': state.deviceId,
           'stableDeviceId': await _stableDeviceId(),
           'deviceName': _deviceName,
@@ -248,7 +261,9 @@ class SyncEngine extends ChangeNotifier {
         auth: false,
         body: {
           'username': name,
-          'pass' 'word': password,
+          'pass'
+                  'word':
+              password,
           'deviceId': state.deviceId,
           'stableDeviceId': await _stableDeviceId(),
           'deviceName': _deviceName,
@@ -279,9 +294,14 @@ class SyncEngine extends ChangeNotifier {
     );
     _authFailed = false;
     _justRegistered = isRegister;
-    _refreshEntitlements();
-    // 登入後攞帳號模組密鑰俾核心，加密模組先可用。
-    unawaited(_gate.fetchModuleKey());
+    // 全新登入競態：權益同模組密鑰要等刷新完先同步安裝，
+    // 否則贊助模組會因權益快取未更新安裝失敗又唔重試。
+    try {
+      await _gate.refreshEntitlements();
+    } catch (_) {}
+    try {
+      await _gate.fetchModuleKey();
+    } catch (_) {}
     unawaited(syncNow());
   }
 
@@ -301,9 +321,7 @@ class SyncEngine extends ChangeNotifier {
       return zh('登录失败，请检查用户名同密码');
     }
     if (message.contains('400')) {
-      return path == '/login'
-          ? zh('登录失败，请检查用户名同密码')
-          : passwordPolicyHint;
+      return path == '/login' ? zh('登录失败，请检查用户名同密码') : passwordPolicyHint;
     }
     return message;
   }
@@ -345,34 +363,34 @@ class SyncEngine extends ChangeNotifier {
     notifyListeners();
     final epoch = store.profileEpoch;
     try {
+      // 安裝模組前先刷新權益，避免用舊快取誤判鎖定。
+      try {
+        await _gate.refreshEntitlements();
+      } catch (_) {}
       // 1) Pull + 套用（遠端 LWW 勝出項）。
-      final pulled = await _request(
-        'GET',
-        '/sync?since=${state.lastPullTs}',
-      );
+      final pulled = await _request('GET', '/sync?since=${state.lastPullTs}');
       final remote = [
         for (final row in pulled['items'] as List? ?? const [])
-          if (row is Map)
-            SyncItem.fromJson(Map<String, dynamic>.from(row)),
+          if (row is Map) SyncItem.fromJson(Map<String, dynamic>.from(row)),
       ].where((item) => item.valid).toList();
       final serverTime =
           (pulled['serverTime'] as num?)?.toInt() ?? state.lastPullTs;
       final plan = await store.applySyncItems(remote, epoch: epoch);
-      await _applyModulePlan(plan, epoch);
+      final moduleFailures = await _applyModulePlan(plan, epoch);
       // 2) 本地模組清單 diff（有變先標 dirty）。同步只支援
       // 商店/內置模組：本機側載模組唔入 payload、唔出墓碑，
       // 佢哋的追劇/收藏/歷史/設定記錄亦唔推送。
       final resolved = await _resolveSyncableSources();
       await _refreshModulePayloads(resolved);
       // 3) Push dirty（分批）。
-      final snapshot = store.syncSnapshot(
-        syncableSources: resolved.syncable,
-      );
+      final snapshot = store.syncSnapshot(syncableSources: resolved.syncable);
       for (final chunk in chunkSyncItems(snapshot)) {
         await _request(
           'POST',
           '/sync',
-          body: {'items': [for (final item in chunk) item.toJson()]},
+          body: {
+            'items': [for (final item in chunk) item.toJson()],
+          },
         );
         await store.syncClearPushed(chunk);
       }
@@ -380,9 +398,20 @@ class SyncEngine extends ChangeNotifier {
         state.copyWith(
           lastPullTs: serverTime,
           lastSyncAt: DateTime.now().millisecondsSinceEpoch,
-          lastError: '',
+          lastError: moduleFailures.isEmpty
+              ? ''
+              : zh('有 ${moduleFailures.length} 个模块同步安装失败，将自动重试'),
         ),
       );
+      if (moduleFailures.isNotEmpty) {
+        _moduleSyncFailure = zh('有 ${moduleFailures.length} 个模块同步安装失败，将自动重试');
+        DiaryService.add(zh('[同步] 模組安裝失敗待重試：${moduleFailures.join(', ')}'));
+        _moduleRetry?.cancel();
+        _moduleRetry = Timer(
+          const Duration(seconds: 60),
+          () => unawaited(syncNow()),
+        );
+      }
       _authFailed = false;
       _refreshEntitlements();
     } on _SyncUpdateRequired {
@@ -413,7 +442,9 @@ class SyncEngine extends ChangeNotifier {
   /// 安裝按商店索引推斷（喺索引入面當 store，唔喺當 local）。
   /// 商店索引攞唔到時退回記錄+內置，推斷唔到的舊安裝今輪
   /// 當 local 排除（唔出墓碑，唔會誤刪其他裝置的模組）。
-  Future<({Set<String> syncable, Set<String> excluded, List<SourceModule> modules})>
+  Future<
+    ({Set<String> syncable, Set<String> excluded, List<SourceModule> modules})
+  >
   _resolveSyncableSources() async {
     var modules = const <SourceModule>[];
     try {
@@ -482,18 +513,54 @@ class SyncEngine extends ChangeNotifier {
           'order': order.indexOf(module.id),
         });
       }
-      await store.syncTouchModules(
-        payloads,
-        excludedIds: resolved.excluded,
-      );
+      // 對賬保留：已同步記錄但未裝到（安裝失敗待重試）嘅模組，
+      // payload 照留，唔好出墓碑刪埋其他裝置嗰份。
+      for (final entry in store.syncedModulePayloads.entries) {
+        if (!payloads.containsKey(entry.key) &&
+            resolved.syncable.contains(entry.key) &&
+            !resolved.excluded.contains(entry.key)) {
+          payloads[entry.key] = entry.value;
+        }
+      }
+      await store.syncTouchModules(payloads, excludedIds: resolved.excluded);
     } catch (_) {}
   }
 
-  Future<void> _applyModulePlan(
+  Future<List<String>> _applyModulePlan(
     ({List<SyncItem> install, List<String> uninstall}) plan,
     int epoch,
   ) async {
-    if (plan.install.isEmpty && plan.uninstall.isEmpty) return;
+    final failures = <String>[];
+    // 對賬：已同步記錄但本機未裝（之前安裝失敗）嘅模組，
+    // 今輪一齊重試，唔靠 pull 再派（lastPullTs 已推進）。
+    final installItems = [...plan.install];
+    final plannedIds = {for (final item in plan.install) item.id};
+    // 只對賬之前失敗過嘅（記憶體名單／上次錯誤記錄），
+    // 用戶本機主動卸載嘅唔好裝返。
+    final reconcile =
+        _failedModuleIds.isNotEmpty || state.lastError.contains(zh('模块同步安装失败'));
+    for (final entry in store.syncedModulePayloads.entries) {
+      if (!reconcile) break;
+      if (_failedModuleIds.isNotEmpty &&
+          !_failedModuleIds.contains(entry.key)) {
+        continue;
+      }
+      if (plannedIds.contains(entry.key)) continue;
+      Object? data;
+      try {
+        data = jsonDecode(entry.value);
+      } catch (_) {}
+      installItems.add(
+        SyncItem(
+          collection: 'modules',
+          id: entry.key,
+          data: data,
+          updatedAt: 0,
+          deleted: false,
+        ),
+      );
+    }
+    if (installItems.isEmpty && plan.uninstall.isEmpty) return failures;
     try {
       final installedModules = {
         for (final module in await repository.modules()) module.id: module,
@@ -526,8 +593,8 @@ class SyncEngine extends ChangeNotifier {
         };
         indexFetched = true;
       } catch (_) {}
-      for (final item in plan.install) {
-        if (store.profileEpoch != epoch || store.locked) return;
+      for (final item in installItems) {
+        if (store.profileEpoch != epoch || store.locked) return failures;
         if (installed.contains(item.id)) continue;
         final entry = gated[item.id];
         // 同步只支援商店/內置模組：索引入面冇的模組（其他裝置
@@ -549,10 +616,13 @@ class SyncEngine extends ChangeNotifier {
             origin: entry?.bundled == true ? 'builtin' : 'store',
           );
         } catch (error) {
+          failures.add(item.id);
+          _failedModuleIds.add(item.id);
           DiaryService.add(zh('[同步] 安装模块 ${item.id} 失败：$error'));
         }
       }
     } catch (_) {}
+    return failures;
   }
 
   // ---- HTTP ----
@@ -566,10 +636,9 @@ class SyncEngine extends ChangeNotifier {
     final client = HttpClient(context: appSecurityContext);
     try {
       final uri = Uri.parse('${state.serverUrl}$path');
-      final request = await (method == 'GET'
-              ? client.getUrl(uri)
-              : client.postUrl(uri))
-          .timeout(const Duration(seconds: 15));
+      final request =
+          await (method == 'GET' ? client.getUrl(uri) : client.postUrl(uri))
+              .timeout(const Duration(seconds: 15));
       if (auth) {
         request.headers.set(
           HttpHeaders.authorizationHeader,
@@ -578,10 +647,7 @@ class SyncEngine extends ChangeNotifier {
       }
       // 逼更新標記：伺服器開咗最低版本檢查嗰陣，冇標記／舊 build
       // 會回 426。標記由 +197 起送出。
-      request.headers.set(
-        'X-Hopeapp-Build',
-        '${await currentBuildNumber()}',
-      );
+      request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
       if (body != null) {
         // Explicit Content-Length: some servers (incl. Python
         // BaseHTTPRequestHandler) do not decode chunked request bodies.

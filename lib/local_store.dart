@@ -88,9 +88,7 @@ const _backupFlags = {
   'tabBarMaccms',
   'tabBarLive',
   'tabBarFollow',
-  'tabBarTmdb',
   'tabBarJavbus',
-  'showAdultContent',
 };
 String get _blocked => zh('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');
 String get _unreadable =>
@@ -950,13 +948,10 @@ class LocalStore extends ChangeNotifier {
   /// 探索頁可選的來源：申報了 live 的直播模組改由直播區進入，
   /// 唔喺探索頁來源清單重複出現（模組商店照舊列出）；MacCMS
   /// 通用源只喺影視庫分頁出現，唔入發現頁；收起嘅源亦唔出現
-  /// （搜尋仍可揀，見 [sources]）。綠色模式（成人內容關閉）下
-  /// adult 源唔入清單：當前源係 adult 時 [source] 自然跌返
-  /// 第一個可用源，發現頁目錄唔會照出成人源。
+  /// （搜尋仍可揀，見 [sources]）。
   List<SourceSite> get exploreSources => sources
       .where(
         (site) =>
-            (showAdultContent || !site.adult) &&
             !site.live &&
             !site.macCms &&
             !site.tabOnly &&
@@ -1520,68 +1515,32 @@ class LocalStore extends ChangeNotifier {
     [for (final follow in follows) follow.toJson()],
   );
 
-  // 追蹤清單所有寫入都喺 queue 入面讀最新清單先計，唔喺
-  // queue 外面影低舊清單再成份寫回：新作檢查查好耐，期間
-  // 用戶 toggle TMDB 演員，舊清單寫回會覆蓋嗰次 toggle。
-  Future<void> _writeActressFollows(List<ActressFollow> follows) async {
-    await _writeUserSettings({
-      ..._userSettings,
-      'actressFollows': [for (final follow in follows) follow.toJson()],
-    });
-    _notify();
-  }
-
   Future<void> toggleActressFollow({
     required String id,
     required String name,
     String avatar = '',
-  }) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch) return;
-      final follows = actressFollows;
-      await _writeActressFollows(
-        follows.any((follow) => follow.id == id)
-            ? [
-                for (final follow in follows)
-                  if (follow.id != id) follow,
-              ]
-            : [...follows, ActressFollow(id: id, name: name, avatar: avatar)],
-      );
-    });
-  }
-
-  Future<void> markActressSeen(String id) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch) return;
-      final follows = actressFollows;
-      if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
-      await _writeActressFollows([
+  }) async {
+    final follows = actressFollows;
+    if (follows.any((follow) => follow.id == id)) {
+      await setActressFollows([
         for (final follow in follows)
-          follow.id == id ? markActressSeenFollow(follow) : follow,
+          if (follow.id != id) follow,
       ]);
-    });
+    } else {
+      await setActressFollows([
+        ...follows,
+        ActressFollow(id: id, name: name, avatar: avatar),
+      ]);
+    }
   }
 
-  /// 日本AV新作檢查結果寫回：喺 queue 入面以最新清單合併
-  /// （見 mergeActressCheckResults），檢查期間嘅 toggle／
-  /// 標記已睇唔會俾舊 snapshot 覆蓋。
-  Future<void> applyActressCheckResults({
-    required List<ActressFollow> snapshot,
-    required Map<String, ActressFollow> checked,
-  }) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch || checked.isEmpty) return;
-      final current = actressFollows;
-      final merged = mergeActressCheckResults(current, snapshot, checked);
-      if (jsonEncode([for (final f in merged) f.toJson()]) ==
-          jsonEncode([for (final f in current) f.toJson()])) {
-        return;
-      }
-      await _writeActressFollows(merged);
-    });
+  Future<void> markActressSeen(String id) async {
+    final follows = actressFollows;
+    if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
+    await setActressFollows([
+      for (final follow in follows)
+        follow.id == id ? markActressSeenFollow(follow) : follow,
+    ]);
   }
 
   /// 內置思源黑體：關閉改用系統原生字體。
@@ -2352,24 +2311,6 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
-  /// 已收藏項目 category 自癒：舊 TMDB 動漫收藏可能存咗
-  /// 「剧集」（收藏嗰陣冇 genre 資料），詳情載完知正確分類
-  /// 後回寫，追劇頁先入啱格。只改已存在項目嘅 category，
-  /// 唔新增、唔郁追劇狀態；相同就唔寫。
-  Future<void> healFavoriteCategory(String id, String category) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (epoch != _epoch || category.isEmpty) return;
-      final existing = _favorites[id];
-      if (existing == null || existing.category == category) return;
-      final merged = existing.merge(
-        Drama(id: id, source: existing.source, title: '', category: category),
-      );
-      await _saveFavorites(Map.of(_favorites)..[id] = merged);
-      _notify();
-    });
-  }
-
   Future<void> removeFavorites(Set<String> ids) {
     final epoch = _epoch;
     return _queue(() async {
@@ -2602,9 +2543,7 @@ class LocalStore extends ChangeNotifier {
       'tabBarMaccms': tabBarMaccms,
       'tabBarLive': tabBarLive,
       'tabBarFollow': tabBarFollow,
-      'tabBarTmdb': tabBarTmdb,
       'tabBarJavbus': tabBarJavbus,
-      'showAdultContent': showAdultContent,
       'tabOrder': tabOrder,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
@@ -2714,15 +2653,6 @@ class LocalStore extends ChangeNotifier {
           order.length > 100 ||
           order.any((id) => id is! String || !validSourceId(id))) {
         throw FormatException(zh('备份站源顺序无效'));
-      }
-    }
-    if (data['tabOrder'] case final Object order) {
-      if (order is! List ||
-          order.length > defaultTabOrder.length ||
-          order.any(
-            (name) => name is! String || !defaultTabOrder.contains(name),
-          )) {
-        throw FormatException(zh('备份分頁顺序无效'));
       }
     }
     if (data['modules'] case final Object modules) {
@@ -2874,7 +2804,6 @@ class LocalStore extends ChangeNotifier {
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
-        if (data['tabOrder'] case final List order) 'tabOrder': order,
         if (data['pinnedSources'] case final List pinned)
           'pinnedSources': pinned,
         if (data['blurCoversLaunch'] case final String mode)
@@ -2984,6 +2913,11 @@ class LocalStore extends ChangeNotifier {
 
   /// 全部安裝來源記錄（同步引擎解析可同步源集合用）。
   Map<String, String> get moduleOrigins => Map.unmodifiable(_moduleOrigins);
+
+  /// 已同步模組 payload（對賬用）：記錄咗但未裝到嘅模組要重試安裝，
+  /// 唔可以當刪除出墓碑。
+  Map<String, String> get syncedModulePayloads =>
+      Map.unmodifiable(_syncMeta.modulePayloads);
 
   /// 模組清單變化時由引擎呼叫：以 payload JSON 做 diff，
   /// 有變才 touch（payload 存書記檔，下次 diff 用）。
