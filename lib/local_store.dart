@@ -1775,9 +1775,10 @@ class LocalStore extends ChangeNotifier {
 
   List<String> get recentSearches {
     if (locked) return const [];
-    return _list(
-      _userSettings['recentSearches'],
-    ).whereType<String>().take(20).toList();
+    return _list(_userSettings['recentSearches'])
+        .whereType<String>()
+        .take(20)
+        .toList();
   }
 
   List<FavoriteTag> get favoriteTags {
@@ -2464,27 +2465,6 @@ class LocalStore extends ChangeNotifier {
       if (changed) _notify();
     });
   }
-
-  /// 模組健康檢查已上傳回報嘅本地去重鍵（module|version|stage|hash）。
-  /// 裝置本地記錄，唔同步（見 syncExcludedGlobalKeys）。
-  Set<String> get moduleHealthReportedKeys =>
-      switch (_settings['moduleHealthReported']) {
-        final List<dynamic> values => values.whereType<String>().toSet(),
-        _ => <String>{},
-      };
-
-  Future<void> markModuleHealthReported(Iterable<String> keys) =>
-      _queue(() async {
-        final merged = {...moduleHealthReportedKeys, ...keys};
-        // 上限 500 條，舊嘅先掉（模組更新版本後鍵自然唔同）。
-        final trimmed = merged.length <= 500
-            ? merged
-            : merged.skip(merged.length - 500).toSet();
-        await _saveSettings({
-          ..._settings,
-          'moduleHealthReported': trimmed.toList(),
-        });
-      });
 
   Future<void> clearHistory() {
     final epoch = _epoch;

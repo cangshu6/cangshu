@@ -11,7 +11,6 @@ import '../app_scope.dart';
 import '../downloads/downloads_page.dart';
 import '../javbus/javbus_pages.dart' show javbusGateOpen;
 import '../modules/auth_hub_page.dart';
-import '../modules/module_health_page.dart';
 import '../modules/modules_page.dart';
 import '../shell/app_shell.dart';
 import '../settings/settings_page.dart';
@@ -68,9 +67,6 @@ class MinePage extends StatelessWidget {
 
   void _openModules(BuildContext context) =>
       openPage<void>(context, (_) => ModulesPage(store: store));
-
-  void _openModuleHealth(BuildContext context) =>
-      openPage<void>(context, (_) => ModuleHealthPage(store: store));
 
   void _openSettings(BuildContext context) =>
       openPage<void>(context, (_) => SettingsPage(store: store));
@@ -157,11 +153,6 @@ class MinePage extends StatelessWidget {
         onTap: () => _openModules(context),
       ),
       _Entry(
-        icon: Icons.health_and_safety_outlined,
-        title: '模块健康检查',
-        onTap: () => _openModuleHealth(context),
-      ),
-      _Entry(
         icon: Icons.key_outlined,
         title: zh('登录与验证'),
         onTap: () => openPage<void>(context, (_) => AuthHubPage(store: store)),
@@ -196,11 +187,6 @@ class MinePage extends StatelessWidget {
         icon: Icons.extension_outlined,
         title: '模块',
         onTap: () => _openModules(context),
-      ),
-      _Entry(
-        icon: Icons.health_and_safety_outlined,
-        title: '模块健康检查',
-        onTap: () => _openModuleHealth(context),
       ),
       _Entry(
         icon: Icons.key_outlined,
@@ -280,14 +266,6 @@ class MinePage extends StatelessWidget {
                   title: '模块',
                   subtitle: '安装与管理站源模块',
                   onTap: () => _openModules(context),
-                ),
-              ),
-              Expanded(
-                child: _TelevisionEntry(
-                  icon: Icons.health_and_safety_outlined,
-                  title: '模块健康检查',
-                  subtitle: '检测已安装模块是否正常',
-                  onTap: () => _openModuleHealth(context),
                 ),
               ),
               Expanded(

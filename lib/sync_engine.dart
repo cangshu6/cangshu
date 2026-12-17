@@ -134,19 +134,6 @@ class SyncEngine extends ChangeNotifier {
     _debounce = Timer(const Duration(seconds: 30), () => unawaited(syncNow()));
   }
 
-  /// 上傳模組健康檢查故障回報（POST /module-health/report，
-  /// Bearer 同同步共用 token/base URL）。回 server accepted 數；
-  /// 未登入/網絡失敗 throw，UI 顯示俾用戶知，唔靜默吞。
-  Future<int> reportModuleHealth(Map<String, Object?> payload) async {
-    if (!paired) throw StateError(zh('尚未登录账号'));
-    final result = await _request(
-      'POST',
-      '/module-health/report',
-      body: payload,
-    );
-    return (result['accepted'] as num?)?.toInt() ?? 0;
-  }
-
   void onResume() {
     if (paired && !_authFailed) {
       _debounce?.cancel();
