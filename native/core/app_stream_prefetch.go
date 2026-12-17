@@ -151,6 +151,7 @@ func (stream *nativeStreamServer) prefetchSegment(session *nativeStreamSession, 
 	}
 	contentType := response.Header.Get("Content-Type")
 	if unpacked, ok := nativeUnpackPNGHLS(body); ok {
+		session.markPNGWrapped()
 		body = unpacked
 		contentType = "video/MP2T"
 	}

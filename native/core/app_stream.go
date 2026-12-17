@@ -48,6 +48,9 @@ type nativeStreamSession struct {
 	cencMu       sync.Mutex
 	cenc         *cencLayout
 	adBlock      bool
+	// pngWrappedSegments：呢個 session 已證實分片係 PNG 包裝
+	// （roUd chunk），之後分片請求唔轉發 Range，見 app_stream_png.go。
+	pngWrappedSegments bool
 	// HLS 分片预取状态，见 app_stream_prefetch.go。
 	prefetchMu       sync.Mutex
 	prefetchSegments []string
@@ -437,6 +440,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		} else {
 			data := asset.data
 			if unpacked, ok := nativeUnpackPNGHLS(data); ok {
+				session.markPNGWrapped()
 				data = unpacked
 				writer.Header().Set("Content-Type", "video/MP2T")
 			} else {
@@ -469,7 +473,14 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	}
 	upstream.Header.Set("User-Agent", UserAgent)
 	upstream.Header.Set("Referer", session.referer)
+	// 已證實 PNG 包裝分片嘅 session：播放器嘅 Range 係對解包後
+	// TS 嘅偏移，轉發去上游只會攞到 PNG 切片，解唔到包。唔轉發，
+	// 全量攞返嚟解包，再由 ServeContent 按播放器 Range 派切片。
+	knownPNGSegment := asset.kind == "segment" && request.Method == http.MethodGet && session.pngWrapped()
 	for _, name := range []string{"Range", "If-Range"} {
+		if knownPNGSegment {
+			break
+		}
 		if value := request.Header.Get(name); value != "" {
 			upstream.Header.Set(name, value)
 		}
@@ -495,8 +506,9 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	playlist := strings.Contains(contentType, "mpegurl") ||
 		(strings.HasSuffix(strings.ToLower(finalURL.Path), ".m3u8") && !contentIsMP4)
 	reader := bufio.NewReader(response.Body)
+	var peek []byte
 	if request.Method == http.MethodGet {
-		peek, _ := reader.Peek(512)
+		peek, _ = reader.Peek(512)
 		bodyIsPlaylist := strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(string(peek), "\ufeff")), "#EXTM3U")
 		if bodyIsPlaylist {
 			playlist = true
@@ -523,6 +535,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			return
 		}
 		if unpacked, ok := nativeUnpackPNGHLS(body); ok {
+			session.markPNGWrapped()
 			body = unpacked
 		}
 		text := nativeAdCleaned(session, strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff")), finalURL.String())
@@ -549,13 +562,32 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		_, _ = io.WriteString(writer, session.lanPlaylist(request, rewritten))
 		return
 	}
-	// PNG-wrapped HLS 分片：無 Range 嘅分片請求先緩衝成段，
-	// 偵測到 roUd chunk 就改派解包後嘅 payload。
+	// PNG-wrapped HLS 分片：緩衝成段，偵測到 roUd chunk 就改派
+	// 解包後嘅 payload。播放器攞分片通常帶 Range: bytes=0-，上游
+	// 回 206 PNG 切片原樣透傳嘅話播放器解唔到 TS，會逐片跳過
+	// 一播跳到尾，所以帶 Range 只要 peek 見 PNG 簽名（或 session
+	// 已證實 PNG 包裝）都要入嚟處理，唔可以跌去下面串流透傳。
 	if asset.kind == "segment" && request.Method == http.MethodGet &&
-		request.Header.Get("Range") == "" && response.StatusCode == http.StatusOK {
+		(knownPNGSegment || bytes.HasPrefix(peek, nativePNGSignature) ||
+			(request.Header.Get("Range") == "" && response.StatusCode == http.StatusOK)) {
 		body, err := io.ReadAll(io.LimitReader(reader, 32<<20+1))
 		if err == nil && len(body) <= 32<<20 {
+			if response.StatusCode == http.StatusPartialContent &&
+				(knownPNGSegment || bytes.HasPrefix(body, nativePNGSignature)) {
+				// 206 切片唔係完整 PNG，解唔到包；除非切片本身就係
+				// 全檔，否則唔帶 Range 全量重攞一次。
+				start, end, total, valid := nativeContentRange(response.Header.Get("Content-Range"))
+				if !valid || start != 0 || end != total-1 {
+					full, fetchErr := stream.nativeFetchSegmentFull(ctx, session, asset)
+					if fetchErr != nil {
+						http.Error(writer, "读取媒体失败，请重试", http.StatusBadGateway)
+						return
+					}
+					body = full
+				}
+			}
 			if unpacked, ok := nativeUnpackPNGHLS(body); ok {
+				session.markPNGWrapped()
 				writer.Header().Set("Content-Type", "video/MP2T")
 				http.ServeContent(writer, request, parts[1], time.Time{}, bytes.NewReader(unpacked))
 				return

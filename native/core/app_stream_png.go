@@ -12,8 +12,11 @@ package core
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
+	"net/http"
 )
 
 var nativePNGSignature = []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
@@ -58,4 +61,45 @@ func nativeUnpackPNGHLS(data []byte) ([]byte, bool) {
 		offset = start + length + 4
 	}
 	return nil, false
+}
+
+// markPNGWrapped 記低呢個 session 嘅分片係 PNG 包裝。之後分片
+// 請求唔再轉發播放器嘅 Range 去上游（嗰個偏移係對解包後 TS，
+// 攞返嚟嘅 PNG 中段切片連簽名都冇，peek 認唔出），改為全量
+// 攞、解包、ServeContent 按 Range 派切片。
+func (session *nativeStreamSession) markPNGWrapped() {
+	session.mu.Lock()
+	session.pngWrappedSegments = true
+	session.mu.Unlock()
+}
+
+func (session *nativeStreamSession) pngWrapped() bool {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.pngWrappedSegments
+}
+
+// nativeFetchSegmentFull 唔帶 Range 全量攞一個分片。帶 Range 嘅
+// 分片請求 peek 見 PNG 簽名嗰陣，手上嘅 206 切片解唔到包，要
+// 全量重攞先解到 roUd chunk。
+func (stream *nativeStreamServer) nativeFetchSegmentFull(ctx context.Context, session *nativeStreamSession, asset nativeStreamAsset) ([]byte, error) {
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.address, nil)
+	if err != nil {
+		return nil, err
+	}
+	upstream.Header.Set("User-Agent", UserAgent)
+	upstream.Header.Set("Referer", session.referer)
+	response, err := stream.nativeRequest(upstream)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, errors.New("分片全量读取失败")
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 32<<20+1))
+	if err != nil || len(body) > 32<<20 {
+		return nil, errors.New("分片过大或读取失败")
+	}
+	return body, nil
 }
