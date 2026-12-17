@@ -26,7 +26,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final dir = Directory.systemTemp.createTempSync('tmdb-cover-');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => dir.delete(recursive: true).catchError((_) => dir));
     final poster = File('${dir.path}/poster.png')
       ..writeAsBytesSync(base64Decode(
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='));
