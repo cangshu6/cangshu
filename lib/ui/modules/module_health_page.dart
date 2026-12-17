@@ -78,7 +78,6 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
     try {
       final summary = await runModuleHealthCheck(
         repository: repository,
-        isEnabled: widget.store.sourceEnabled,
         cancelled: () => _cancelled,
         onProgress: (done, total, result) {
           if (!mounted) return;
@@ -213,7 +212,7 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
         children: [
           Text(
             zh(
-              '逐个检测已安装模块的分类、目录同详情是否正常。'
+              '逐个检测全部已安装模块（包括成人/非免费/已停用）的分类、目录同详情是否正常。'
               '发现故障会自动上传回报（只传模块名、版本同错误类型，'
               '不传账号密码、观看记录或作品标题），方便尽快修复。',
             ),

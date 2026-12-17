@@ -111,6 +111,17 @@ String classifyHealthError(Object error) {
     'cloudflare',
     '人机',
     '人機',
+    // 未贊助/未解鎖模組（加密模組冇密鑰）唔係模組壞，歸 auth，
+    // 排程唔會當真故障去修；但照檢照回報，唔排除成人/非免費。
+    'decrypt',
+    '解密',
+    '赞助',
+    '贊助',
+    '解锁',
+    '解鎖',
+    '锁定',
+    '鎖定',
+    'entitlement',
   ])) {
     return 'auth';
   }
@@ -188,12 +199,12 @@ Map<String, Object?> buildHealthReportPayload({
   ],
 };
 
-/// 行一輪健康檢查。[isEnabled] 判斷模組有冇停用（停用跳過唔上傳）。
+/// 行一輪健康檢查：全部已安裝模組都檢，唔排除成人/非免費/已停用
+/// （確保已上架模組壞咗有人報、排程修得返）。
 /// [onProgress] 每完成一個模組回報（done/total/result），UI 即時更新。
 /// [cancelled] 回 true 後唔再開始新模組（進行中嗰啲等佢完）。
 Future<ModuleHealthSummary> runModuleHealthCheck({
   required AppRepository repository,
-  required bool Function(String moduleId) isEnabled,
   int concurrency = 3,
   Duration stageTimeout = const Duration(seconds: 20),
   void Function(int done, int total, ModuleHealthResult result)? onProgress,
@@ -219,12 +230,15 @@ Future<ModuleHealthSummary> runModuleHealthCheck({
             error: sanitizeHealthErrorText(error),
           ),
         );
-    if (!isEnabled(module.id)) {
-      return ModuleHealthResult(module: module, skippedReason: '已停用');
-    }
     // load：核心載入模組時已經記低嘅錯誤（JS 語法/解密失敗等）。
+    // 解密/未解鎖類歸 auth（唔係模組壞），其餘 load_error。
     if (module.error.trim().isNotEmpty) {
-      return fail('load', 'load_error', module.error);
+      final code = classifyHealthError(module.error);
+      return fail(
+        'load',
+        code == 'unknown' ? 'load_error' : code,
+        module.error,
+      );
     }
     // categories
     final List<CatalogCategory> categories;

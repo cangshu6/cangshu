@@ -30,7 +30,7 @@ SourceModule mod(
 );
 
 /// 按 source 分流嘅假 repository：good 正常、badcat 目錄 503、
-/// baddetail 詳情空集數、loadfail 載入錯誤、off 已停用（靠 isEnabled）。
+/// baddetail 詳情空集數、loadfail 載入錯誤、off 正常（停用都照檢）。
 class HealthFakeRepository extends FakeRepository {
   int concurrentCatalog = 0;
   int maxConcurrentCatalog = 0;
@@ -42,6 +42,7 @@ class HealthFakeRepository extends FakeRepository {
     mod('baddetail'),
     mod('loadfail', error: 'SyntaxError: unexpected token'),
     mod('off'),
+    mod('locked', error: 'decrypt failed: module locked, sponsor required'),
   ];
 
   @override
@@ -127,15 +128,18 @@ void main() {
       final progress = <int>[];
       final summary = await runModuleHealthCheck(
         repository: repo,
-        isEnabled: (id) => id != 'off',
         concurrency: 2,
         onProgress: (done, total, _) => progress.add(done),
       );
-      expect(summary.checkedCount, 4);
-      expect(summary.okCount, 1);
-      expect(summary.skippedCount, 1);
+      // 全部已安裝都檢：成人/非免費/停用唔排除
+      expect(summary.checkedCount, 6);
+      expect(summary.okCount, 2);
+      expect(summary.skippedCount, 0);
       final byId = {for (final f in summary.failures) f.moduleId: f};
-      expect(byId.keys, containsAll(['badcat', 'baddetail', 'loadfail']));
+      expect(
+        byId.keys,
+        containsAll(['badcat', 'baddetail', 'loadfail', 'locked']),
+      );
       expect(byId['badcat']!.stage, 'catalog');
       expect(byId['badcat']!.errorCode, 'http');
       expect(byId['badcat']!.error, isNot(contains('secret123')));
@@ -144,14 +148,16 @@ void main() {
       expect(byId['baddetail']!.error, isNot(contains('秘密标题剧')));
       expect(byId['loadfail']!.stage, 'load');
       expect(byId['loadfail']!.errorCode, 'load_error');
-      expect(progress.length, 5);
+      // 未解鎖/未贊助唔係模組壞：歸 auth，照回報唔排除
+      expect(byId['locked']!.stage, 'load');
+      expect(byId['locked']!.errorCode, 'auth');
+      expect(progress.length, 6);
       expect(repo.maxConcurrentCatalog, lessThanOrEqualTo(2));
     });
 
     test('payload matches server contract, no titles/credentials', () async {
       final summary = await runModuleHealthCheck(
         repository: HealthFakeRepository(),
-        isEnabled: (id) => id != 'off',
       );
       final payload = buildHealthReportPayload(
         appVersion: '2.0.2',
@@ -161,9 +167,9 @@ void main() {
         failuresToReport: summary.failures,
       );
       expect(payload['appVersion'], '2.0.2');
-      expect(payload['checkedCount'], 4);
-      expect(payload['okCount'], 1);
-      expect(payload['skippedCount'], 1);
+      expect(payload['checkedCount'], 6);
+      expect(payload['okCount'], 2);
+      expect(payload['skippedCount'], 0);
       final encoded = jsonEncode(payload);
       expect(encoded, isNot(contains('秘密标题剧')));
       expect(encoded, isNot(contains('secret123')));
@@ -219,7 +225,7 @@ void main() {
       await tester.tap(find.byType(FilledButton));
       await tester.pumpAndSettle();
       expect(uploads, hasLength(1));
-      expect((uploads.single['failures'] as List).length, 3);
+      expect((uploads.single['failures'] as List).length, 4);
       expect(jsonEncode(uploads.single), isNot(contains('秘密标题剧')));
       expect(
         find.byWidgetPredicate(
