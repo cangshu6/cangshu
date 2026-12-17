@@ -557,8 +557,13 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     unawaited(widget.store.setTabOrder(full).catchError((Object _) {}));
   }
 
-  void _select(AppTab tab) {
-    if (!_tabs.contains(tab)) return;
+  void _select(AppTab tab, {bool stowed = false}) {
+    // 收納 tab 由「我的」打開：唔喺底部 bar 都要切到嗰頁，
+    // 底部 bar／側欄照顯示，用戶撳其他 tab 就出得返，唔會卡死。
+    if (!_tabs.contains(tab) &&
+        !(stowed && _tabAvailable(tab) && _stowable(tab) != null)) {
+      return;
+    }
     _barsShown.value = true;
     setState(() => _tab = tab);
     if (tab == AppTab.explore) _explore.currentState?.ensureCategories();
@@ -659,7 +664,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return;
     }
     if (_tab == AppTab.explore) _explore.currentState?.refresh();
-    _select(AppTab.explore);
+    // 收納 tab 冇得 pop 嗰陣返回「我的」（入嚟嗰度），唔係跳去發現。
+    _select(_tabs.contains(_tab) ? AppTab.explore : AppTab.mine);
     if (television) _tabFocus.first.requestFocus();
   }
 
@@ -700,6 +706,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       merges: _merges!,
       entryFocus: _mineEntry,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
+      onOpenTab: (tab) => _select(tab, stowed: true),
     ),
   };
 
@@ -709,7 +716,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // 先兜底返發現，先至建 IndexedStack，唔好 stack 同導覽列
     // 顯示唔同 tab。
     final tabs = _tabs;
-    if (!tabs.contains(_tab)) _tab = AppTab.explore;
+    // 收納 tab 由「我的」打開時唔喺 bar 入面但仍可用，唔好兜底走；
+    // 變不可用（例如綠色模式收起日本AV）先返發現。
+    if (!tabs.contains(_tab) && !_tabAvailable(_tab)) _tab = AppTab.explore;
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
@@ -788,7 +797,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                         heightFactor: 1,
                         child: FloatingTabBar(
                           neon: widget.store.themeStyle == 'neon',
-                          selectedIndex: tabs.indexOf(_tab),
+                          // 收納 tab 打開時 bar 冇佢，高亮返「我的」，
+                          // 唔好俾 -1 入去令指示器飛出界。
+                          selectedIndex: tabs.contains(_tab)
+                              ? tabs.indexOf(_tab)
+                              : tabs.indexOf(AppTab.mine),
                           onSelected: (index) => _tap(tabs[index]),
                           onReorder: _reorderTabs,
                           items: [
