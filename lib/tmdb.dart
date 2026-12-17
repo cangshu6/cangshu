@@ -5,6 +5,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+/// TMDB 可見門檻：只贊助（試用唔計），同日本AV同一口徑；
+/// 綠色模式唔隱藏（正常影視）。
+bool tmdbVisible({required bool sponsored}) => sponsored;
+
 class TmdbItem {
   const TmdbItem({
     required this.id,

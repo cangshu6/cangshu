@@ -8,6 +8,10 @@ import 'package:duanju_app/ui/tmdb/tmdb_pages.dart';
 import 'support/fakes.dart';
 
 void main() {
+  test('tmdbVisible sponsor only', () {
+    expect(tmdbVisible(sponsored: true), isTrue);
+    expect(tmdbVisible(sponsored: false), isFalse);
+  });
   group('TmdbItem.fromJson', () {
     test('movie fields', () {
       final item = TmdbItem.fromJson({

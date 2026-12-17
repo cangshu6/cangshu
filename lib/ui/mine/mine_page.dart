@@ -125,7 +125,7 @@ class MinePage extends StatelessWidget {
     );
     add(
       StowableTab.tmdb,
-      available: true,
+      available: store.syncState.sponsored,
       icon: Icons.movie_outlined,
       title: 'TMDB',
       onTap: () => onOpenTab(AppTab.tmdb),

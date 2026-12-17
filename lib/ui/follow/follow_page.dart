@@ -606,6 +606,10 @@ class _FollowPageState extends State<FollowPage> {
       if (_tab == _FollowTab.actresses && !javbusGateOpen(widget.store)) {
         _tab = _FollowTab.dramas;
       }
+      // TMDB 只贊助：門檻關咗跌返追劇格，收藏記錄保留。
+      if (_tab == _FollowTab.tmdb && !widget.store.syncState.sponsored) {
+        _tab = _FollowTab.dramas;
+      }
       final follows = widget.store.favorites;
       final tags = widget.store.favoriteTags;
       final inLibrary = _tab == _FollowTab.library;
@@ -885,16 +889,17 @@ class _FollowPageState extends State<FollowPage> {
                   onTap: () => _switchTab(_FollowTab.actresses),
                 ),
               ),
-            FocusRing(
-              radius: 999,
-              child: GlassChip(
-                key: const ValueKey('follow-tab-tmdb'),
-                label: zh('TMDB'),
-                badge: _tmdbFollowCount == 0 ? null : '$_tmdbFollowCount',
-                selected: _tab == _FollowTab.tmdb,
-                onTap: () => _switchTab(_FollowTab.tmdb),
+            if (widget.store.syncState.sponsored)
+              FocusRing(
+                radius: 999,
+                child: GlassChip(
+                  key: const ValueKey('follow-tab-tmdb'),
+                  label: zh('TMDB'),
+                  badge: _tmdbFollowCount == 0 ? null : '$_tmdbFollowCount',
+                  selected: _tab == _FollowTab.tmdb,
+                  onTap: () => _switchTab(_FollowTab.tmdb),
+                ),
               ),
-            ),
             FocusRing(
               radius: 999,
               child: GlassChip(

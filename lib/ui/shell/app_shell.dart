@@ -14,6 +14,7 @@ import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../store_gate.dart';
+import '../../tmdb.dart';
 import '../../zh_script.dart';
 import '../../background_verifier.dart';
 import '../app_scope.dart';
@@ -381,9 +382,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _onStoreChanged() {
     // 可見直播源清單變咗（裝/刪直播模組、切換成人內容開關）
     // 就重新探測，直播分頁即時跟返。
-    final liveKey = LiveSource.visibleAll(!widget.store.showAdultContent)
-        .map((source) => source.id)
-        .join(',');
+    final liveKey = LiveSource.visibleAll(
+      !widget.store.showAdultContent,
+    ).map((source) => source.id).join(',');
     if (liveKey != _liveSourcesKey) unawaited(_probeLive());
     final paired = widget.store.syncState.paired;
     // 影視庫清單快取更新（開 app/登入 fetch 完成）都要重建，
@@ -542,7 +543,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     AppTab.maccms => widget.store.syncState.paired,
     AppTab.live => _liveAvailable,
     AppTab.follow => true,
-    AppTab.tmdb => true,
+    AppTab.tmdb => tmdbVisible(sponsored: widget.store.syncState.sponsored),
     AppTab.javbus => javbusGateOpen(widget.store),
   };
 

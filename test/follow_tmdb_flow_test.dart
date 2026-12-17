@@ -32,6 +32,9 @@ void main() {
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='));
     final repo = CoverRepository()..posterPath = poster.path;
     final store = await openStore();
+    // TMDB 只贊助：追劇 TMDB 格要贊助先出。
+    await store.saveSyncState(
+        store.syncState.copyWith(sponsored: true, adultUnlocked: true));
     Drama tmdb(String id, String title, String category) => Drama(
           id: id,
           source: 'tmdb',
