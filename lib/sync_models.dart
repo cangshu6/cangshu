@@ -54,6 +54,9 @@ const syncExcludedGlobalKeys = {
   // 伺服器派落嚟嘅 MacCMS 清單快取：每部裝置開 app 自己攞，
   // 同步傳播只會將舊/部分清單蓋過新清單（影視庫源消失）。
   'maccmsServerSources',
+  // 模組健康檢查本地去重記錄：裝置本地，唔同步（每部裝置
+  // 自己檢測自己回報，server 另有去重）。
+  'moduleHealthReported',
 };
 
 /// 單用戶設定入面唔同步的 key（裝置級：當前探索來源、搜尋記錄）。

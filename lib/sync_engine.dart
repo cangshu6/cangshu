@@ -115,10 +115,36 @@ class SyncEngine extends ChangeNotifier {
     super.dispose();
   }
 
+  /// 本輪 dirty 開始時間（push 上限用）。
+  int _dirtySinceMs = 0;
+
   void _schedulePush() {
     if (_disposed || !paired || _authFailed) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_dirtySinceMs == 0) _dirtySinceMs = now;
+    // 播放進度每 5 秒 quiet 保存一次，30 秒 debounce 會俾佢
+    // 無限推遲，播緊嗰陣其他裝置永遠攞唔到最新進度。dirty
+    // 超過 60 秒就即刻 push，唔再等 debounce。
+    if (now - _dirtySinceMs >= 60000) {
+      _debounce?.cancel();
+      unawaited(syncNow());
+      return;
+    }
     _debounce?.cancel();
     _debounce = Timer(const Duration(seconds: 30), () => unawaited(syncNow()));
+  }
+
+  /// 上傳模組健康檢查故障回報（POST /module-health/report，
+  /// Bearer 同同步共用 token/base URL）。回 server accepted 數；
+  /// 未登入/網絡失敗 throw，UI 顯示俾用戶知，唔靜默吞。
+  Future<int> reportModuleHealth(Map<String, Object?> payload) async {
+    if (!paired) throw StateError(zh('尚未登录账号'));
+    final result = await _request(
+      'POST',
+      '/module-health/report',
+      body: payload,
+    );
+    return (result['accepted'] as num?)?.toInt() ?? 0;
   }
 
   void onResume() {
@@ -359,6 +385,7 @@ class SyncEngine extends ChangeNotifier {
   Future<void> syncNow() async {
     if (_busy || _disposed || !paired || store.locked) return;
     if (_authFailed) return;
+    _dirtySinceMs = 0;
     _busy = true;
     notifyListeners();
     final epoch = store.profileEpoch;
