@@ -1,6 +1,11 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/tmdb.dart';
+import 'package:duanju_app/ui/app_scope.dart';
+import 'package:duanju_app/ui/tmdb/tmdb_pages.dart';
+
+import 'support/fakes.dart';
 
 void main() {
   group('TmdbItem.fromJson', () {
@@ -30,6 +35,23 @@ void main() {
       });
       expect(item!.mediaType, 'tv');
       expect(item.title, '绝命毒师');
+    });
+
+    test('follow category: anime genre wins, detail genres parsed', () {
+      final anime = TmdbItem.fromJson({
+        'id': 9,
+        'name': '动画剧',
+        'genres': [
+          {'id': 16, 'name': '动画'},
+        ],
+      }, mediaType: 'tv');
+      expect(anime!.followCategory, '动漫');
+      final movie = TmdbItem.fromJson({
+        'id': 10,
+        'title': '电影',
+        'genre_ids': [28],
+      }, mediaType: 'movie');
+      expect(movie!.followCategory, '电影');
     });
 
     test('person rows and missing title dropped', () {
@@ -200,6 +222,40 @@ void main() {
       expect(episodes.last.runtime, 52);
       expect(parseTmdbSeasons(null), isEmpty);
       expect(parseTmdbEpisodes(null), isEmpty);
+    });
+  });
+
+  group('TMDB followed actors on follow page', () {
+    test('only tmdb:person follows, jav actresses excluded', () async {
+      final store = await openStore();
+      await store.toggleActressFollow(id: 'tmdb:person:31', name: '演员甲');
+      await store.toggleActressFollow(id: 'actress-1', name: '女优乙');
+      final people = tmdbFollowedPeople(store);
+      expect(people.map((e) => e.id), [31]);
+      expect(people.single.name, '演员甲');
+    });
+
+    testWidgets('follow list shows actor and filters by query', (tester) async {
+      final store = await openStore();
+      await store.toggleActressFollow(id: 'tmdb:person:31', name: '演员甲');
+      await store.toggleActressFollow(id: 'actress-1', name: '女优乙');
+      Widget app(String query) => MaterialApp(
+        home: AppScope(
+          repository: FakeRepository(),
+          store: store,
+          formFactor: FormFactor.phone,
+          child: Scaffold(
+            body: TmdbFollowList(store: store, query: query),
+          ),
+        ),
+      );
+      await tester.pumpWidget(app(''));
+      await tester.pump();
+      expect(find.text('演員甲'), findsOneWidget);
+      expect(find.text('女優乙'), findsNothing);
+      await tester.pumpWidget(app('不存在'));
+      await tester.pump();
+      expect(find.text('演員甲'), findsNothing);
     });
   });
 }

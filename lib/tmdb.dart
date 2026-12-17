@@ -34,6 +34,10 @@ class TmdbItem {
   String get year => date.length >= 4 ? date.substring(0, 4) : '';
   String get dramaId => 'tmdb:$mediaType:$id';
 
+  /// 追劇頁 TMDB 分類：動漫（genre 16）優先，其餘跟 mediaType。
+  String get followCategory =>
+      genreIds.contains(16) ? '动漫' : (mediaType == 'movie' ? '电影' : '剧集');
+
   static TmdbItem? fromJson(Map json, {String mediaType = ''}) {
     final id = json['id'];
     if (id is! num) return null;
@@ -65,9 +69,13 @@ class TmdbItem {
       votes: json['vote_count'] is num
           ? (json['vote_count'] as num).toInt()
           : 0,
+      // 列表用 genre_ids，詳情用 genres[{id,name}]，兩邊都收，
+      // 收藏先分到動漫（genre 16）。
       genreIds: [
         for (final g in (json['genre_ids'] as List? ?? const []))
           if (g is num) g.toInt(),
+        for (final g in (json['genres'] as List? ?? const []))
+          if (g is Map && g['id'] is num) (g['id'] as num).toInt(),
       ],
     );
   }

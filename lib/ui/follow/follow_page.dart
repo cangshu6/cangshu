@@ -31,7 +31,7 @@ import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 import '../widgets/glass.dart';
 
-enum _FollowTab { dramas, actresses, tags, library }
+enum _FollowTab { dramas, actresses, tmdb, tags, library }
 
 typedef _View = ({
   List<Drama> follows,
@@ -67,6 +67,7 @@ class _FollowPageState extends State<FollowPage> {
   var _filter = '';
   var _section = 0;
   var _javSubTab = 0; // 日本AV 子 tab：0 番號 1 女優
+  var _tmdbSubTab = 0; // TMDB 子 tab：0 電影 1 劇集 2 動漫 3 演員
   Set<String>? _selection;
   var _syncing = false;
   var _librarySource = '';
@@ -599,7 +600,7 @@ class _FollowPageState extends State<FollowPage> {
       final inLibrary = _tab == _FollowTab.library;
       final sources = _tab == _FollowTab.tags
           ? _tagSources(tags)
-          : inLibrary || _tab == _FollowTab.actresses
+          : inLibrary || _tab == _FollowTab.actresses || _tab == _FollowTab.tmdb
           ? const <SourceSite>[]
           : followedSources(follows);
       final source = sources.any((site) => site.id == _source) ? _source : '';
@@ -618,9 +619,20 @@ class _FollowPageState extends State<FollowPage> {
                     matchesFollowTitle(drama, _query.text))
                   drama,
             ]
+          : _tab == _FollowTab.tmdb
+          ? [
+              // TMDB＞電影／劇集／動漫：收藏作品（tmdb 源）
+              // 按分類分，唔混入追劇格；演員格行頭像列表。
+              for (final drama in follows)
+                if (drama.source == 'tmdb' &&
+                    _tmdbCategoryOf(drama) == _tmdbSubTab &&
+                    matchesFollowTitle(drama, _query.text))
+                  drama,
+            ]
           : [
               for (final drama in follows)
                 if (drama.source != javbusSourceId &&
+                    drama.source != 'tmdb' &&
                     (source.isEmpty || drama.source == source) &&
                     matchesFollowTitle(drama, _query.text) &&
                     _matches(drama))
@@ -656,13 +668,18 @@ class _FollowPageState extends State<FollowPage> {
       ? {for (final item in view.shownTags) item.id}
       : {for (final drama in view.shown) drama.id};
 
-  bool _isEmptyShown(_View view) =>
-      _tab == _FollowTab.tags ? view.shownTags.isEmpty : view.shown.isEmpty;
+  bool _isEmptyShown(_View view) => switch (_tab) {
+    _FollowTab.tags => view.shownTags.isEmpty,
+    _FollowTab.actresses when _javSubTab == 1 => _shownActressCount == 0,
+    _FollowTab.tmdb when _tmdbSubTab == 3 => _shownTmdbActorCount == 0,
+    _ => view.shown.isEmpty,
+  };
 
   Widget _search({FocusNode? focusNode}) => SearchField(
     hint: switch (_tab) {
       _FollowTab.tags => '搜索收藏标签',
       _FollowTab.actresses => _javSubTab == 1 ? '搜索女优' : '搜索番号',
+      _FollowTab.tmdb => _tmdbSubTab == 3 ? '搜索演员' : '搜索作品',
       _ => '搜索追剧',
     },
     controller: _query,
@@ -673,6 +690,13 @@ class _FollowPageState extends State<FollowPage> {
         ? {
             for (final follow in widget.store.actressFollows)
               if (!follow.id.startsWith('tmdb:person:') &&
+                  actressFollowMatches(follow.name, query))
+                follow.name,
+          }.toList()
+        : _tab == _FollowTab.tmdb && _tmdbSubTab == 3
+        ? {
+            for (final follow in widget.store.actressFollows)
+              if (follow.id.startsWith('tmdb:person:') &&
                   actressFollowMatches(follow.name, query))
                 follow.name,
           }.toList()
@@ -762,8 +786,9 @@ class _FollowPageState extends State<FollowPage> {
     final message = failure != null
         ? '同步失败：$failure'
         : '同步完成：新增 $added、移除 $removed';
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(zh(message))));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(zh(message))));
   }
 
   Widget _selectAll(_View view) {
@@ -826,7 +851,7 @@ class _FollowPageState extends State<FollowPage> {
               child: GlassChip(
                 key: const ValueKey('follow-tab-dramas'),
                 label: zh('追剧'),
-                badge: view.follows.isEmpty ? null : '${view.follows.length}',
+                badge: _dramaFollowCount == 0 ? null : '$_dramaFollowCount',
                 selected: _tab == _FollowTab.dramas,
                 onTap: () => _switchTab(_FollowTab.dramas),
               ),
@@ -849,6 +874,16 @@ class _FollowPageState extends State<FollowPage> {
                   onTap: () => _switchTab(_FollowTab.actresses),
                 ),
               ),
+            FocusRing(
+              radius: 999,
+              child: GlassChip(
+                key: const ValueKey('follow-tab-tmdb'),
+                label: zh('TMDB'),
+                badge: _tmdbFollowCount == 0 ? null : '$_tmdbFollowCount',
+                selected: _tab == _FollowTab.tmdb,
+                onTap: () => _switchTab(_FollowTab.tmdb),
+              ),
+            ),
             FocusRing(
               radius: 999,
               child: GlassChip(
@@ -895,8 +930,64 @@ class _FollowPageState extends State<FollowPage> {
     ),
   );
 
+  /// TMDB 收藏分類：0 電影 1 劇集 2 動漫。動漫靠收藏時
+  /// 記低嘅 category（genre 16）；舊收藏冇記就跟 id 嘅
+  /// movie／tv 入電影／劇集。
+  static int _tmdbCategoryOf(Drama drama) {
+    if (drama.category == '动漫' || drama.category == '動漫') return 2;
+    if (drama.id.startsWith('tmdb:tv:') || drama.category == '剧集') return 1;
+    return 0;
+  }
+
+  Widget _tmdbSubTabSwitch({required double inset}) => Padding(
+    padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
+    child: Row(
+      spacing: 8,
+      children: [
+        for (final (index, label) in [
+          (0, '电影'),
+          (1, '剧集'),
+          (2, '动漫'),
+          (3, '演员'),
+        ])
+          FocusRing(
+            radius: 999,
+            child: GlassChip(
+              key: ValueKey('follow-tmdb-subtab-$index'),
+              label: zh(label),
+              selected: _tmdbSubTab == index,
+              onTap: () => setState(() => _tmdbSubTab = index),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  /// 追劇格計數：日本AV／TMDB 收藏入返自己格，唔重複計。
+  int get _dramaFollowCount => widget.store.favorites
+      .where((d) => d.source != javbusSourceId && d.source != 'tmdb')
+      .length;
+
+  /// TMDB 追蹤總數：收藏作品＋追蹤演員（tmdb:person: 前綴），
+  /// 唔入日本AV計數／清單，入追劇頁 TMDB 格。
+  int get _tmdbActorFollowCount => widget.store.actressFollows
+      .where((follow) => follow.id.startsWith('tmdb:person:'))
+      .length;
+
+  int get _tmdbFollowCount =>
+      _tmdbActorFollowCount +
+      widget.store.favorites.where((d) => d.source == 'tmdb').length;
+
+  int get _shownTmdbActorCount => widget.store.actressFollows
+      .where(
+        (follow) =>
+            follow.id.startsWith('tmdb:person:') &&
+            actressFollowMatches(follow.name, _query.text),
+      )
+      .length;
+
   /// 日本AV女優追蹤數：TMDB 演員追蹤（tmdb:person: 前綴）
-  /// 唔入日本AV計數／清單，嗰邊喺影視 tab「已追踪」睇。
+  /// 唔入日本AV計數／清單，嗰邊喺 TMDB 格睇。
   int get _javActressFollowCount => widget.store.actressFollows
       .where((follow) => !follow.id.startsWith('tmdb:person:'))
       .length;
@@ -916,6 +1007,8 @@ class _FollowPageState extends State<FollowPage> {
       wide ? '我的追剧 · ${view.shown.length}' : '追剧 · ${view.shown.length}',
     _FollowTab.actresses =>
       '日本AV · ${_javSubTab == 1 ? _shownActressCount : view.shown.length}',
+    _FollowTab.tmdb =>
+      'TMDB · ${_tmdbSubTab == 3 ? _shownTmdbActorCount : view.shown.length}',
     _FollowTab.tags => '收藏标签 · ${view.shownTags.length}',
     _FollowTab.library => _libraryTitle(view),
   };
@@ -1055,7 +1148,8 @@ class _FollowPageState extends State<FollowPage> {
                       actions: [
                         ?_syncButton(),
                         if (_tab != _FollowTab.library &&
-                            _tab != _FollowTab.actresses)
+                            _tab != _FollowTab.actresses &&
+                            _tab != _FollowTab.tmdb)
                           _editButtonFor(view, icon: false),
                       ],
                     )
@@ -1075,6 +1169,7 @@ class _FollowPageState extends State<FollowPage> {
               ),
             _tabSwitch(view, inset: 16),
             if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 16),
+            if (_tab == _FollowTab.tmdb) _tmdbSubTabSwitch(inset: 16),
             if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 16),
             if (_tab == _FollowTab.dramas)
               _filterChips(inset: 16, scroll: true),
@@ -1135,7 +1230,8 @@ class _FollowPageState extends State<FollowPage> {
                                 ),
                               ?_syncButton(),
                               if (_tab != _FollowTab.library &&
-                                  _tab != _FollowTab.actresses)
+                                  _tab != _FollowTab.actresses &&
+                                  _tab != _FollowTab.tmdb)
                                 _editButtonFor(view),
                             ],
                           ),
@@ -1164,6 +1260,7 @@ class _FollowPageState extends State<FollowPage> {
           ),
           _tabSwitch(view, inset: 24),
           if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 24),
+          if (_tab == _FollowTab.tmdb) _tmdbSubTabSwitch(inset: 24),
           if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 24),
           if (_tab == _FollowTab.dramas) _filterChips(inset: 24),
           ?_sources(view, inset: 24),
@@ -1198,6 +1295,8 @@ class _FollowPageState extends State<FollowPage> {
             _tabSwitch(view, inset: televisionInset),
             if (_tab == _FollowTab.actresses)
               _javSubTabSwitch(inset: televisionInset),
+            if (_tab == _FollowTab.tmdb)
+              _tmdbSubTabSwitch(inset: televisionInset),
             if (_tab == _FollowTab.library)
               _libraryKindSwitch(inset: televisionInset),
             if (view.follows.isNotEmpty ||
@@ -1230,7 +1329,8 @@ class _FollowPageState extends State<FollowPage> {
                               const Spacer(),
                               ?_syncButton(),
                               if (_tab != _FollowTab.library &&
-                                  _tab != _FollowTab.actresses)
+                                  _tab != _FollowTab.actresses &&
+                                  _tab != _FollowTab.tmdb)
                                 _editButtonFor(view),
                             ]
                           : [
@@ -1400,6 +1500,24 @@ class _FollowPageState extends State<FollowPage> {
         ],
       );
     }
+    if (_tab == _FollowTab.tmdb && _tmdbSubTab == 3) {
+      // TMDB 演員格同日本AV女優格同一套 header，下面頭像列表。
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: top),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: header,
+            ),
+          ),
+          Expanded(
+            child: TmdbFollowList(store: widget.store, query: _query.text),
+          ),
+        ],
+      );
+    }
     if (_tab == _FollowTab.library) {
       final kind = _currentKind;
       if (kind != null && !kind.isFavorites) {
@@ -1531,9 +1649,9 @@ class _FollowPageState extends State<FollowPage> {
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w500,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
                                 ),
                               ),
                             ],
@@ -1631,6 +1749,19 @@ class _FollowPageState extends State<FollowPage> {
               : zh('如未登录，请先到「我的 › 模块 › $name」登录，再点上方「同步收藏」。'),
           icon: Icons.bookmark_border_rounded,
         ),
+      );
+    }
+    if (_tab == _FollowTab.tmdb) {
+      final searching = _query.text.trim().isNotEmpty;
+      return StatusView(
+        key: ValueKey(('tmdb-works-empty', searching)),
+        title: searching
+            ? '没有匹配的作品'
+            : '还没有收藏${const ['电影', '剧集', '动漫'][_tmdbSubTab.clamp(0, 2)]}',
+        message: searching ? null : '在 TMDB 详情页按「收藏」即可加入。',
+        icon: searching
+            ? Icons.search_off_rounded
+            : Icons.bookmark_border_rounded,
       );
     }
     return StatusView(

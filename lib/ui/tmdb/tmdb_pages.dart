@@ -10,7 +10,7 @@
 // dramaGridDelegate 格仔、演員圓頭像格、骨架屏、PullRefresh。
 // 唔適用日本AV嘅：登入掣（TMDB 用自備 key，冇登入牆）、
 // 番號／有碼無碼 FC2 分流、女優新作通知（TMDB 冇新作
-// 檢查路徑，追蹤演員只入「已追踪」清單）。綠色模式保留
+// 檢查路徑，追蹤演員入追劇頁 TMDB 格）。綠色模式保留
 // 成個 tab（正常影視，唔係限制級），由 app_shell 把關。
 import 'dart:async';
 import 'dart:ui' show ImageFilter;
@@ -18,6 +18,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../same_title.dart';
@@ -103,6 +104,52 @@ class _TmdbBlurScope extends InheritedWidget {
 /// 追劇頁撳 TMDB 收藏：入返 TMDB 詳情，唔好跌去模組詳情
 /// （source 'tmdb' 唔係模組，模組詳情只會載入失敗）。
 /// 還原唔到回 false，呼叫方跌返原本行為。
+/// 已追踪 TMDB 演員（actressFollows 入面 tmdb:person: 前綴；
+/// 日本AV女優追蹤唔入呢度，嗰邊亦唔入 TMDB 演員）。
+List<TmdbPerson> tmdbFollowedPeople(LocalStore store) => [
+  for (final follow in store.actressFollows)
+    if (follow.id.startsWith('tmdb:person:'))
+      TmdbPerson(
+        id: int.tryParse(follow.id.substring('tmdb:person:'.length)) ?? 0,
+        name: follow.name,
+        avatar: follow.avatar,
+      ),
+];
+
+/// 追劇頁 TMDB＞演員格：已追踪演員圓頭像格，撳入演員頁，
+/// 同日本AV女優格（JavbusFollowList）同一套排法。搜尋關鍵字
+/// 過濾列表；冇 key 都睇到清單（撳入去先要 key 載作品）。
+class TmdbFollowList extends StatelessWidget {
+  const TmdbFollowList({super.key, required this.store, this.query = ''});
+  final LocalStore store;
+
+  /// 追劇頁搜尋框關鍵字，過濾追蹤演員列表。
+  final String query;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      final all = tmdbFollowedPeople(store);
+      final people = [
+        for (final person in all)
+          if (actressFollowMatches(person.name, query)) person,
+      ];
+      return _TmdbBlurScope(
+        enabled: _blurOn(store),
+        child: people.isEmpty
+            ? _emptyState(context, all.isEmpty ? '尚未追踪演员' : '没有匹配的演员')
+            : _peopleCollection(
+                context,
+                store: store,
+                people: people,
+                displayMode: store.catalogDisplayMode,
+              ),
+      );
+    },
+  );
+}
+
 bool openTmdbFavorite(BuildContext context, LocalStore store, Drama drama) {
   final item = tmdbItemFromDramaId(
     drama.id,
@@ -540,8 +587,6 @@ class _TmdbPageState extends State<TmdbPage> {
   // 0 電影 1 劇集 2 動漫 3 演員 4 排行榜
   var _section = 0;
   var _listIndex = 0;
-  // 演員第二行：0 受欢迎 1 已追踪（本機追蹤清單）。
-  var _peopleTab = 0;
   var _page = 1;
   var _hasMore = false;
   var _loading = false;
@@ -585,18 +630,6 @@ class _TmdbPageState extends State<TmdbPage> {
       _section <= 2 &&
       (_genreId.isNotEmpty || _year.isNotEmpty || _minRating.isNotEmpty);
 
-  /// 已追踪 TMDB 演員（actressFollows 入面 tmdb:person: 前綴；
-  /// 日本AV女優追蹤唔入呢度，嗰邊亦唔入 TMDB 演員）。
-  List<TmdbPerson> get _followedPeople => [
-    for (final follow in widget.store.actressFollows)
-      if (follow.id.startsWith('tmdb:person:'))
-        TmdbPerson(
-          id: int.tryParse(follow.id.substring('tmdb:person:'.length)) ?? 0,
-          name: follow.name,
-          avatar: follow.avatar,
-        ),
-  ];
-
   @override
   void initState() {
     super.initState();
@@ -620,7 +653,6 @@ class _TmdbPageState extends State<TmdbPage> {
   // 載完要主動檢查續載，唔係得一頁。
   void _maybeLoadMore() {
     if (!_scroll.hasClients || _loading || !_hasMore) return;
-    if (_section == 3 && _peopleTab == 1) return;
     final pos = _scroll.position;
     if (pos.pixels > pos.maxScrollExtent - 600) _loadMore();
   }
@@ -647,15 +679,6 @@ class _TmdbPageState extends State<TmdbPage> {
 
   Future<void> _load({bool reset = false}) async {
     if (!_hasKey || _loading) return;
-    if (_section == 3 && _peopleTab == 1) {
-      // 已追踪係本機清單，唔發請求。
-      setState(() {
-        _loading = false;
-        _error = null;
-        _hasMore = false;
-      });
-      return;
-    }
     final generation = reset ? ++_generation : _generation;
     setState(() {
       _loading = true;
@@ -714,7 +737,6 @@ class _TmdbPageState extends State<TmdbPage> {
     setState(() {
       _section = section;
       _listIndex = 0;
-      _peopleTab = 0;
       _genreId = '';
       _year = '';
       _minRating = '';
@@ -793,21 +815,9 @@ class _TmdbPageState extends State<TmdbPage> {
                   onSelected: _selectSection,
                 ),
               ),
-              if (_section == 3)
-                _chipRow(context, [
-                  for (final (tab, label) in [(0, '受欢迎'), (1, '已追踪')])
-                    _glassChip(
-                      key: ValueKey('tmdb-people-$tab'),
-                      label: label,
-                      selected: _peopleTab == tab,
-                      onTap: () {
-                        if (_peopleTab == tab) return;
-                        setState(() => _peopleTab = tab);
-                        _reload();
-                      },
-                    ),
-                ])
-              else
+              // 演員已追蹤搬去追劇頁 TMDB 格，呢度淨受歡迎列表，
+              // 唔出第二行 chip。
+              if (_section != 3)
                 _chipRow(context, [
                   for (var i = 0; i < _lists.length; i++)
                     _glassChip(
@@ -885,17 +895,6 @@ class _TmdbPageState extends State<TmdbPage> {
 
   Widget _body() {
     final displayMode = widget.store.catalogDisplayMode;
-    if (_section == 3 && _peopleTab == 1) {
-      final followed = _followedPeople;
-      if (followed.isEmpty) return _emptyState(context, '尚未追踪演员');
-      return _peopleCollection(
-        context,
-        store: widget.store,
-        people: followed,
-        displayMode: displayMode,
-        controller: _scroll,
-      );
-    }
     final empty = _items.isEmpty && _people.isEmpty;
     if (_error != null && empty) {
       return _ErrorRetry(error: _error!, onRetry: _reload);
@@ -1428,14 +1427,18 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     }
   }
 
-  Drama get _drama => Drama(
-    id: widget.item.dramaId,
-    source: 'tmdb',
-    title: widget.item.title,
-    cover: widget.item.poster,
-    category: widget.item.mediaType == 'movie' ? '电影' : '剧集',
-    score: widget.item.rating > 0 ? widget.item.rating.toStringAsFixed(1) : '',
-  );
+  Drama get _drama {
+    // 詳情載完用詳情 item（genres 齊），收藏先分到動漫。
+    final item = _detail?.item ?? widget.item;
+    return Drama(
+      id: item.dramaId,
+      source: 'tmdb',
+      title: item.title,
+      cover: item.poster,
+      category: item.followCategory,
+      score: item.rating > 0 ? item.rating.toStringAsFixed(1) : '',
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2126,7 +2129,7 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
     final person = _person ?? widget.person;
     // 演員頁對齊日本AV女優頁：AppBar 淨名、緊湊 header
     // （細圓頭像＋名＋細追蹤掣一行）、簡介兩欄、作品標題
-    // 之後成版作品格碌。追蹤入「已追踪」清單；TMDB 冇
+    // 之後成版作品格碌。追蹤入追劇頁 TMDB 格；TMDB 冇
     // 新作檢查，唔出 NEW 提示（唔扮有通知）。
     return ListenableBuilder(
       listenable: widget.store,
