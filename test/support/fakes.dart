@@ -204,6 +204,7 @@ class FakeRepository extends AppRepository {
   Future<List<CatalogCategory>> categories(
     String source, {
     bool force = false,
+    String lane = '',
   }) async => categoryList;
 
   @override

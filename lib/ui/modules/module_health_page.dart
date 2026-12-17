@@ -6,6 +6,7 @@ import '../../app_update.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../module_health.dart';
+import '../../store_gate.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../widgets/adaptive_page_scaffold.dart';
@@ -76,9 +77,18 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
       _status = zh('正在检测已安装模块…');
     });
     try {
+      final gate = StoreGate(widget.store, repository);
       final summary = await runModuleHealthCheck(
         repository: repository,
         cancelled: () => _cancelled,
+        // 預檢跳過唔檢唔上傳：已停用、本地模組、未解鎖
+        // （非免費又未贊助）唔係模組故障，唔好製造回報。
+        skipReason: (module) {
+          if (!widget.store.sourceEnabled(module.id)) return '已停用跳过';
+          if (module.origin == 'local') return '本地模块跳过（不回报）';
+          if (!gate.canUseModule(module.id)) return '未解锁跳过（不回报）';
+          return '';
+        },
         onProgress: (done, total, result) {
           if (!mounted) return;
           setState(() {
@@ -113,7 +123,8 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
       setState(
         () => _status = zh(
           '检测完成：${summary.okCount} 个模块正常'
-          '${summary.skippedCount > 0 ? '，${summary.skippedCount} 个已停用跳过' : ''}，没有故障需要回报。',
+          '${summary.inconclusiveCount > 0 ? '，${summary.inconclusiveCount} 个暂时无法确认（不回报）' : ''}'
+          '${summary.skippedCount > 0 ? '，${summary.skippedCount} 个已跳过' : ''}，没有故障需要回报。',
         ),
       );
       return;
@@ -165,7 +176,8 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
         _pendingReport = const [];
         _status = zh(
           '检测完成：${summary.okCount} 个正常、'
-          '${summary.failures.length} 个有问题，'
+          '${summary.failures.length} 个有问题'
+          '${summary.inconclusiveCount > 0 ? '、${summary.inconclusiveCount} 个暂时无法确认（不回报）' : ''}，'
           '已上传 $accepted 个故障回报，谢谢。',
         );
       });
@@ -199,9 +211,11 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
       ..sort((a, b) {
         int rank(ModuleHealthResult r) => r.failure != null
             ? 0
+            : r.inconclusive
+            ? 1
             : r.skipped
-            ? 2
-            : 1;
+            ? 3
+            : 2;
         return rank(a).compareTo(rank(b));
       });
     return AdaptivePageScaffold(
@@ -212,8 +226,9 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
         children: [
           Text(
             zh(
-              '逐个检测全部已安装模块（包括成人/非免费/已停用）的分类、目录同详情是否正常。'
-              '发现故障会自动上传回报（只传模块名、版本同错误类型，'
+              '逐个检测已安装模块的分类、目录和详情是否正常。'
+              '已停用、未解锁和本地模块会跳过；需要登录、超时、网络异常或站点限流只算暂时无法确认，不会回报。'
+              '确认故障会自动上传回报（只传模块名、版本和错误类型，'
               '不传账号密码、观看记录或作品标题），方便尽快修复。',
             ),
             style: TextStyle(color: colors.onSurfaceVariant, height: 1.45),
@@ -254,7 +269,7 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
               leading: Icon(
                 result.failure != null
                     ? Icons.error_outline_rounded
-                    : result.skipped
+                    : result.skipped || result.inconclusive
                     ? Icons.pause_circle_outline_rounded
                     : Icons.check_circle_outline_rounded,
                 color: result.failure != null
@@ -270,6 +285,8 @@ class _ModuleHealthPageState extends State<ModuleHealthPage> {
                 result.failure != null
                     ? '${_stageLabel(result.failure!.stage)}'
                           '（${result.failure!.errorCode}）'
+                    : result.inconclusive
+                    ? zh(result.inconclusiveReason)
                     : result.skipped
                     ? zh(result.skippedReason)
                     : zh('正常'),

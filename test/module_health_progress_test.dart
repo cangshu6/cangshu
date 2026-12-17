@@ -20,6 +20,7 @@ SourceModule mod(
   String version = '1.0.0',
   String error = '',
   bool live = false,
+  String origin = 'store',
 }) => SourceModule(
   id: id,
   name: id,
@@ -27,6 +28,7 @@ SourceModule mod(
   installed: true,
   error: error,
   live: live,
+  origin: origin,
 );
 
 /// 按 source 分流嘅假 repository：good 正常、badcat 目錄 503、
@@ -34,6 +36,7 @@ SourceModule mod(
 class HealthFakeRepository extends FakeRepository {
   int concurrentCatalog = 0;
   int maxConcurrentCatalog = 0;
+  final lanes = <String>{};
 
   @override
   Future<List<SourceModule>> modules() async => [
@@ -49,7 +52,11 @@ class HealthFakeRepository extends FakeRepository {
   Future<List<CatalogCategory>> categories(
     String source, {
     bool force = false,
-  }) async => const [CatalogCategory('movie', '电影')];
+    String lane = '',
+  }) async {
+    lanes.add(lane);
+    return const [CatalogCategory('movie', '电影')];
+  }
 
   @override
   Future<CatalogPage> catalog(
@@ -61,6 +68,7 @@ class HealthFakeRepository extends FakeRepository {
     bool force = false,
     Map<String, String> filters = const {},
   }) async {
+    lanes.add(lane);
     concurrentCatalog++;
     if (concurrentCatalog > maxConcurrentCatalog) {
       maxConcurrentCatalog = concurrentCatalog;
@@ -107,6 +115,22 @@ void main() {
         'network',
       );
       expect(classifyHealthError(AppFailure('请求超时')), 'timeout');
+      // 核心 registry 爆上限 busy 句 = rate_limit（transient），
+      // 唔可以跌落 unknown 當真故障上傳（95/100 假陽性根因）。
+      expect(
+        classifyHealthError(AppFailure('正在处理的请求较多，请稍后重试')),
+        'rate_limit',
+      );
+      expect(
+        classifyHealthError(AppFailure('正在處理的請求較多，請稍後重試')),
+        'rate_limit',
+      );
+      for (final code in ['auth', 'timeout', 'network', 'rate_limit']) {
+        expect(isReportableHealthCode(code), isFalse, reason: code);
+      }
+      for (final code in ['http', 'parse', 'empty', 'load_error']) {
+        expect(isReportableHealthCode(code), isTrue, reason: code);
+      }
     });
 
     test('sanitize strips url, credentials, titles, truncates', () {
@@ -131,15 +155,14 @@ void main() {
         concurrency: 2,
         onProgress: (done, total, _) => progress.add(done),
       );
-      // 全部已安裝都檢：成人/非免費/停用唔排除
       expect(summary.checkedCount, 6);
       expect(summary.okCount, 2);
       expect(summary.skippedCount, 0);
+      // locked（未解鎖）= inconclusive，唔入 failures 唔上傳
+      expect(summary.inconclusiveCount, 1);
       final byId = {for (final f in summary.failures) f.moduleId: f};
-      expect(
-        byId.keys,
-        containsAll(['badcat', 'baddetail', 'loadfail', 'locked']),
-      );
+      expect(byId.keys, containsAll(['badcat', 'baddetail', 'loadfail']));
+      expect(byId.containsKey('locked'), isFalse);
       expect(byId['badcat']!.stage, 'catalog');
       expect(byId['badcat']!.errorCode, 'http');
       expect(byId['badcat']!.error, isNot(contains('secret123')));
@@ -148,10 +171,14 @@ void main() {
       expect(byId['baddetail']!.error, isNot(contains('秘密标题剧')));
       expect(byId['loadfail']!.stage, 'load');
       expect(byId['loadfail']!.errorCode, 'load_error');
-      // 未解鎖/未贊助唔係模組壞：歸 auth，照回報唔排除
-      expect(byId['locked']!.stage, 'load');
-      expect(byId['locked']!.errorCode, 'auth');
+      final locked = summary.results.singleWhere(
+        (r) => r.module.id == 'locked',
+      );
+      expect(locked.inconclusive, isTrue);
+      expect(locked.inconclusiveCode, 'auth');
       expect(progress.length, 6);
+      // categories+catalog 共用 worker lane，唔逐模組開 scope
+      expect(repo.lanes, {'health-0', 'health-1'});
       expect(repo.maxConcurrentCatalog, lessThanOrEqualTo(2));
     });
 
@@ -169,7 +196,10 @@ void main() {
       expect(payload['appVersion'], '2.0.2');
       expect(payload['checkedCount'], 6);
       expect(payload['okCount'], 2);
-      expect(payload['skippedCount'], 0);
+      // skippedCount 含 inconclusive（舊 server 相容）
+      expect(payload['skippedCount'], 1);
+      expect(payload['inconclusiveCount'], 1);
+      expect((payload['failures'] as List).length, 3);
       final encoded = jsonEncode(payload);
       expect(encoded, isNot(contains('秘密标题剧')));
       expect(encoded, isNot(contains('secret123')));
@@ -200,6 +230,9 @@ void main() {
       tester,
     ) async {
       final store = await openStore();
+      await store.saveSyncState(
+        SyncState(token: 't', adultUnlocked: true, sponsored: true),
+      );
       final repo = HealthFakeRepository();
       final uploads = <Map<String, Object?>>[];
       await tester.pumpWidget(
@@ -225,7 +258,7 @@ void main() {
       await tester.tap(find.byType(FilledButton));
       await tester.pumpAndSettle();
       expect(uploads, hasLength(1));
-      expect((uploads.single['failures'] as List).length, 4);
+      expect((uploads.single['failures'] as List).length, 3);
       expect(jsonEncode(uploads.single), isNot(contains('秘密标题剧')));
       expect(
         find.byWidgetPredicate(
@@ -255,6 +288,9 @@ void main() {
 
     testWidgets('not paired shows login hint, no upload', (tester) async {
       final store = await openStore();
+      await store.saveSyncState(
+        SyncState(adultUnlocked: true, sponsored: true),
+      );
       final repo = HealthFakeRepository();
       var uploadCalls = 0;
       await tester.pumpWidget(
@@ -288,6 +324,77 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+  });
+
+  group('false-positive guards', () {
+    test('154 modules reuse worker scopes, registry never fills', () async {
+      // 模擬 Go registry：distinct scope >128 就 busy。舊做法
+      // categories-<id>/catalog-<id> 154 模組 = 308 scope 必爆；
+      // health lane 共用後全檢唔應該有一條 busy。
+      final repo = _SweepRepository(154);
+      final summary = await runModuleHealthCheck(
+        repository: repo,
+        concurrency: 3,
+        retryDelays: const [],
+      );
+      expect(summary.checkedCount, 154);
+      expect(summary.okCount, 154);
+      expect(summary.failures, isEmpty);
+      expect(summary.inconclusiveCount, 0);
+      expect(repo.scopes, {'health-0', 'health-1', 'health-2'});
+    });
+
+    test('busy retries with backoff then succeeds', () async {
+      final repo = _FlakyRepository();
+      final waits = <Duration>[];
+      final summary = await runModuleHealthCheck(
+        repository: repo,
+        delay: (d) async => waits.add(d),
+      );
+      expect(summary.okCount, 1);
+      expect(summary.failures, isEmpty);
+      expect(repo.catalogCalls, 3);
+      expect(waits, [
+        const Duration(milliseconds: 400),
+        const Duration(milliseconds: 1200),
+      ]);
+    });
+
+    test('auth/timeout/network/rate_limit inconclusive, not failures',
+        () async {
+      final summary = await runModuleHealthCheck(
+        repository: _TransientRepository(),
+        retryDelays: const [],
+      );
+      expect(summary.failures, isEmpty);
+      expect(summary.okCount, 0);
+      expect(summary.inconclusiveCount, 4);
+      expect(
+        summary.results.where((r) => r.inconclusive).map((r) => r.inconclusiveCode).toSet(),
+        {'auth', 'timeout', 'network', 'rate_limit'},
+      );
+    });
+
+    test('precheck skips disabled/unlocked/local without checking',
+        () async {
+      final repo = _TransientRepository();
+      final summary = await runModuleHealthCheck(
+        repository: repo,
+        skipReason: (m) => switch (m.id) {
+          'authmod' => '已停用跳过',
+          'timeoutmod' => '未解锁跳过（不回报）',
+          _ => '',
+        },
+      );
+      // authmod/timeoutmod 預檢跳過；localmod 本地兜底跳過；
+      // 其餘兩個 transient inconclusive。全部唔入 failures。
+      expect(summary.skippedCount, 3);
+      expect(summary.inconclusiveCount, 2);
+      expect(summary.failures, isEmpty);
+      expect(repo.checked, isNot(contains('authmod')));
+      expect(repo.checked, isNot(contains('timeoutmod')));
+      expect(repo.checked, isNot(contains('localmod')));
     });
   });
 
@@ -399,4 +506,104 @@ void main() {
       },
     );
   });
+}
+
+
+/// 154 模組全檢模擬：scope 數超過 Go registry 上限 128 就 busy。
+class _SweepRepository extends FakeRepository {
+  _SweepRepository(this.count);
+  final int count;
+  final scopes = <String>{};
+
+  void _register(String lane) {
+    scopes.add(lane);
+    if (scopes.length > 128) {
+      throw AppFailure('正在处理的请求较多，请稍后重试');
+    }
+  }
+
+  @override
+  Future<List<SourceModule>> modules() async => [
+    for (var i = 0; i < count; i++) mod('mod$i'),
+  ];
+
+  @override
+  Future<List<CatalogCategory>> categories(
+    String source, {
+    bool force = false,
+    String lane = '',
+  }) async {
+    _register(lane);
+    return const [CatalogCategory('movie', '电影')];
+  }
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    String lane = '',
+    bool force = false,
+    Map<String, String> filters = const {},
+  }) async {
+    _register(lane);
+    return CatalogPage([drama('d1', source: source)], page: page);
+  }
+
+  @override
+  Future<DramaDetail> detail(Drama drama, {bool force = false}) async =>
+      dramaDetail(drama, count: 1);
+}
+
+/// catalog 頭兩次 busy、第三次成功。
+class _FlakyRepository extends _SweepRepository {
+  _FlakyRepository() : super(1);
+  int catalogCalls = 0;
+
+  @override
+  Future<CatalogPage> catalog(
+    String source, {
+    int page = 1,
+    String query = '',
+    String category = '',
+    String lane = '',
+    bool force = false,
+    Map<String, String> filters = const {},
+  }) async {
+    catalogCalls++;
+    if (catalogCalls < 3) {
+      throw AppFailure('正在处理的请求较多，请稍后重试');
+    }
+    return CatalogPage([drama('d1', source: source)], page: page);
+  }
+}
+
+/// 四種 transient/auth 各一 + 一個本地模組。
+class _TransientRepository extends FakeRepository {
+  final checked = <String>[];
+
+  @override
+  Future<List<SourceModule>> modules() async => [
+    mod('authmod'),
+    mod('timeoutmod'),
+    mod('networkmod'),
+    mod('ratemod'),
+    mod('localmod', origin: 'local'),
+  ];
+
+  @override
+  Future<List<CatalogCategory>> categories(
+    String source, {
+    bool force = false,
+    String lane = '',
+  }) async {
+    checked.add(source);
+    throw AppFailure(switch (source) {
+      'authmod' => '请先登录',
+      'timeoutmod' => '请求超时',
+      'networkmod' => 'SocketException: failed host lookup',
+      _ => 'HTTP 429 too many requests',
+    });
+  }
 }

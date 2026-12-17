@@ -195,6 +195,7 @@ abstract class AppRepository {
   Future<List<CatalogCategory>> categories(
     String source, {
     bool force = false,
+    String lane = '',
   }) async => const [];
   Future<List<CatalogFilterGroup>> catalogFilters(
     String source, {
@@ -1607,9 +1608,17 @@ class NativeRepository extends AppRepository {
   Future<List<CatalogCategory>> categories(
     String source, {
     bool force = false,
+    String lane = '',
   }) async {
     await _awaitSource(source);
-    final result = await _read('categories-$source', {
+    // 健康檢查 lane（health-N）成個 worker 共用一個 read scope：
+    // 逐模組 categories/catalog 各開 scope 會喺 154 個模組時爆
+    // Go 登記上限 128，之後全部假陽性「请求较多」。同一 worker
+    // 逐階段 await，唔會互相取消；唔同 worker 用唔同 N。
+    final scope = lane.startsWith('health-')
+        ? lane
+        : 'categories-$source${lane.isEmpty ? '' : '-$lane'}';
+    final result = await _read(scope, {
       'action': 'categories',
       'source': source,
       'force': force,
@@ -1650,7 +1659,10 @@ class NativeRepository extends AppRepository {
     Map<String, String> filters = const {},
   }) async => CatalogPage.fromJson(
     await _read(
-      (switch ((query.isEmpty, lane.isEmpty)) {
+      // 健康檢查同 categories 共用 worker scope（見 categories）。
+      lane.startsWith('health-')
+          ? lane
+          : (switch ((query.isEmpty, lane.isEmpty)) {
             // 搜尋都要帶 lane：唔帶嘅話同站源搜尋（例如日本AV
             // ⇄ 查番號）同模組搜尋頁共用 scope 互相取消。
             (false, _) =>

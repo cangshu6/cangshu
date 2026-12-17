@@ -39,8 +39,31 @@ func (engine *nativeEngine) beginRead(ctx context.Context, input nativeInput) (c
 	if previous.cancel != nil {
 		effective--
 	}
-	if effective >= 32 || len(engine.reads) >= 128 && previous.sequence == 0 {
+	if effective >= 32 {
 		return nil, nil, errors.New("正在处理的请求较多，请稍后重试")
+	}
+	// Registry cap is about remembered sessions, not live work: a sweep
+	// over >128 modules (health check categories+catalog per module)
+	// used to fill it with finished sessions and then every later
+	// module failed busy for 15 minutes. Evict oldest finished
+	// sessions to make room; only reject when 128 are genuinely live
+	// (already bounded by the 32 active cap above, so this is a
+	// defensive fallback).
+	for len(engine.reads) >= 128 && previous.sequence == 0 {
+		oldestKey := ""
+		var oldest time.Time
+		for key, request := range engine.reads {
+			if request.cancel != nil {
+				continue
+			}
+			if oldestKey == "" || request.updated.Before(oldest) {
+				oldestKey, oldest = key, request.updated
+			}
+		}
+		if oldestKey == "" {
+			return nil, nil, errors.New("正在处理的请求较多，请稍后重试")
+		}
+		delete(engine.reads, oldestKey)
 	}
 	if previous.cancel != nil {
 		previous.cancel()
