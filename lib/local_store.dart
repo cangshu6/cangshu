@@ -2739,6 +2739,15 @@ class LocalStore extends ChangeNotifier {
         data['pinnedSources'] = _backupSourceIds(pinned);
       }
     }
+    if (data['tabOrder'] case final Object order) {
+      if (order is! List ||
+          order.length > defaultTabOrder.length ||
+          order.any(
+            (name) => name is! String || !defaultTabOrder.contains(name),
+          )) {
+        throw FormatException(zh('备份分頁顺序无效'));
+      }
+    }
     if (data['modules'] case final Object modules) {
       if (modules is! List || modules.length > 1000) {
         throw FormatException(zh('备份模块列表无效'));
