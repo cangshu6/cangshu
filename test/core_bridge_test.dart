@@ -69,6 +69,9 @@ void main() {
       await file.parent.create(recursive: true);
       await file.writeAsString('[]');
     }
+    // 有實質資料先鎖定；冇資料嘅殘缺 marker 會自癒（首次安裝）。
+    await File(path.join(root.path, 'favorites.json'))
+        .writeAsString('[{"id":"hongguo:1","source":"hongguo"}]');
     SharedPreferences.setMockInitialValues({});
     final store = await LocalStore.open(
       await SharedPreferences.getInstance(),

@@ -189,9 +189,15 @@ class LocalStore extends ChangeNotifier {
       if (!await files.exists()) await _migrate();
     } on FileSystemException {
       rethrow;
-    } catch (_) {
-      _block(_blocked);
-      return;
+    } catch (error) {
+      DiaryService.add(zh('[存储] 旧本地配置无法迁移：$error'));
+      // 首次安裝／卸載殘留：只有殘缺設定、冇任何追劇歷史等
+      // 實質資料時唔好鎖死，救返設定後按全新安裝建立。
+      // 有實質資料先鎖定保護，等備份還原。
+      if (!await _recoverFreshResidual()) {
+        _block(_blocked);
+        return;
+      }
     }
     _settings = await _readMap(_settingsFile);
     SourceSite.arrange(sourceOrder);
@@ -205,12 +211,165 @@ class LocalStore extends ChangeNotifier {
       }
     } on FileSystemException {
       rethrow;
-    } catch (_) {
-      _block(_blocked);
-      return;
+    } catch (error) {
+      DiaryService.add(zh('[存储] 用户配置无效：$error'));
+      if (!await _recoverFreshStore()) {
+        _block(_blocked);
+        return;
+      }
     }
     _configurationError = null;
     await _loadUser();
+  }
+
+
+  static bool _meaningfulRecord(Object? value) =>
+      value is String &&
+      !const {'', '[]', '{}', 'null'}.contains(value.trim());
+
+  static bool _isLibraryKey(String key) {
+    final base = key.split('.').last;
+    return const {
+          'history',
+          'favorites',
+          'followStates',
+          'seriesCandidates',
+          'mediaHistory',
+          'recentSearches',
+          'catalogView',
+        }.contains(base) ||
+        key.startsWith('followChecks.') ||
+        key.startsWith('seriesCandidates.');
+  }
+
+  /// 舊 SharedPreferences 殘留入面有冇實質資料（追劇／歷史等）。
+  /// 只有設定類殘留唔算，首次安裝可以自癒。
+  bool _legacyHasLibraryData() {
+    for (final key in preferences.getKeys()) {
+      if (_isLibraryKey(key) &&
+          _meaningfulRecord(preferences.get(key))) {
+        return true;
+      }
+    }
+    final raw = preferences.getString(LocalSnapshot.storageKey);
+    if (raw == null) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map && decoded['values'] is Map) {
+        for (final entry in (decoded['values'] as Map).entries) {
+          if (entry.key is String &&
+              _isLibraryKey(entry.key as String) &&
+              _meaningfulRecord(entry.value)) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// 殘缺舊配置自癒：救返可讀設定、清走殘缺 profile 記錄，
+  /// 再按全新安裝遷移。有實質資料回 false，交鎖定保護。
+  Future<bool> _recoverFreshResidual() async {
+    if (await files.exists()) return true;
+    if (_legacyHasLibraryData()) return false;
+    final salvaged = <String, Object>{};
+    final raw = preferences.getString(LocalSnapshot.storageKey);
+    if (raw != null) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['values'] is Map) {
+          for (final entry in (decoded['values'] as Map).entries) {
+            final key = entry.key;
+            if (key is! String ||
+                key.startsWith('profile.') ||
+                const {'profiles', 'activeProfile'}.contains(key) ||
+                !LocalSnapshot.owns(key)) {
+              continue;
+            }
+            final value = entry.value;
+            if (value is String || value is bool) {
+              salvaged[key] = value as Object;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    for (final key in preferences.getKeys().toList()) {
+      if (LocalSnapshot.legacy(key)) await preferences.remove(key);
+    }
+    for (final entry in salvaged.entries) {
+      final value = entry.value;
+      if (value is String) {
+        await preferences.setString(entry.key, value);
+      } else if (value is bool) {
+        await preferences.setBool(entry.key, value);
+      }
+    }
+    try {
+      await _migrate();
+    } on FileSystemException {
+      rethrow;
+    } catch (error) {
+      DiaryService.add(zh('[存储] 全新配置建立失败：$error'));
+      return false;
+    }
+    DiaryService.add(zh('[存储] 残缺旧配置无实质资料，已按首次安装建立'));
+    return true;
+  }
+
+  /// store 目錄入面有冇實質資料檔（根目錄或舊 profile 目錄）。
+  Future<bool> _storeHasLibraryData() async {
+    final contents = await files.dump();
+    for (final entry in contents.entries) {
+      final name = entry.key.split('/').last;
+      if (!const {
+        'history.json',
+        'favorites.json',
+        'librarySite.json',
+        'userSettings.json',
+      }.contains(name)) {
+        continue;
+      }
+      Object? decoded;
+      try {
+        decoded = jsonDecode(entry.value);
+      } catch (_) {
+        // 檔案存在但解唔開：當有資料，唔好自癒覆蓋。
+        if (_meaningfulRecord(entry.value)) return true;
+        continue;
+      }
+      if (name == 'userSettings.json') {
+        // 設定檔自癒後原地保留照讀，只有追蹤類資料先阻自癒。
+        if (decoded is Map &&
+            ((decoded['actressFollows'] is List &&
+                    (decoded['actressFollows'] as List).isNotEmpty) ||
+                (decoded['favoriteTags'] is List &&
+                    (decoded['favoriteTags'] as List).isNotEmpty))) {
+          return true;
+        }
+        continue;
+      }
+      if (decoded is List && decoded.isNotEmpty) return true;
+      if (decoded is Map && decoded.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// users.json 損壞但冇任何實質資料（首次安裝中途殘留）：
+  /// 隔離損壞 marker、寫全新單用戶 marker 繼續。有資料回
+  /// false，交鎖定保護同備份還原。
+  Future<bool> _recoverFreshStore() async {
+    if (await _storeHasLibraryData()) return false;
+    await files.quarantine(_usersFile).catchError((Object _) {});
+    await _write(_usersFile, {
+      'version': 2,
+      'singleUser': true,
+      'recoveredFresh': true,
+      'migratedAt': DateTime.now().millisecondsSinceEpoch,
+    });
+    DiaryService.add(zh('[存储] 用户配置损坏但无实质资料，已按首次安装建立'));
+    return true;
   }
 
   /// 舊多用戶 → 單用戶遷移（一次性、冪等）：users.json 改寫成

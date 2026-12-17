@@ -218,6 +218,42 @@ void main() {
     }
   });
 
+    test('residual settings without profiles heal as first install',
+        () async {
+      final store = await _open({
+        LocalSnapshot.storageKey: jsonEncode({
+          'version': 1,
+          'values': {'themeMode': 'dark', 'displayMode': 'pad'},
+        }),
+      });
+      expect(store.configurationError, isNull);
+      expect(store.locked, isFalse);
+      expect(store.themeMode, 'dark');
+      expect(store.displayMode, 'pad');
+      final restarted = await restartStore(store);
+      expect(restarted.configurationError, isNull);
+    });
+
+    test('stray activeProfile without records heals as first install',
+        () async {
+      final store = await _open({'activeProfile': 'default'});
+      expect(store.configurationError, isNull);
+      expect(store.locked, isFalse);
+    });
+
+    test('broken snapshot with library data still locks', () async {
+      final store = await _open({
+        LocalSnapshot.storageKey: jsonEncode({
+          'version': 1,
+          'values': {
+            'favorites': jsonEncode([first.toJson()]),
+          },
+        }),
+      });
+      expect(store.configurationError, isNotNull);
+      expect(store.locked, isTrue);
+    });
+
   group('files', () {
     test('a broken record file is set aside and the rest loads', () async {
       final store = await _open();
@@ -293,6 +329,19 @@ void main() {
       );
       await restarted.reload();
       expect(restarted.configurationError, isNull);
+      expect(restarted.favorites.single.id, first.id);
+    });
+
+    test('a broken users file without data heals as first install',
+        () async {
+      final store = await _open();
+      for (final name in ['users.json', 'users.json.bak']) {
+        _file(store, name).writeAsStringSync('[]');
+      }
+      final restarted = await restartStore(store);
+      expect(restarted.configurationError, isNull);
+      expect(restarted.locked, isFalse);
+      await restarted.toggleFavorite(first);
       expect(restarted.favorites.single.id, first.id);
     });
 
