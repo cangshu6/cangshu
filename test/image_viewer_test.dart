@@ -52,6 +52,15 @@ List<String> _makeImages(Directory directory, int count) {
   return paths;
 }
 
+Future<void> _deleteTemp(Directory directory) async {
+  try {
+    await directory.delete(recursive: true);
+  } on PathAccessException {
+    // Windows keeps decoded image files locked briefly after the
+    // widget test ends; the temp directory is disposable either way.
+  }
+}
+
 Future<void> _settleImages(WidgetTester tester) async {
   await tester.runAsync(
     () => Future<void>.delayed(const Duration(milliseconds: 120)),
@@ -87,7 +96,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final directory = Directory.systemTemp.createTempSync('image-viewer-');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => _deleteTemp(directory));
     final paths = _makeImages(directory, 6);
     SourceSite.install([
       const SourceSite('album', 'Album', '', available: true, image: true),
@@ -189,7 +198,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final directory = Directory.systemTemp.createTempSync('image-viewer-wide-');
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => _deleteTemp(directory));
     final paths = _makeImages(directory, 8);
     final store = await openStore();
     final repository = _ImageRepository(paths);
@@ -270,7 +279,7 @@ void main() {
     final directory = Directory.systemTemp.createTempSync(
       'image-viewer-error-',
     );
-    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => _deleteTemp(directory));
     final paths = _makeImages(directory, 2);
     final store = await openStore();
     final repository = _ImageRepository(paths)..failFirstPageOnce = true;
