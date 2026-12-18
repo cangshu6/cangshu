@@ -1090,6 +1090,13 @@ class NativeRepository extends AppRepository {
       'token': cookies,
       'device': userAgent,
     });
+    // 持久記低呢個 source 需要橋接：冇申報 browserFetch 嘅模組
+    // 撞挑戰驗證登記過之後，重啟 restore 當 browserFetch 處理，
+    // 唔再跌返直連撞牆 loop。所有登記路（全屏驗證／無頭驗證／
+    // BrowserAuth 保存）都經呢度，喺呢度記一次 cover 晒。
+    if (source.isNotEmpty) {
+      await access?.markBridgeNeeded(source);
+    }
   }
 
   @override
@@ -1141,6 +1148,7 @@ class NativeRepository extends AppRepository {
     // 同 browserFetch＋verifiedAt 新鮮模組，重啟後橋接登記冇咗
     // 都要靜默重新登記，唔可以俾 verifiedAt 新鮮跳過，亦唔受
     // 背景自動驗證開關影響。
+    final persistedBridgeNeeded = store.bridgeNeededAt(source) != null;
     final action = bridgeEnsureAction(
       browserFetch: site.browserFetch,
       hasVerifyUrl: site.verifyUrl.isNotEmpty,
@@ -1150,6 +1158,7 @@ class NativeRepository extends AppRepository {
       verifiedFresh:
           at != null && DateTime.now().difference(at) < verifyStaleAfter,
       autoVerifyEnabled: store.backgroundAutoVerify,
+      persistedBridgeNeeded: persistedBridgeNeeded,
     );
     if (action == BridgeEnsureAction.none) return;
     final ongoing = _verifying[source];
@@ -1166,7 +1175,8 @@ class NativeRepository extends AppRepository {
       // 即直連可用，唔好改走串行橋接。
       registerBridgeOnNoChallenge:
           (authBridge && loginSaved) ||
-          (action == BridgeEnsureAction.restore && site.browserFetch),
+          (action == BridgeEnsureAction.restore &&
+              (site.browserFetch || persistedBridgeNeeded)),
     );
     _verifying[source] = job;
     try {

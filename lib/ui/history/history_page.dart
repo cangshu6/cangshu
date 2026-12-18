@@ -646,7 +646,8 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     final drama = entry.drama;
     final total = drama.episodes;
-    final long = '看到第 ${entry.episode} 集 / 共 $total 集';
+    final long =
+        '看到第 ${entry.episode} ${drama.episodeUnit} / 共 $total ${drama.episodeUnit}';
     return ProgressPoster(
       drama: drama,
       width: width,
@@ -657,7 +658,7 @@ class _HistoryPageState extends State<HistoryPage> {
           ? '已看完'
           : total > 0 && _fits(context, long, width)
           ? long
-          : '看到第 ${entry.episode} 集',
+          : '看到第 ${entry.episode} ${drama.episodeUnit}',
       tag: SourceSite.byId(drama.source).name,
       selected: selection?.contains(drama.id),
       onTap: selection == null

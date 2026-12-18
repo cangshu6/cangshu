@@ -24,15 +24,30 @@ class DownloadOverview extends ChangeNotifier {
   List<DownloadJob> _jobs = const [];
 
   bool get available => store.canDownload && repository.supportsDownloads;
+
+  /// 全部下載任務（背景轉換/下載照行，唔受綠色模式影響）。
   List<DownloadJob> get jobs => _jobs;
-  int get active => _jobs.where((job) => job.active || job.converting).length;
-  int get completed => _jobs.where((job) => job.completed).length;
-  int get completedBytes => _jobs
+
+  /// 顯示用任務：綠色模式下成人源（連卸載又判斷唔到嘅源）
+  /// 成條隱藏，標題/chips/badge/counts 都唔出；背景下載
+  /// 照行唔暫停，記錄保留。
+  List<DownloadJob> get visibleJobs => [
+    for (final job in _jobs)
+      if (store.recordSourceVisible(
+        job.drama.source,
+        unknownVisible: false,
+      ))
+        job,
+  ];
+  int get active =>
+      visibleJobs.where((job) => job.active || job.converting).length;
+  int get completed => visibleJobs.where((job) => job.completed).length;
+  int get completedBytes => visibleJobs
       .where((job) => job.completed)
       .fold(0, (total, job) => total + job.bytes);
   DownloadJob? get current =>
-      _jobs.where((job) => job.state == 'downloading').firstOrNull ??
-      _jobs.where((job) => job.active).firstOrNull;
+      visibleJobs.where((job) => job.state == 'downloading').firstOrNull ??
+      visibleJobs.where((job) => job.active).firstOrNull;
 
   void _sync() {
     if (!available) {

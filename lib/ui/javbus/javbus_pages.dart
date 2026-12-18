@@ -1494,7 +1494,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                     ? ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                         children: [
-                          AspectRatio(
+                          CappedAspectCover(
+                            coverKey: const ValueKey('javbus-detail-cover'),
                             aspectRatio: 800 / 536,
                             child: DramaCover(drama: drama, details: false),
                           ),
@@ -1543,7 +1544,8 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                   children: [
-                    AspectRatio(
+                    CappedAspectCover(
+                      coverKey: const ValueKey('javbus-detail-cover'),
                       aspectRatio: 800 / 536,
                       child: DramaCover(drama: drama, details: false),
                     ),

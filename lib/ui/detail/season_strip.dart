@@ -84,12 +84,7 @@ class _SeasonStripState extends State<SeasonStrip> {
   String _status(DramaSeason season, bool selected) {
     if (selected) return widget.currentStatus;
     final drama = season.drama;
-    final source = SourceSite.byId(drama.source);
-    final unit = drama.isNovelKind || (drama.kind.isEmpty && source.novel)
-        ? '章'
-        : drama.isComicKind || (drama.kind.isEmpty && source.comic)
-        ? '话'
-        : '集';
+    final unit = drama.episodeUnit;
     final watched = widget.store.watched(drama.id);
     if (watched != null && !watched.finished) {
       return zh('看至第${watched.episode}$unit');

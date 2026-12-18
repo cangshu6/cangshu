@@ -23,6 +23,11 @@ Future<String?> applyModuleInstall(
   if (origin.isNotEmpty) {
     await store.recordModuleOrigin(id, origin);
   }
+  // 成人旗標快照：之後卸載模組，綠色模式仍判斷到佢的記錄。
+  await store.recordAdultSnapshot(
+    id,
+    module.adult || (module.live && !module.livePublic),
+  );
   if (enable && !module.installed) {
     await store.setSourceEnabled(id, true);
   }

@@ -24,7 +24,11 @@ var (
 	webViewBridgeFetchSuffixes = map[string]bool{}
 	webViewBridgeCookies       = map[string]string{}
 	webViewBridgeAgents        = map[string]string{}
-	webViewLocalClient         = &http.Client{Timeout: 60 * time.Second}
+	// host／suffix → 登記佢嘅 source：橋接撞挑戰註銷時要通知 Dart
+	// 清走該 source 嘅登記記錄，唔通知嘅話 Dart 以為仲登記緊，
+	// ensureVerified 唔會恢復，攞頁一直跌直連撞牆。
+	webViewBridgeSources = map[string]string{}
+	webViewLocalClient   = &http.Client{Timeout: 60 * time.Second}
 )
 
 func appendBridgeTarget(hosts *[]string, suffixes *[]string, raw string) {
@@ -89,6 +93,9 @@ func (engine *nativeEngine) setWebViewBridge(port int, rawHost, source, cookie, 
 	}
 	for _, h := range hosts {
 		webViewBridgeHosts[h] = true
+		if source != "" {
+			webViewBridgeSources[h] = source
+		}
 		if cookie != "" {
 			webViewBridgeCookies[h] = cookie
 		}
@@ -98,6 +105,9 @@ func (engine *nativeEngine) setWebViewBridge(port int, rawHost, source, cookie, 
 	}
 	for _, suffix := range suffixes {
 		webViewBridgeSuffixes[suffix] = true
+		if source != "" {
+			webViewBridgeSources[suffix] = source
+		}
 		if cookie != "" {
 			webViewBridgeCookies[suffix] = cookie
 		}
@@ -336,10 +346,11 @@ func webViewBridgeFetch(ctx context.Context, rawURL string) (string, string, boo
 		return "", "", true, err
 	}
 	var payload struct {
-		OK    bool   `json:"ok"`
-		HTML  string `json:"html"`
-		URL   string `json:"url"`
-		Error string `json:"error"`
+		OK     bool   `json:"ok"`
+		Status int    `json:"status"`
+		HTML   string `json:"html"`
+		URL    string `json:"url"`
+		Error  string `json:"error"`
 	}
 	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
 		return "", "", true, err
@@ -350,8 +361,8 @@ func webViewBridgeFetch(ctx context.Context, rawURL string) (string, string, boo
 		}
 		return "", "", true, errors.New("WebView 请求失败")
 	}
-	if bridgeChallenge(host, payload.HTML) {
-		return "", "", true, errors.New("该站已开启 Cloudflare 人机验证，请点击「完成人机验证」通过后再试")
+	if bridgeChallenge(host, payload.HTML, payload.Status, payload.URL) {
+		return "", "", true, errors.New("该站已开启人机验证，请点击「完成人机验证」通过后再试 (" + wafChallengeMarker + ")")
 	}
 	finalURL := payload.URL
 	if finalURL == "" {
@@ -360,24 +371,82 @@ func webViewBridgeFetch(ctx context.Context, rawURL string) (string, string, boo
 	return payload.HTML, finalURL, true, nil
 }
 
-func bridgeChallenge(host, body string) bool {
+// bridgeChallenge 判断桥接抓回来的页面是不是 WAF 挑战页（登记的
+// clearance 已失效）：Cloudflare 标记、SafeLine 标记（配合状态码；
+// GET 抓页状态未知时为 0，渲染后正文带标记即算）、468 裸码，或
+// 最终地址落在 SafeLine 挑战基建域名。是挑战就注销该 host 的
+// 全部桥接登记（含 fetch 路由表）并通知 Dart 清走 source 登记，
+// 之后 ensureVerified 先會重新恢復／驗證，唔會一直以為仲登記緊。
+func bridgeChallenge(host, body string, status int, finalURL string) bool {
 	lower := strings.ToLower(body)
-	if !strings.Contains(lower, "_cf_chl_opt") && !(strings.Contains(lower, "<title>just a moment") && strings.Contains(lower, "cloudflare")) {
+	cloudflare := strings.Contains(lower, "_cf_chl_opt") ||
+		(strings.Contains(lower, "<title>just a moment") && strings.Contains(lower, "cloudflare"))
+	safeLine := status == 468 ||
+		(safeLineBodyMarker(lower) &&
+			(status == 0 || status == http.StatusForbidden || status == http.StatusServiceUnavailable))
+	if finalHost := normalizeBridgeHost(finalURL); finalHost == "challenge.rivers.chaitin.cn" {
+		safeLine = true
+	}
+	if !cloudflare && !safeLine {
 		return false
 	}
 	webViewBridgeMu.Lock()
+	port := webViewBridgePort
+	sources := map[string]bool{}
+	if source := webViewBridgeSources[host]; source != "" {
+		sources[source] = true
+	}
 	delete(webViewBridgeHosts, host)
+	delete(webViewBridgeFetchHosts, host)
 	delete(webViewBridgeCookies, host)
 	delete(webViewBridgeAgents, host)
+	delete(webViewBridgeSources, host)
 	for suffix := range webViewBridgeSuffixes {
 		if strings.HasSuffix(host, suffix) {
+			if source := webViewBridgeSources[suffix]; source != "" {
+				sources[source] = true
+			}
 			delete(webViewBridgeSuffixes, suffix)
 			delete(webViewBridgeCookies, suffix)
 			delete(webViewBridgeAgents, suffix)
+			delete(webViewBridgeSources, suffix)
+		}
+	}
+	for suffix := range webViewBridgeFetchSuffixes {
+		if strings.HasSuffix(host, suffix) {
+			delete(webViewBridgeFetchSuffixes, suffix)
 		}
 	}
 	webViewBridgeMu.Unlock()
+	if port > 0 && len(sources) > 0 {
+		list := make([]string, 0, len(sources))
+		for source := range sources {
+			list = append(list, source)
+		}
+		go notifyBridgeDeregistered(port, host, list)
+	}
 	return true
+}
+
+// notifyBridgeDeregistered 通知 Dart 侧桥接回环服务：呢個 host 嘅
+// 登記已因挑戰註銷，清走對應 source 嘅已登記記錄。通知失敗唔
+// 阻攞頁流程（錯誤本身已帶 WAF_CHALLENGE 標記，自愈入口會兜）。
+func notifyBridgeDeregistered(port int, host string, sources []string) {
+	payload, err := json.Marshal(map[string]any{"host": host, "sources": sources})
+	if err != nil {
+		return
+	}
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/deregister", port)
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 type webViewBridgeRequestPayload struct {
@@ -441,8 +510,8 @@ func webViewBridgeRequest(ctx context.Context, method, rawURL string, header map
 	if err != nil {
 		return 0, nil, nil, "", true, err
 	}
-	if bridgeChallenge(host, string(respBody)) {
-		return 0, nil, nil, "", true, errors.New("该站已开启 Cloudflare 人机验证，请点击「完成人机验证」通过后再试")
+	if bridgeChallenge(host, string(respBody), payload.Status, payload.URL) {
+		return 0, nil, nil, "", true, errors.New("该站已开启人机验证，请点击「完成人机验证」通过后再试 (" + wafChallengeMarker + ")")
 	}
 	respHeader := http.Header{}
 	for name, value := range payload.Headers {

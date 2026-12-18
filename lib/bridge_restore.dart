@@ -30,17 +30,22 @@ BridgeEnsureAction bridgeEnsureAction({
   required bool bridgeRegistered,
   required bool verifiedFresh,
   required bool autoVerifyEnabled,
+  // 持久記低呢個 source 需要橋接（冇申報 browserFetch，但之前
+  // 撞挑戰驗證過並登記過橋接）：restore 當 browserFetch 處理，
+  // 重啟後靜默重新登記，唔好跌返直連撞牆再 loop 出驗證入口。
+  bool persistedBridgeNeeded = false,
 }) {
+  final effectiveBrowserFetch = browserFetch || persistedBridgeNeeded;
   final needsRestore = authBridge && loginSaved && !bridgeRegistered;
   // 驗證仲新鮮但橋接未登記（典型重啟後）：只靜默恢復登記，
   // 唔好因為 verifiedAt 未過期就跳過——橋接登記唔跨重啟，
   // verifiedAt 跨，兩者唔可以互相代替。browserFetch 型同理：
   // 佢冇登入保存呢回事，verifiedAt 新鮮＋未登記就要恢復。
-  if (browserFetch && verifiedFresh && !bridgeRegistered) {
+  if (effectiveBrowserFetch && verifiedFresh && !bridgeRegistered) {
     return BridgeEnsureAction.restore;
   }
   if (needsRestore && verifiedFresh) return BridgeEnsureAction.restore;
-  final eligible = browserFetch || hasVerifyUrl || needsRestore;
+  final eligible = effectiveBrowserFetch || hasVerifyUrl || needsRestore;
   if (!eligible || verifiedFresh) return BridgeEnsureAction.none;
   if (autoVerifyEnabled) return BridgeEnsureAction.verify;
   // 背景自動驗證關咗：唔彈驗證頁，但已保存登入嘅橋接恢復照做。

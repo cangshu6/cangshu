@@ -46,6 +46,10 @@ class DownloadedDrama {
   final List<DownloadJob> episodes;
   final int pending;
   int get bytes => episodes.fold(0, (total, job) => total + job.bytes);
+
+  /// 集數單位跟作品類型（圖片「组」／漫畫「话」／影片「集」）。
+  String get episodeUnit =>
+      episodes.isEmpty ? drama.episodeUnit : episodes.first.episodeUnit;
 }
 
 bool _listed(DownloadJob job) => job.state != 'removing';
@@ -236,7 +240,7 @@ class DownloadCollectionUpdater extends ChangeNotifier {
       for (var offset = 0; offset < episodes.length; offset += 500) {
         _check(drama.source);
         status =
-            zh('正在补齐 ${drama.title} · ${min(offset + 500, episodes.length)}/${episodes.length} 集');
+            zh('正在补齐 ${drama.title} · ${min(offset + 500, episodes.length)}/${episodes.length} ${drama.episodeUnit}');
         _notify();
         added += await repository.updateDownloadCollection(
           detail,
@@ -245,7 +249,9 @@ class DownloadCollectionUpdater extends ChangeNotifier {
         );
       }
       _check(drama.source);
-      status = added == 0 ? zh('没有需要补齐的集') : zh('已加入下载 $added 集');
+      status = added == 0
+          ? zh('没有需要补齐的${drama.episodeUnit}')
+          : zh('已加入下载 $added ${drama.episodeUnit}');
     } catch (value) {
       error = value.toString();
     } finally {

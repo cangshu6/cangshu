@@ -16,10 +16,12 @@ import '../widgets/glass.dart';
 
 /// 圖片圖集專用檢視器。
 ///
-/// 漫畫閱讀器以「話／頁」同條漫捲動為中心；圖片圖集需要相簿式
-/// 檢視：主圖、縮圖格仔／縮圖列、資訊與操作分開，闊屏三欄、
-/// 手機全屏滑動。頁圖仍經 repository.comicPages/comicPageImage
-/// 取得，沿用核心下載、圖片解密同快取，模組契約唔使改。
+/// 簡潔版：大圖＋底部收細縮圖條，頂部返回／張數／收藏／「···」
+/// 選單（標題、尺寸、保存原圖、複製連結、適應視窗、全屏、切換
+/// 圖組），控制 2.5 秒無操作自動隱藏（淨圖＋底部進度線），點
+/// 畫面切換。闊屏左右欄（縮圖格／資料欄）預設收起，選單開關。
+/// 頁圖仍經 repository.comicPages/comicPageImage 取得，沿用核心
+/// 下載、圖片解密同快取，模組契約唔使改。
 class ImageViewerPage extends StatefulWidget {
   const ImageViewerPage({
     super.key,
@@ -63,7 +65,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   bool _controlsVisible = true;
   bool _fullscreen = false;
   bool _zoomed = false;
-  double _scale = 1;
+  // 「···」選單／圖組 sheet 開緊嗰陣唔自動隱藏控制。
+  bool _menuOpen = false;
+  // 闊屏左右欄預設收起（大圖＋底部縮圖條），選單開關。
+  bool _showLeftPanel = false;
+  bool _showRightPanel = false;
   String? _error;
   bool _urlRefreshDone = false;
 
@@ -72,6 +78,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   final _gridController = ScrollController();
   final _focusNode = FocusNode(debugLabel: 'image-viewer');
   Timer? _saveTimer;
+  Timer? _hideTimer;
 
   Episode get _episode => widget.episodes[_episodeIndex];
   bool get _hasPreviousEpisode => _episodeIndex > 0;
@@ -91,6 +98,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _hideTimer?.cancel();
     _saveProgress();
     if (_fullscreen) {
       unawaited(setWindowFullScreen(false));
@@ -126,7 +134,6 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       _canvasKeys.clear();
       _current = 0;
       _zoomed = false;
-      _scale = 1;
     });
     try {
       final repository = AppScope.of(context).repository;
@@ -153,7 +160,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
         _pages = pages;
         _loadingPages = false;
         _current = start;
+        _controlsVisible = true;
       });
+      _armHideTimer();
       _pageController?.dispose();
       _pageController = PageController(initialPage: start);
       _requestAround(start);
@@ -163,9 +172,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      _hideTimer?.cancel();
       setState(() {
         _loadingPages = false;
         _error = error.toString();
+        _controlsVisible = true;
       });
     }
   }
@@ -264,12 +275,12 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 
   void _setCurrent(int index, {bool jump = false}) {
     if (_pages.isEmpty) return;
+    _pokeControls();
     final target = index.clamp(0, _pages.length - 1);
     if (target != _current) {
       setState(() {
         _current = target;
         _zoomed = false;
-        _scale = 1;
       });
     }
     _requestAround(target);
@@ -322,8 +333,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       }
     }
 
-    // 縮圖列每項 84 + 8 間距；左格仔三欄，每行約 110 高。
-    scroll(_stripController, 92);
+    // 縮圖列每項 60 + 8 間距；左格仔三欄，每行約 110 高。
+    scroll(_stripController, 68);
     if (_gridController.hasClients) {
       final position = _gridController.position;
       final row = index ~/ 3;
@@ -361,8 +372,34 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
+  /// 控制 2.5 秒無操作自動隱藏；選單／sheet 開緊、載入中或
+  /// 出錯嗰陣唔隱藏（返回掣要留住俾人走）。
+  void _armHideTimer() {
+    _hideTimer?.cancel();
+    if (_menuOpen || _loadingPages || _error != null) return;
+    _hideTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted && !_menuOpen) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  /// 有操作（翻頁、縮圖、鍵盤、縮放、收藏等）：顯示控制並
+  /// 重新計時。
+  void _pokeControls() {
+    if (!_controlsVisible) {
+      setState(() => _controlsVisible = true);
+    }
+    _armHideTimer();
+  }
+
   void _toggleControls() {
     setState(() => _controlsVisible = !_controlsVisible);
+    if (_controlsVisible) {
+      _armHideTimer();
+    } else {
+      _hideTimer?.cancel();
+    }
   }
 
   Future<void> _toggleFullscreen() async {
@@ -375,7 +412,10 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     await SystemChrome.setEnabledSystemUIMode(
       next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
     );
-    if (mounted) _focusNode.requestFocus();
+    if (mounted) {
+      _focusNode.requestFocus();
+      _armHideTimer();
+    }
   }
 
   void _zoomBy(double factor) {
@@ -390,6 +430,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    _pokeControls();
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowRight:
       case LogicalKeyboardKey.pageDown:
@@ -440,11 +481,13 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   }
 
   Future<void> _toggleFavorite() async {
+    _pokeControls();
     await widget.store.toggleFavorite(widget.drama);
     if (mounted) setState(() {});
   }
 
   Future<void> _copyLink() async {
+    _pokeControls();
     if (_pages.isEmpty) return;
     final url = _pages[_current].url.trim();
     if (url.isEmpty) {
@@ -487,6 +530,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   }
 
   Future<void> _saveCurrent() async {
+    _pokeControls();
     final path = _paths[_current];
     if (path == null) {
       _requestPage(_current, priority: true);
@@ -510,6 +554,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 
   Future<void> _showEpisodes() async {
     if (widget.episodes.length <= 1) return;
+    _menuOpen = true;
+    _hideTimer?.cancel();
     final selected = await showModalBottomSheet<int>(
       context: context,
       backgroundColor: Colors.transparent,
@@ -588,7 +634,10 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
         );
       },
     );
-    if (selected != null && mounted) _switchEpisode(selected);
+    _menuOpen = false;
+    if (!mounted) return;
+    _pokeControls();
+    if (selected != null) _switchEpisode(selected);
   }
 
   String _formatBytes(int bytes) {
@@ -644,114 +693,257 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _counterPill({bool compact = false}) {
+  Widget _counterPill() {
     return GlassSurface(
       key: const ValueKey('image-viewer-counter'),
       borderRadius: BorderRadius.circular(999),
       blurSigma: 18,
       showShadow: false,
-      child: Material(
-        type: MaterialType.transparency,
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 12 : 8,
-            vertical: 4,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!compact)
-                IconButton(
-                  tooltip: zh('上一张'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _current > 0 ? () => _step(-1) : null,
-                  icon: const Icon(Icons.chevron_left_rounded, size: 20),
-                ),
-              Text(
-                _pages.isEmpty ? '0 / 0' : '${_current + 1} / ${_pages.length}',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-              if (!compact)
-                IconButton(
-                  tooltip: zh('下一张'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _current + 1 < _pages.length
-                      ? () => _step(1)
-                      : null,
-                  icon: const Icon(Icons.chevron_right_rounded, size: 20),
-                ),
-            ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: Text(
+          _pages.isEmpty ? '0 / 0' : '${_current + 1} / ${_pages.length}',
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            fontFeatures: [FontFeature.tabularFigures()],
           ),
         ),
       ),
     );
   }
 
-  Widget _zoomBar() {
+  /// 右上「···」選單：標題／尺寸、保存原圖、複製連結、適應
+  /// 視窗、全屏、切換圖組（同上一組／下一組），闊屏加左右欄
+  /// 開關。標題經 zhContent 轉繁簡，日文標題唔會整爛。
+  Widget _overflowMenu({
+    required bool canToggleLeft,
+    required bool canToggleRight,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    PopupMenuItem<String> item(
+      String value,
+      IconData icon,
+      String label, {
+      Key? key,
+      bool enabled = true,
+      bool checked = false,
+    }) => PopupMenuItem<String>(
+      key: key,
+      value: value,
+      enabled: enabled,
+      child: Row(
+        children: [
+          Icon(
+            checked ? Icons.check_rounded : icon,
+            size: 19,
+            color: enabled
+                ? colors.onSurface
+                : colors.onSurface.withValues(alpha: 0.32),
+          ),
+          const SizedBox(width: 12),
+          Text(zh(label)),
+        ],
+      ),
+    );
     return GlassSurface(
-      key: const ValueKey('image-viewer-zoom-bar'),
       borderRadius: BorderRadius.circular(999),
       blurSigma: 18,
       showShadow: false,
       child: Material(
         type: MaterialType.transparency,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                key: const ValueKey('image-viewer-zoom-out'),
-                tooltip: zh('缩小'),
-                visualDensity: VisualDensity.compact,
-                onPressed: _pages.isEmpty ? null : () => _zoomBy(0.8),
-                icon: const Icon(Icons.remove_rounded, size: 19),
-              ),
-              SizedBox(
-                width: 52,
-                child: Text(
-                  '${(_scale * 100).round()}%',
-                  key: const ValueKey('image-viewer-scale'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
+        child: PopupMenuButton<String>(
+          key: const ValueKey('image-viewer-menu'),
+          tooltip: zh('更多'),
+          padding: const EdgeInsets.all(10),
+          offset: const Offset(0, 48),
+          color: colors.surfaceContainerHigh.withValues(alpha: 0.94),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          icon: const Icon(Icons.more_horiz_rounded, size: 20),
+          onOpened: () {
+            _menuOpen = true;
+            _hideTimer?.cancel();
+          },
+          onCanceled: () {
+            _menuOpen = false;
+            _pokeControls();
+            _focusNode.requestFocus();
+          },
+          onSelected: (value) {
+            _menuOpen = false;
+            _pokeControls();
+            _focusNode.requestFocus();
+            switch (value) {
+              case 'save':
+                unawaited(_saveCurrent());
+              case 'copy':
+                unawaited(_copyLink());
+              case 'fit':
+                _resetZoom();
+              case 'fullscreen':
+                unawaited(_toggleFullscreen());
+              case 'episodes':
+                unawaited(_showEpisodes());
+              case 'previous-episode':
+                _switchEpisode(_episodeIndex - 1);
+              case 'next-episode':
+                _switchEpisode(_episodeIndex + 1);
+              case 'toggle-left':
+                setState(() => _showLeftPanel = !_showLeftPanel);
+              case 'toggle-right':
+                setState(() => _showRightPanel = !_showRightPanel);
+            }
+          },
+          itemBuilder: (context) => [
+            PopupMenuItem<String>(
+              enabled: false,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      zhContent(widget.drama.title),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurface,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        height: 1.3,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '$_episodeLabel · $_currentMeta',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              IconButton(
-                key: const ValueKey('image-viewer-zoom-in'),
-                tooltip: zh('放大'),
-                visualDensity: VisualDensity.compact,
-                onPressed: _pages.isEmpty ? null : () => _zoomBy(1.25),
-                icon: const Icon(Icons.add_rounded, size: 19),
+            ),
+            const PopupMenuDivider(),
+            item(
+              'save',
+              Icons.download_rounded,
+              '保存原图',
+              key: const ValueKey('image-viewer-save'),
+              enabled: _pages.isNotEmpty,
+            ),
+            item(
+              'copy',
+              Icons.link_rounded,
+              '复制链接',
+              key: const ValueKey('image-viewer-copy'),
+              enabled: _pages.isNotEmpty,
+            ),
+            item(
+              'fit',
+              Icons.fit_screen_rounded,
+              '适应视窗',
+              key: const ValueKey('image-viewer-fit'),
+              enabled: _pages.isNotEmpty,
+            ),
+            item(
+              'fullscreen',
+              _fullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              _fullscreen ? '退出全屏' : '全屏',
+              key: const ValueKey('image-viewer-fullscreen'),
+            ),
+            if (widget.episodes.length > 1) ...[
+              const PopupMenuDivider(),
+              item(
+                'episodes',
+                Icons.photo_library_outlined,
+                '选择图片组',
+                key: const ValueKey('image-viewer-episodes'),
               ),
-              TextButton(
-                key: const ValueKey('image-viewer-fit'),
-                onPressed: _pages.isEmpty ? null : _resetZoom,
-                child: Text(zh('适应视窗')),
+              item(
+                'previous-episode',
+                Icons.skip_previous_rounded,
+                '上一组',
+                key: const ValueKey('image-viewer-previous-episode'),
+                enabled: _hasPreviousEpisode,
               ),
-              IconButton(
-                key: const ValueKey('image-viewer-fullscreen'),
-                tooltip: zh(_fullscreen ? '退出全屏' : '全屏'),
-                visualDensity: VisualDensity.compact,
-                onPressed: () => unawaited(_toggleFullscreen()),
-                icon: Icon(
-                  _fullscreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  size: 20,
-                ),
+              item(
+                'next-episode',
+                Icons.skip_next_rounded,
+                '下一组',
+                key: const ValueKey('image-viewer-next-episode'),
+                enabled: _hasNextEpisode,
               ),
             ],
-          ),
+            if (canToggleLeft || canToggleRight) ...[
+              const PopupMenuDivider(),
+              if (canToggleLeft)
+                item(
+                  'toggle-left',
+                  Icons.grid_view_rounded,
+                  _showLeftPanel ? '隐藏缩图格' : '显示缩图格',
+                  key: const ValueKey('image-viewer-toggle-left'),
+                  checked: _showLeftPanel,
+                ),
+              if (canToggleRight)
+                item(
+                  'toggle-right',
+                  Icons.info_outline_rounded,
+                  _showRightPanel ? '隐藏资料栏' : '显示资料栏',
+                  key: const ValueKey('image-viewer-toggle-right'),
+                  checked: _showRightPanel,
+                ),
+            ],
+          ],
         ),
       ),
+    );
+  }
+
+  /// 頂欄：返回／張數／收藏／「···」。載入中或出錯嗰陣淨出
+  /// 返回＋張數，唔好困住用戶冇得走。
+  Widget _topBar({
+    required bool canToggleLeft,
+    required bool canToggleRight,
+  }) {
+    final ready = !_loadingPages && _error == null;
+    final favorite = widget.store.isFavorite(widget.drama.id);
+    return Row(
+      children: [
+        _glassIconButton(
+          key: const ValueKey('image-viewer-back'),
+          icon: Icons.arrow_back_rounded,
+          tooltip: '返回',
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        const SizedBox(width: 10),
+        _counterPill(),
+        const Spacer(),
+        if (ready) ...[
+          _glassIconButton(
+            key: const ValueKey('image-viewer-favorite'),
+            icon: favorite
+                ? Icons.favorite_rounded
+                : Icons.favorite_border_rounded,
+            tooltip: favorite ? '取消收藏' : '收藏',
+            selected: favorite,
+            onPressed: () => unawaited(_toggleFavorite()),
+          ),
+          const SizedBox(width: 10),
+          _overflowMenu(
+            canToggleLeft: canToggleLeft,
+            canToggleRight: canToggleRight,
+          ),
+        ],
+      ],
     );
   }
 
@@ -827,12 +1019,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       onTap: _toggleControls,
       onScaleChanged: (scale) {
         if (!mounted || index != _current) return;
+        // 雙指／雙擊／滾輪縮放都算操作，重新計時。
+        _pokeControls();
         final zoomed = scale > 1.01;
-        if (zoomed == _zoomed && (scale - _scale).abs() < 0.005) return;
-        setState(() {
-          _scale = scale;
-          _zoomed = zoomed;
-        });
+        if (zoomed == _zoomed) return;
+        setState(() => _zoomed = zoomed);
       },
       child: Image.file(
         File(path),
@@ -844,8 +1035,15 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _mainCanvas({required bool phone}) {
+  Widget _mainCanvas({
+    required bool phone,
+    bool canToggleLeft = false,
+    bool canToggleRight = false,
+  }) {
     final radius = phone ? BorderRadius.zero : BorderRadius.circular(24);
+    final ready = !_loadingPages && _error == null;
+    // 載入中／出錯唔自動隱藏，返回掣留住。
+    final showControls = _controlsVisible || !ready;
     return ClipRRect(
       borderRadius: radius,
       child: ColoredBox(
@@ -870,48 +1068,46 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                 onPageChanged: _setCurrent,
                 itemBuilder: (context, index) => _canvasPage(index),
               ),
-            if (_controlsVisible && !_loadingPages && _error == null) ...[
+            if (showControls)
               Positioned(
                 top: 12,
                 left: 12,
                 right: 12,
                 child: SafeArea(
                   bottom: false,
-                  child: Row(
-                    children: [
-                      _glassIconButton(
-                        key: const ValueKey('image-viewer-back'),
-                        icon: Icons.arrow_back_rounded,
-                        tooltip: '返回',
-                        onPressed: () => Navigator.of(context).maybePop(),
-                      ),
-                      const SizedBox(width: 10),
-                      _counterPill(compact: phone),
-                      const Spacer(),
-                      _glassIconButton(
-                        key: const ValueKey('image-viewer-favorite'),
-                        icon: widget.store.isFavorite(widget.drama.id)
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded,
-                        tooltip: widget.store.isFavorite(widget.drama.id)
-                            ? '取消收藏'
-                            : '收藏',
-                        selected: widget.store.isFavorite(widget.drama.id),
-                        onPressed: () => unawaited(_toggleFavorite()),
-                      ),
-                    ],
+                  child: _topBar(
+                    canToggleLeft: canToggleLeft,
+                    canToggleRight: canToggleRight,
                   ),
                 ),
               ),
+            if (showControls && ready)
               Positioned(
                 left: 12,
                 right: 12,
-                // 手機底部另有資訊列同縮圖列，縮放列放喺兩者上面，
-                // 唔好疊住縮圖。
-                bottom: phone ? 176 : 16,
-                child: SafeArea(top: false, child: Center(child: _zoomBar())),
+                bottom: 12,
+                child: SafeArea(
+                  top: false,
+                  child: Listener(
+                    onPointerDown: (_) => _pokeControls(),
+                    child: _thumbnailStrip(),
+                  ),
+                ),
               ),
-            ],
+            // 控制隱藏嗰陣淨圖＋底部進度線。
+            if (!showControls && ready && _pages.isNotEmpty)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  key: const ValueKey('image-viewer-progress'),
+                  value: (_current + 1) / _pages.length,
+                  minHeight: 3,
+                  backgroundColor: Colors.white.withValues(alpha: 0.18),
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
           ],
         ),
       ),
@@ -1042,45 +1238,24 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _thumbnailStrip({bool compact = false}) {
+  /// 底部收細縮圖條：淨縮圖，冇標籤，撳縮圖跳轉。
+  Widget _thumbnailStrip() {
     if (_pages.isEmpty) return const SizedBox.shrink();
     return GlassSurface(
       key: const ValueKey('image-viewer-strip'),
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(18),
       blurSigma: 18,
       showShadow: false,
       child: SizedBox(
-        height: compact ? 76 : 92,
-        child: Row(
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 14, right: 4),
-              child: Text(
-                zh('缩图'),
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            Expanded(
-              child: ListView.separated(
-                controller: _stripController,
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 10,
-                ),
-                itemCount: _pages.length,
-                separatorBuilder: (context, index) => const SizedBox(width: 8),
-                itemBuilder: (context, index) => _thumbnail(
-                  index,
-                  width: compact ? 68 : 84,
-                  height: compact ? 56 : 72,
-                ),
-              ),
-            ),
-          ],
+        height: 68,
+        child: ListView.separated(
+          controller: _stripController,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          itemCount: _pages.length,
+          separatorBuilder: (context, index) => const SizedBox(width: 8),
+          itemBuilder: (context, index) =>
+              _thumbnail(index, width: 60, height: 48),
         ),
       ),
     );
@@ -1106,13 +1281,15 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                     ),
                   ),
                 ),
-                if (widget.episodes.length > 1)
-                  IconButton(
-                    key: const ValueKey('image-viewer-episodes'),
-                    tooltip: zh('选择图片组'),
-                    onPressed: () => unawaited(_showEpisodes()),
-                    icon: const Icon(Icons.grid_view_rounded),
-                  ),
+                IconButton(
+                  key: const ValueKey('image-viewer-close-left'),
+                  tooltip: zh('隐藏缩图格'),
+                  onPressed: () {
+                    setState(() => _showLeftPanel = false);
+                    _pokeControls();
+                  },
+                  icon: const Icon(Icons.close_rounded),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -1157,50 +1334,41 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
-  Widget _actionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback? onPressed,
-    Key? key,
-  }) {
-    return SizedBox(
-      width: double.infinity,
-      child: FilledButton.tonalIcon(
-        key: key,
-        onPressed: onPressed,
-        style: FilledButton.styleFrom(
-          alignment: Alignment.centerLeft,
-          minimumSize: const Size(0, 46),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-        icon: Icon(icon, size: 19),
-        label: Text(zh(label)),
-      ),
-    );
-  }
-
-  Widget _infoPanel({bool compact = false}) {
+  /// 右資料欄（闊屏選單開關，預設收起）：標題／組別／尺寸／
+  /// 說明／快捷鍵。操作全部喺右上「···」選單，呢度唔重複。
+  Widget _infoPanel() {
     final colors = Theme.of(context).colorScheme;
-    final favorite = widget.store.isFavorite(widget.drama.id);
     return GlassSurface(
       key: const ValueKey('image-viewer-info-panel'),
       borderRadius: BorderRadius.circular(24),
       child: Padding(
-        padding: EdgeInsets.all(compact ? 16 : 20),
+        padding: const EdgeInsets.all(20),
         child: ListView(
-          shrinkWrap: compact,
-          physics: compact ? const NeverScrollableScrollPhysics() : null,
           children: [
-            Text(
-              zhContent(widget.drama.title),
-              maxLines: compact ? 2 : 4,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w800,
-                height: 1.25,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    zhContent(widget.drama.title),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('image-viewer-close-right'),
+                  tooltip: zh('隐藏资料栏'),
+                  onPressed: () {
+                    setState(() => _showRightPanel = false);
+                    _pokeControls();
+                  },
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             Text(
@@ -1213,7 +1381,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
               key: const ValueKey('image-viewer-meta'),
               style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
             ),
-            if (widget.drama.description.trim().isNotEmpty && !compact) ...[
+            if (widget.drama.description.trim().isNotEmpty) ...[
               const SizedBox(height: 14),
               Text(
                 zhContent(widget.drama.description.trim()),
@@ -1226,145 +1394,22 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                 ),
               ),
             ],
-            const SizedBox(height: 18),
-            _actionButton(
-              key: const ValueKey('image-viewer-save'),
-              icon: Icons.download_rounded,
-              label: '保存原图',
-              onPressed: _pages.isEmpty
-                  ? null
-                  : () => unawaited(_saveCurrent()),
+            const SizedBox(height: 22),
+            Divider(color: colors.outlineVariant.withValues(alpha: 0.5)),
+            const SizedBox(height: 14),
+            Text(
+              zh('快捷键'),
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            const SizedBox(height: 10),
-            _actionButton(
-              key: const ValueKey('image-viewer-copy'),
-              icon: Icons.link_rounded,
-              label: '复制链接',
-              onPressed: _pages.isEmpty ? null : () => unawaited(_copyLink()),
-            ),
-            const SizedBox(height: 10),
-            _actionButton(
-              icon: favorite
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded,
-              label: favorite ? '取消收藏' : '收藏',
-              onPressed: () => unawaited(_toggleFavorite()),
-            ),
-            if (widget.episodes.length > 1) ...[
-              const SizedBox(height: 10),
-              _actionButton(
-                icon: Icons.photo_library_outlined,
-                label: '选择图片组',
-                onPressed: () => unawaited(_showEpisodes()),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _hasPreviousEpisode
-                          ? () => _switchEpisode(_episodeIndex - 1)
-                          : null,
-                      icon: const Icon(Icons.skip_previous_rounded),
-                      label: Text(zh('上一组')),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _hasNextEpisode
-                          ? () => _switchEpisode(_episodeIndex + 1)
-                          : null,
-                      icon: const Icon(Icons.skip_next_rounded),
-                      label: Text(zh('下一组')),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            if (!compact) ...[
-              const SizedBox(height: 22),
-              Divider(color: colors.outlineVariant.withValues(alpha: 0.5)),
-              const SizedBox(height: 14),
-              Text(
-                zh('快捷键'),
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                zh('← → 切换 · 滚轮缩放\nF 全屏 · Esc 返回'),
-                style: TextStyle(
-                  color: colors.onSurfaceVariant,
-                  fontSize: 12.5,
-                  height: 1.6,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _phoneInfoBar() {
-    final colors = Theme.of(context).colorScheme;
-    return GlassSurface(
-      key: const ValueKey('image-viewer-phone-info'),
-      borderRadius: BorderRadius.circular(22),
-      blurSigma: 18,
-      showShadow: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    zhContent(widget.drama.title),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '$_episodeLabel · $_currentMeta',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 12.5,
-                    ),
-                  ),
-                ],
+            const SizedBox(height: 8),
+            Text(
+              zh('← → 切换 · 滚轮缩放\nF 全屏 · Esc 返回'),
+              style: TextStyle(
+                color: colors.onSurfaceVariant,
+                fontSize: 12.5,
+                height: 1.6,
               ),
             ),
-            IconButton(
-              key: const ValueKey('image-viewer-save'),
-              tooltip: zh('保存原图'),
-              onPressed: _pages.isEmpty
-                  ? null
-                  : () => unawaited(_saveCurrent()),
-              icon: const Icon(Icons.download_rounded),
-            ),
-            IconButton(
-              key: const ValueKey('image-viewer-copy'),
-              tooltip: zh('复制链接'),
-              onPressed: _pages.isEmpty ? null : () => unawaited(_copyLink()),
-              icon: const Icon(Icons.link_rounded),
-            ),
-            if (widget.episodes.length > 1)
-              IconButton(
-                key: const ValueKey('image-viewer-episodes-phone'),
-                tooltip: zh('选择图片组'),
-                onPressed: () => unawaited(_showEpisodes()),
-                icon: const Icon(Icons.photo_library_outlined),
-              ),
           ],
         ),
       ),
@@ -1402,56 +1447,36 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
     );
   }
 
+  /// 闊屏：預設大圖＋底部縮圖條，左右欄選單開關收起／展開。
   Widget _wideLayout(double width) {
-    final threeColumns = width >= 1180;
+    final canToggleLeft = width >= 1180;
+    final showLeft = canToggleLeft && _showLeftPanel;
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (threeColumns) ...[
+          if (showLeft) ...[
             SizedBox(width: 300, child: _leftPanel()),
             const SizedBox(width: 12),
           ],
           Expanded(
-            child: Column(
-              children: [
-                Expanded(child: _mainCanvas(phone: false)),
-                const SizedBox(height: 12),
-                _thumbnailStrip(),
-              ],
+            child: _mainCanvas(
+              phone: false,
+              canToggleLeft: canToggleLeft,
+              canToggleRight: true,
             ),
           ),
-          const SizedBox(width: 12),
-          SizedBox(width: 300, child: _infoPanel()),
+          if (_showRightPanel) ...[
+            const SizedBox(width: 12),
+            SizedBox(width: 300, child: _infoPanel()),
+          ],
         ],
       ),
     );
   }
 
-  Widget _phoneLayout(Size size) {
-    final landscape = size.width > size.height;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        _mainCanvas(phone: true),
-        if (_controlsVisible && !_loadingPages && _error == null)
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: landscape ? 76 : 92,
-            child: SafeArea(top: false, child: _phoneInfoBar()),
-          ),
-        if (_controlsVisible && !_loadingPages && _error == null)
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: 12,
-            child: SafeArea(top: false, child: _thumbnailStrip(compact: true)),
-          ),
-      ],
-    );
-  }
+  Widget _phoneLayout(Size size) => _mainCanvas(phone: true);
 
   @override
   Widget build(BuildContext context) {
@@ -1465,7 +1490,11 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
         autofocus: true,
         onKeyEvent: _onKey,
         child: Scaffold(
-          body: Stack(
+          body: MouseRegion(
+            onHover: (_) {
+              if (!_menuOpen) _pokeControls();
+            },
+            child: Stack(
             fit: StackFit.expand,
             children: [
               _background(),
@@ -1482,6 +1511,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
                 },
               ),
             ],
+            ),
           ),
         ),
       ),

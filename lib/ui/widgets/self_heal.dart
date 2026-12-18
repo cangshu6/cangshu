@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../local_store.dart';
+import '../../webview_bridge.dart';
 import '../../module_errors.dart';
 import '../../models.dart';
 import '../../zh_script.dart';
@@ -52,13 +53,9 @@ class SelfHealGuide {
     final guides = <SelfHealGuide>[];
     final lower = message.toLowerCase();
 
-    final challenge =
-        lower.contains('cf_challenge') ||
-        message.contains('Cloudflare 人机验证') ||
-        message.contains('完成人机验证') ||
-        message.contains('手动完成验证') ||
-        lower.contains('just a moment') ||
-        lower.contains('cloudflare');
+    // 挑戰判斷共用 WebViewBridge.isChallengeError（WAF_CHALLENGE
+    // ASCII 標記／SafeLine／468 等），唔再自己複製一份關鍵字。
+    final challenge = WebViewBridge.isChallengeError(message);
     // 背景自動驗證（+210）：呢度偵測到挑戰錯誤，就係「模組 403／
     // 驗證過期」嘅觸發點。只入隊唔即刻開 WebView（forError 喺 build
     // 入面叫，requestVerify 本身只係入隊＋排一個延遲 timer，唔會
@@ -70,7 +67,10 @@ class SelfHealGuide {
     // 模組申報咗 browserFetch 時，就算錯誤訊息冇提 Cloudflare，
     // 都提供瀏覽器驗證入口（錯誤字串判斷保留作 fallback）。
     final browserFetch = SourceSite.byId(source).browserFetch;
-    if ((challenge || browserFetch) && verify != null) {
+    // 持久記低需要橋接嘅 source（冇申報 browserFetch 但撞過挑戰
+    // 驗證過）：就算錯誤訊息冇挑戰字眼都俾驗證入口。
+    final persistedBridge = store?.bridgeNeededAt(source) != null;
+    if ((challenge || browserFetch || persistedBridge) && verify != null) {
       guides.add(
         SelfHealGuide(
           label: zh('完成人机验证'),
@@ -93,7 +93,8 @@ class SelfHealGuide {
 
     // 限流錯誤唔出登入掣：限流頁常帶登入字眼，舊版誤導用戶
     // 去登入（MissAV 誤出「需要登入」其中一環）。
-    final login = isLoginRequiredError(message) ||
+    final login =
+        isLoginRequiredError(message) ||
         (!isRateLimitError(message) &&
             (lower.contains('登录') || lower.contains('login')));
     final site = SourceSite.byId(source);

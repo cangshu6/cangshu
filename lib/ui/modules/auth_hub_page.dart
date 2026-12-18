@@ -72,13 +72,25 @@ class _AuthHubPageState extends State<AuthHubPage> {
     }
   }
 
+  /// 綠色模式下成人模組（連未申報 livePublic 的直播模組）
+  /// 喺登入與驗證中心成條隱藏，模組名同數量都唔出；
+  /// 一鍵驗證隊列跟住同一清單，唔會驗到成人源。
+  bool _visible(SourceModule module) =>
+      widget.store.showAdultContent ||
+      (!module.adult &&
+          !(module.live && !module.livePublic) &&
+          widget.store.recordSourceVisible(module.id));
+
   bool _hasLogin(SourceModule module) =>
       module.installed &&
+      _visible(module) &&
       module.effectiveAuth != null &&
       module.capabilities.contains('account');
 
   bool _hasVerify(SourceModule module) =>
-      module.installed && (module.browserFetch || module.verifyUrl.isNotEmpty);
+      module.installed &&
+      _visible(module) &&
+      (module.browserFetch || module.verifyUrl.isNotEmpty);
 
   /// 一鍵驗證：未驗證或者驗證時間超過 [_verifyStaleAfter] 嘅模組
   /// 逐個排隊開返現有驗證頁；成功即記錄時間自動去下一個，

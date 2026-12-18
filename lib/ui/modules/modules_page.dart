@@ -62,7 +62,12 @@ Map<String, String> _missingSources(
   AppRepository repository,
 ) {
   final records = store.missingSourceRecords();
-  final downloads = repository.missingSourceDownloads();
+  // 綠色模式：成人/判斷唔到嘅缺源下載唔入恢復提示數量。
+  final downloads = {
+    for (final entry in repository.missingSourceDownloads().entries)
+      if (store.recordSourceVisible(entry.key, unknownVisible: false))
+        entry.key: entry.value,
+  };
   final sources = {
     ...records.follows.keys,
     ...records.history.keys,

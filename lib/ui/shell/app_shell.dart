@@ -367,7 +367,13 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ..appRepository = AppScope.of(context).repository;
     final sources = LiveSource.visibleAll(!widget.store.showAdultContent);
     _liveSourcesKey = sources.map((source) => source.id).join(',');
-    var available = liveStoreFor(widget.store).favourites.isNotEmpty;
+    // 綠色模式只計可見直播收藏，成人收藏唔可以令直播分頁
+    // 無內容都顯示。
+    var available = liveStoreFor(widget.store).favourites.any(
+      (channel) =>
+          widget.store.showAdultContent ||
+          LiveSource.isGreenVisibleSource(channel.source),
+    );
     if (!available) {
       available = await repository.hasAnyContent(sources);
     }
@@ -1354,7 +1360,8 @@ class _DownloadBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: downloads,
+    // 綠色模式切換即時跟返（active 已按可見任務計）。
+    listenable: Listenable.merge([downloads, downloads.store]),
     builder: (context, child) {
       final count = downloads.active;
       return Badge(

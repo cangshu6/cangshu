@@ -15,6 +15,36 @@ import '../cover_blur.dart';
 import 'motion/motion_widgets.dart';
 
 const vipGold = Color(0xFFF6C86B);
+
+/// 詳情頁橫幅封面：闊屏封頂置中，唔好成版闊拉到幾百 px 高；
+/// 窄屏（可用闊度細過上限）逐 pixel 跟原來一樣全闊。
+/// 日本AV 封面（800/536）同 TMDB backdrop（16/9）共用。
+class CappedAspectCover extends StatelessWidget {
+  const CappedAspectCover({
+    super.key,
+    required this.aspectRatio,
+    required this.child,
+    this.maxWidth = 640,
+    this.coverKey,
+  });
+
+  final double aspectRatio;
+  final Widget child;
+  final double maxWidth;
+
+  /// 落喺封面盒本身（唔係外層 Center）嘅 key，俾尺寸斷言量
+  /// 真封面闊高同置中位置。
+  final Key? coverKey;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      key: coverKey,
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: AspectRatio(aspectRatio: aspectRatio, child: child),
+    ),
+  );
+}
 const onVipGold = Color(0xFF40300D);
 
 // 封面裁切方向由模組在 manifest 的 coverAlign 申報（"right"/"left"），
@@ -229,7 +259,7 @@ class DramaCover extends StatelessWidget {
                 zhContent(
                   drama.badge.isNotEmpty
                       ? drama.badge
-                      : '共 ${drama.episodes} 集',
+                      : '共 ${drama.episodes} ${drama.episodeUnit}',
                 ),
                 style: const TextStyle(color: Colors.white, fontSize: 12),
               ),

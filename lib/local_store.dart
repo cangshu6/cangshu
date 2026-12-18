@@ -33,6 +33,7 @@ const _userSettingsFile = 'userSettings.json';
 const _syncMetaFile = 'syncMeta.json';
 const _syncStateFile = 'syncState.json';
 const _moduleOriginsFile = 'moduleOrigins.json';
+const _moduleAdultFile = 'moduleAdult.json';
 const _searchCacheFile = 'searchCache.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
@@ -174,6 +175,14 @@ class LocalStore extends ChangeNotifier {
   // origin 同商店索引推斷。同步只支援 store/builtin，local
   // 模組（本機 zip/URL 側載）一律排除。
   Map<String, String> _moduleOrigins = {};
+
+  // 模組成人旗標快照（moduleAdult.json，裝置本地、唔同步）：
+  // module id → adult（含未申報 livePublic 的直播模組）。模組
+  // 已安裝時由 sourcesChanged / 安裝流程寫入；卸載唔清，令
+  // 綠色模式下卸載模組的下載/缺源提示仍可判斷係咪成人源。
+  // 冇快照的舊記錄判斷唔到，顯示層 fail-closed（見
+  // recordSourceVisible 的 unknownVisible）。
+  Map<String, bool> _moduleAdultSnapshot = {};
 
   /// 同步引擎註冊的 dirty 回調：本地改動標 dirty 後通知引擎
   /// 做 debounce push。未配對時引擎會自行忽略。
@@ -768,6 +777,18 @@ class LocalStore extends ChangeNotifier {
             entry.key as String: entry.value as String,
       };
     }
+    final adultRaw = await _readFile(_moduleAdultFile);
+    if (adultRaw is Map) {
+      _moduleAdultSnapshot = {
+        for (final entry in adultRaw.entries)
+          if (entry.key is String && entry.value is bool)
+            entry.key as String: entry.value as bool,
+        // sourcesChanged 可能喺 load 完成前已寫入現行站源旗標，
+        // 現行值優先，唔好俾舊檔蓋返。
+        ..._moduleAdultSnapshot,
+      };
+    }
+    _recordAdultSnapshot();
     final metaRaw = await _readFile(_syncMetaFile);
     if (metaRaw is Map) {
       _syncMeta = SyncMeta.fromJson(Map<String, dynamic>.from(metaRaw));
@@ -846,7 +867,45 @@ class LocalStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  void sourcesChanged() => _notify();
+  void sourcesChanged() {
+    _recordAdultSnapshot();
+    _notify();
+  }
+
+  /// 將現行已註冊站源同 MacCMS 伺服器清單的成人旗標寫入快照
+  /// （有變先寫檔）。卸載後快照保留，綠色模式判斷卸載模組的
+  /// 記錄靠佢；重新安裝/更新會覆寫成最新旗標。
+  void _recordAdultSnapshot() {
+    final next = {..._moduleAdultSnapshot};
+    var changed = false;
+    void put(String id, bool adult) {
+      if (id.isEmpty || next[id] == adult) return;
+      next[id] = adult;
+      changed = true;
+    }
+
+    for (final site in SourceSite.allValues) {
+      put(site.id, site.adult || (site.live && !site.livePublic));
+    }
+    for (final row in macCmsServerSources) {
+      final id = row['id'] as String? ?? '';
+      if (id.isNotEmpty) put(id, adultFlagOf(id) ?? row['adult'] == true);
+    }
+    if (!changed) return;
+    _moduleAdultSnapshot = next;
+    // 快照寫檔失敗唔阻站源刷新；下次 sourcesChanged 會再試。
+    _queue(() => _write(_moduleAdultFile, next)).catchError((Object _) {});
+  }
+
+  /// 安裝流程直接記錄單一模組的成人旗標（同快照同一份檔）。
+  Future<void> recordAdultSnapshot(String id, bool adult) => _queue(() async {
+    if (id.isEmpty || _moduleAdultSnapshot[id] == adult) return;
+    _moduleAdultSnapshot = {..._moduleAdultSnapshot, id: adult};
+    await _write(_moduleAdultFile, _moduleAdultSnapshot);
+  });
+
+  /// 已記錄的成人旗標快照；冇記錄回 null。
+  bool? adultSnapshotOf(String source) => _moduleAdultSnapshot[source];
 
   ({Map<String, int> follows, Map<String, int> history})
   missingSourceRecords() {
@@ -861,9 +920,17 @@ class LocalStore extends ChangeNotifier {
     }
 
     if (locked) return (follows: const {}, history: const {});
+    // 綠色模式：成人源同判斷唔到（冇快照）的缺源記錄唔入提示，
+    // 數量同源名都唔洩露；已知正常源照出。
+    bool hintVisible(String source) =>
+        recordSourceVisible(source, unknownVisible: false);
     return (
-      follows: count(_favorites.values.map((drama) => drama.source)),
-      history: count(_history.values.map((entry) => entry.drama.source)),
+      follows: count(
+        _favorites.values.map((drama) => drama.source).where(hintVisible),
+      ),
+      history: count(
+        _history.values.map((entry) => entry.drama.source).where(hintVisible),
+      ),
     );
   }
 
@@ -924,6 +991,49 @@ class LocalStore extends ChangeNotifier {
           source == 'tmdb' ||
           SourceSite.isAvailable(source)) &&
       sourceEnabled(source);
+
+  /// 綠色模式（顯示成人內容關閉）。
+  bool get greenMode => !showAdultContent;
+
+  /// 站源的成人旗標：true 成人、false 正常、null 判斷唔到
+  /// （未安裝又冇快照）。判斷次序：TMDB 豁免（綠色刻意保留，
+  /// 跟贊助門檻）、日本AV 內建源當成人、已註冊站源的 adult
+  /// 或未申報 livePublic 的直播模組、MacCMS 伺服器清單 adult
+  /// 同核心註冊取聯集（任一邊標成人即成人）、最後用卸載快照。
+  bool? adultFlagOf(String source) {
+    if (source == 'tmdb') return false;
+    if (source == javbusSourceId) return true;
+    bool? known;
+    for (final site in SourceSite.allValues) {
+      if (site.id != source) continue;
+      known = site.adult || (site.live && !site.livePublic);
+      break;
+    }
+    for (final row in macCmsServerSources) {
+      if (row['id'] != source) continue;
+      if (row['adult'] == true) return true;
+      known ??= false;
+    }
+    if (known == true) return true;
+    return known ?? _moduleAdultSnapshot[source];
+  }
+
+  bool isAdultSource(String source) => adultFlagOf(source) ?? false;
+
+  /// 記錄層綠色模式 predicate：成人記錄成條隱藏（標題、來源
+  /// chips、counts、badge、空狀態數量一律唔出），記錄本身保留，
+  /// 關閉綠色模式即刻返嚟。只過濾清單/counts 顯示，唔改
+  /// isFavorite/watched 真值，同步同內部寫入行未過濾路徑。
+  /// [unknownVisible] 決定判斷唔到（卸載又冇快照）的源點處理：
+  /// 已安裝記錄本身已俾 allowsSource 擋走，唔受影響；下載、
+  /// 缺源提示、同步 counts 等卸載記錄仍會出嘅面傳 false
+  /// fail-closed，寧願綠色下暫時唔出都唔洩露。
+  bool recordSourceVisible(String source, {bool unknownVisible = true}) {
+    if (showAdultContent) return true;
+    final adult = adultFlagOf(source);
+    if (adult == null) return unknownVisible;
+    return !adult;
+  }
   List<SourceSite> get sources {
     final pinned = pinnedSources;
     final latency = sortSourcesByLatency ? sourceLatency : const {};
@@ -1044,6 +1154,11 @@ class LocalStore extends ChangeNotifier {
   DateTime? verifiedAt(String source) => _authTime(source, 'verified');
   DateTime? loginSavedAt(String source) => _authTime(source, 'loginSaved');
 
+  /// 呢個 source 之前登記過 WebView 橋接（撞挑戰驗證過）嘅時間：
+  /// 持久旗，restore 當 browserFetch 處理。跟 authStatusAt 一齊
+  /// 本機唔同步；清除登入狀態（clearAuthStatus）一併清走。
+  DateTime? bridgeNeededAt(String source) => _authTime(source, 'bridgeNeeded');
+
   Future<void> _markAuthStatus(String source, String kind) {
     final all = {
       for (final entry in _authStatusAt.entries) entry.key: {...entry.value},
@@ -1056,6 +1171,8 @@ class LocalStore extends ChangeNotifier {
       _markAuthStatus(source, 'verified');
   Future<void> markLoginSaved(String source) =>
       _markAuthStatus(source, 'loginSaved');
+  Future<void> markBridgeNeeded(String source) =>
+      _markAuthStatus(source, 'bridgeNeeded');
 
   /// 清除 Cookie / 登出時清走該站源嘅本機登入/驗證時間。
   Future<void> clearAuthStatus(String source) {
@@ -1247,7 +1364,8 @@ class LocalStore extends ChangeNotifier {
   });
 
   /// 指定站源的帳號收藏清單（site list；站源被停用/未允許時回空）。
-  List<Drama> librarySiteItems(String source) => allowsSource(source)
+  List<Drama> librarySiteItems(String source) =>
+      allowsSource(source) && recordSourceVisible(source)
       ? List.unmodifiable(_librarySite[source] ?? const <Drama>[])
       : const [];
 
@@ -1372,11 +1490,18 @@ class LocalStore extends ChangeNotifier {
 
   List<WatchEntry> get history =>
       _history.values
-          .where((entry) => allowsSource(entry.drama.source))
+          .where(
+            (entry) =>
+                allowsSource(entry.drama.source) &&
+                recordSourceVisible(entry.drama.source),
+          )
           .toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   List<Drama> get favorites => _favorites.values
-      .where((drama) => allowsSource(drama.source))
+      .where(
+        (drama) =>
+            allowsSource(drama.source) && recordSourceVisible(drama.source),
+      )
       .toList()
       .reversed
       .toList();
@@ -1697,8 +1822,12 @@ class LocalStore extends ChangeNotifier {
     ];
   }
 
-  Future<void> setMacCmsServerSources(List<Map<String, dynamic>> sources) =>
-      _setting('maccmsServerSources', sources);
+  Future<void> setMacCmsServerSources(
+    List<Map<String, dynamic>> sources,
+  ) async {
+    await _setting('maccmsServerSources', sources);
+    _recordAdultSnapshot();
+  }
 
   /// 搜尋頁專用比例，未設定時跟全域預設，唔會改動全域值。
   String get coverCardAspectSearch {
@@ -1773,13 +1902,20 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
-  List<String> get recentSearches {
+  /// 未過濾的搜尋歷史（內部寫入路徑用：綠色模式下搜尋/刪除
+  /// 單條唔可以清走成份記錄）。
+  List<String> get _storedRecentSearches {
     if (locked) return const [];
     return _list(_userSettings['recentSearches'])
         .whereType<String>()
         .take(20)
         .toList();
   }
+
+  /// 綠色模式下成個「最近搜索」唔出（搜尋詞本身可能係成人
+  /// 內容，冇來源可以逐條判斷）；記錄保留，關閉綠色即返嚟。
+  List<String> get recentSearches =>
+      greenMode ? const [] : _storedRecentSearches;
 
   List<FavoriteTag> get favoriteTags {
     if (locked) return const [];
@@ -1789,7 +1925,8 @@ class LocalStore extends ChangeNotifier {
         final item = FavoriteTag.fromJson(row);
         if (item.source.isNotEmpty &&
             item.tag.isNotEmpty &&
-            allowsSource(item.source)) {
+            allowsSource(item.source) &&
+            recordSourceVisible(item.source)) {
           entries.add(item);
         }
       } catch (_) {}
@@ -1814,7 +1951,9 @@ class LocalStore extends ChangeNotifier {
   bool isFavoriteTag(String source, String tag) {
     final clean = tag.trim();
     if (clean.isEmpty || !allowsSource(source)) return false;
-    return favoriteTags.any(
+    // 真值語意同 isFavorite 一致：綠色模式只隱藏清單顯示，
+    // 詳情頁星標狀態唔跟住變，唔好誤刪已收藏標籤。
+    return _allStoredFavoriteTags().any(
       (item) => item.source == source && item.tag == clean,
     );
   }
@@ -1969,7 +2108,7 @@ class LocalStore extends ChangeNotifier {
       if (locked || epoch != _epoch) return;
       final entries = [
         query,
-        ...recentSearches.where(
+        ..._storedRecentSearches.where(
           (entry) => normalizedSearchText(entry) != normalizedSearchText(query),
         ),
       ].take(20).toList();
@@ -1982,7 +2121,7 @@ class LocalStore extends ChangeNotifier {
       _userSetting('recentSearches', const <String>[]);
 
   Future<void> forgetSearch(String query) => _userSetting('recentSearches', [
-    for (final entry in recentSearches)
+    for (final entry in _storedRecentSearches)
       if (entry != query) entry,
   ]);
 
@@ -2989,13 +3128,42 @@ class LocalStore extends ChangeNotifier {
   });
 
   /// 各 collection 目前活項目數（同步狀態頁顯示）。
-  Map<String, int> syncCounts() => {
-    'tracking': _syncMeta.items['tracking']?.length ?? 0,
-    'favorites': _syncMeta.items['favorites']?.length ?? 0,
-    'history': _syncMeta.items['history']?.length ?? 0,
-    'settings': _syncMeta.items['settings']?.length ?? 0,
-    'modules': _syncMeta.items['modules']?.length ?? 0,
-  };
+  /// 設定頁同步 counts。綠色模式下成人源的記錄唔計（數量都
+  /// 唔洩露），判斷唔到來源的同樣唔計；同步本身照行未過濾
+  /// 路徑，呢度只係顯示口徑。
+  Map<String, int> syncCounts() {
+    int count(String collection) {
+      final ids = _syncMeta.items[collection]?.keys ?? const <String>[];
+      if (!greenMode) return ids.length;
+      var visible = 0;
+      for (final id in ids) {
+        // 女優追蹤係單一設定項：全部係日本AV女優時綠色下唔計，
+        // 有 TMDB 演員先計（TMDB 綠色豁免）。
+        if (collection == 'settings' && id == 'user:actressFollows') {
+          if (actressFollows.any(
+            (follow) => follow.id.startsWith('tmdb:person:'),
+          )) {
+            visible++;
+          }
+          continue;
+        }
+        final source = _syncItemSource(collection, id);
+        if (source == null ||
+            recordSourceVisible(source, unknownVisible: false)) {
+          visible++;
+        }
+      }
+      return visible;
+    }
+
+    return {
+      'tracking': count('tracking'),
+      'favorites': count('favorites'),
+      'history': count('history'),
+      'settings': count('settings'),
+      'modules': count('modules'),
+    };
+  }
 
   /// 記錄模組安裝來源（安裝成功後由 applyModuleInstall 呼叫）。
   /// 卸載唔清記錄：該源的追劇/歷史記錄之後仍可按原來源判斷

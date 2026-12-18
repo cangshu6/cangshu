@@ -58,6 +58,15 @@ class _LivePageState extends State<LivePage> {
 
   List<LiveSource> get _sources => LiveSource.visibleAll(widget.greenMode);
 
+  /// 直播收藏顯示清單：綠色模式下成人/已卸載源收藏成條隱藏
+  /// （數量跟住），記錄保留，關閉綠色即返嚟。
+  List<LiveChannel> get _visibleFavourites => widget.greenMode
+      ? [
+          for (final channel in widget.store.favourites)
+            if (LiveSource.isGreenVisibleSource(channel.source)) channel,
+        ]
+      : widget.store.favourites;
+
   // 两条横向栏各自持有 controller：桌面端要靠它显示可拖动的滚动条。
   final _sourceScroll = ScrollController();
   final _platformScroll = ScrollController();
@@ -87,7 +96,7 @@ class _LivePageState extends State<LivePage> {
     if (!mounted) return;
     // 只刷新收藏列表内容，不动当前分类，否则点收藏会跳回其它分类。
     if (_platform == _favouritesId) {
-      setState(() => _channels = widget.store.favourites);
+      setState(() => _channels = _visibleFavourites);
     } else {
       setState(() {});
     }
@@ -210,7 +219,7 @@ class _LivePageState extends State<LivePage> {
       ++_generation;
       setState(() {
         _platform = _favouritesId;
-        _channels = widget.store.favourites;
+        _channels = _visibleFavourites;
         _loading = false;
         _failed = false;
         _error = null;
@@ -332,7 +341,7 @@ class _LivePageState extends State<LivePage> {
           itemBuilder: (context, index) {
             if (index == 0) {
               return _Chip(
-                label: zh('收藏 ${widget.store.favourites.length}'),
+                label: zh('收藏 ${_visibleFavourites.length}'),
                 selected: _platform == _favouritesId,
                 onTap: () => _selectPlatform(_favouritesId),
               );

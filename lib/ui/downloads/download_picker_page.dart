@@ -33,11 +33,8 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
 
   List<Episode> get _episodes => widget.detail.episodes;
 
-  bool get _comic =>
-      widget.detail.drama.comic ||
-      SourceSite.byId(widget.detail.drama.source).comic;
-
-  String get _unit => _comic ? zh('话') : zh('集');
+  // 單位跟作品類型：圖片「组」、漫畫「话」、小說「章」、影片「集」。
+  String get _unit => zh(widget.detail.drama.episodeUnit);
 
   @override
   void didChangeDependencies() {
@@ -164,7 +161,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
           mark(Icons.arrow_downward_rounded, '下载中'),
           if (_episodes.any((episode) => episode.vip))
             Text(
-              zh('VIP 集可能只包含试看内容'),
+              zh('VIP $_unit可能只包含试看内容'),
               style: style.copyWith(color: colors.tertiary),
             ),
         ],
@@ -197,7 +194,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
     if (form == FormFactor.phone) {
       return Scaffold(
         appBar: AppBar(
-          title: Text(_comic ? zh('下载选话') : zh('下载选集')),
+          title: Text(zh('下载选$_unit')),
           actions: [_selectAllButton(), const SizedBox(width: 8)],
         ),
         body: SafeArea(
@@ -231,7 +228,7 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
                       child: Semantics(
                         header: true,
                         child: Text(
-                          _comic ? zh('下载选话') : zh('下载选集'),
+                          zh('下载选$_unit'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

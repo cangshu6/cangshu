@@ -75,7 +75,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     final inspection = updater.inspect(drama, widget.downloads.jobs)..ignore();
     final plan = await showDialog<DownloadFill>(
       context: context,
-      builder: (context) => _FillDialog(inspection: inspection),
+      builder: (context) =>
+          _FillDialog(inspection: inspection, unit: drama.episodeUnit),
     );
     if (plan == null || !mounted) return;
     await updater.fill(plan);
@@ -88,8 +89,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     if (ids.isEmpty ||
         !await confirmRemoval(
           context,
-          title: '删除 ${ids.length} 集？',
-          message: '视频文件会一起删除。',
+          title: '删除 ${ids.length} ${_unit(item)}？',
+          message: _comic(item) ? '文件会一起删除。' : '视频文件会一起删除。',
           action: '删除',
         ) ||
         !mounted) {
@@ -126,7 +127,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
 
   bool _comic(DownloadedDrama item) => item.episodes.any((job) => job.comic);
 
-  String _unit(DownloadedDrama item) => _comic(item) ? zh('话') : zh('集');
+  String _unit(DownloadedDrama item) => zh(item.episodeUnit);
 
   Future<void> _exportComic(DownloadedDrama item, Set<String> ids) async {
     final repository = AppScope.of(context).repository;
@@ -161,8 +162,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         content: Text(
           zh(
             failures.isEmpty
-                ? '已导出 $done 话 CBZ 到 Downloads/${safeFileName(item.drama.title)}'
-                : '${failures.length} 话未能导出：${failures.first}',
+                ? '已导出 $done ${_unit(item)} CBZ 到 Downloads/${safeFileName(item.drama.title)}'
+                : '${failures.length} ${_unit(item)}未能导出：${failures.first}',
           ),
         ),
       ),
@@ -204,7 +205,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: 16,
               children: [
-                Text(zh('已导出 $count / ${jobs.length} 集')),
+                Text(zh('已导出 $count / ${jobs.length} ${_unit(item)}')),
                 LinearProgressIndicator(value: count / jobs.length),
               ],
             ),
@@ -524,7 +525,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       );
 
   Widget _fillButton(Drama drama, {bool icon = true}) => _textButton(
-    '补齐缺集',
+    '补齐缺${drama.episodeUnit}',
     _updater!.busy || _busy ? null : () => _fill(drama),
     icon: icon ? Icons.refresh_rounded : null,
   );
@@ -624,7 +625,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                 onPressed: () => setState(() => _selection = null),
                 icon: const Icon(Icons.close_rounded),
               ),
-              title: Text(zh('已选择 ${selection.length} 集')),
+              title: Text(zh('已选择 ${selection.length} ${_unit(item)}')),
               actions: [
                 _fillButton(drama, icon: false),
                 _selectAll(item, selection),
@@ -699,7 +700,9 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                           duration: Motion.short,
                           alignment: AlignmentDirectional.centerStart,
                           child: Text(
-                            editing ? zh('已选择 ${selection.length} 集') : zhContent(drama.title),
+                            editing
+                                ? zh('已选择 ${selection.length} ${_unit(item)}')
+                                : zhContent(drama.title),
                             key: ValueKey(editing),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -1127,8 +1130,9 @@ class _EpisodeListState extends State<_EpisodeList> {
 }
 
 class _FillDialog extends StatelessWidget {
-  const _FillDialog({required this.inspection});
+  const _FillDialog({required this.inspection, required this.unit});
   final Future<DownloadFill> inspection;
+  final String unit;
 
   Widget _button(
     BuildContext context,
@@ -1167,19 +1171,19 @@ class _FillDialog extends StatelessWidget {
               dimension: 20,
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            Text(zh('正在读取最新分集…')),
+            Text(zh('正在读取最新分$unit…')),
           ],
         );
         actions = [_button(context, '取消')];
       } else {
         final vip = plan.skippedVip > 0
-            ? '\n另有 ${plan.skippedVip} 集 VIP，下载设置里没有包含 VIP 集，不会加入。'
+            ? '\n另有 ${plan.skippedVip} $unit VIP，下载设置里没有包含 VIP $unit，不会加入。'
             : '';
         content = Text(
           zh(
             plan.missing == 0
-                ? '本剧已全部下载，没有需要补齐的集。$vip'
-                : '本剧还有 ${plan.missing} 集没有下载，确认后加入下载。$vip',
+                ? '本作已全部下载，没有需要补齐的$unit。$vip'
+                : '本作还有 ${plan.missing} $unit没有下载，确认后加入下载。$vip',
           ),
         );
         actions = plan.missing == 0
@@ -1188,7 +1192,7 @@ class _FillDialog extends StatelessWidget {
                 _button(context, '取消'),
                 _button(
                   context,
-                  '补齐 ${plan.missing} 集',
+                  '补齐 ${plan.missing} $unit',
                   result: plan,
                   primary: true,
                 ),
@@ -1196,7 +1200,7 @@ class _FillDialog extends StatelessWidget {
       }
       final state = snapshot.hasError ? 2 : (plan == null ? 0 : 1);
       return AlertDialog(
-        title: Text(zh('补齐缺集')),
+        title: Text(zh('补齐缺$unit')),
         content: AnimatedSize(
           duration: Motion.of(context, Motion.medium),
           curve: Motion.standard,
@@ -1242,7 +1246,7 @@ class _EpisodeCard extends StatelessWidget {
       checked: selected,
       label:
           zh(
-            '第 ${episode.number} ${job.comic ? '话' : '集'}${episode.vip ? '，VIP' : ''}'
+            '第 ${episode.number} ${job.episodeUnit}${episode.vip ? '，VIP' : ''}'
             '${watching ? '，看到这里' : ''}，$meta',
           ),
       excludeSemantics: true,
@@ -1272,7 +1276,7 @@ class _EpisodeCard extends StatelessWidget {
                           spacing: 6,
                           children: [
                             Text(
-                              zh('第 ${episode.number} ${job.comic ? '话' : '集'}'),
+                              zh('第 ${episode.number} ${job.episodeUnit}'),
                               style: const TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w600,

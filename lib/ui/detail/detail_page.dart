@@ -55,19 +55,9 @@ bool detailPlayIndexInRange(int index, int episodeCount) =>
 /// 圖片圖集路由：逐件 kind=image 明示優先；冇逐件 kind 時跟
 /// 站源 manifest 嘅 image 申報。explicit comic/video 唔會俾
 /// image 站源蓋過，混合模組逐件類型仍然準確。
-bool detailUsesImageViewer(Drama drama) {
-  if (drama.isImageKind) return true;
-  if (drama.kind.isNotEmpty) return false;
-  return SourceSite.byId(drama.source).image;
-}
+bool detailUsesImageViewer(Drama drama) => drama.usesImageViewer;
 
-String detailEpisodeUnit(Drama drama) {
-  final source = SourceSite.byId(drama.source);
-  if (drama.isNovelKind || (drama.kind.isEmpty && source.novel)) return '章';
-  if (detailUsesImageViewer(drama)) return '组';
-  if (drama.isComicKind || (drama.kind.isEmpty && source.comic)) return '话';
-  return '集';
-}
+String detailEpisodeUnit(Drama drama) => drama.episodeUnit;
 
 class _Metrics {
   const _Metrics({
@@ -1241,7 +1231,7 @@ class _DetailPageState extends State<DetailPage> {
                       FocusRing(
                         radius: m.button / 2,
                         child: IconButton.filledTonal(
-                          tooltip: zh('下载选集'),
+                          tooltip: zh('下载选${widget.drama.episodeUnit}'),
                           onPressed: _ready ? _download : null,
                           style: IconButton.styleFrom(
                             minimumSize: Size.square(m.button),
@@ -1837,7 +1827,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
       icon: const Icon(Icons.download_rounded),
-      label: Text(zh('下载选集')),
+      label: Text(zh('下载选${widget.drama.episodeUnit}')),
     ),
   );
 
@@ -2745,6 +2735,8 @@ class _DetailPageState extends State<DetailPage> {
         ? zh(
             '共 ${match.knownEpisodes} ${_novel
                 ? '章'
+                : _image
+                ? '组'
                 : _comic
                 ? '话'
                 : '集'}',

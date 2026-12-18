@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'auth_local_storage.dart';
 import 'core_bridge.dart';
 import 'models.dart';
 import 'zh_script.dart';
@@ -69,16 +70,33 @@ abstract final class WebViewBridge {
           Platform.isMacOS ||
           Platform.isWindows);
 
-  /// 判断一条报错是不是「被 Cloudflare 拦了」。
+  /// 判断一条报错是不是「被 WAF 人机验证拦了」（Cloudflare /
+  /// SafeLine 等產品層面，唔分模組）。
   ///
-  /// CF_CHALLENGE 是 ASCII 标记：报错经过 URL 编码后中文会变成 %E8..，
-  /// 只有纯 ASCII 能稳定穿过那一层。
-  static bool isChallengeError(String message) =>
-      message.contains('CF_CHALLENGE') ||
-      message.contains('Cloudflare 人机验证') ||
-      message.contains('完成人机验证') ||
-      message.contains('手动完成验证') ||
-      message.toLowerCase().contains('just a moment');
+  /// WAF_CHALLENGE / CF_CHALLENGE 是 ASCII 标记：报错经过 URL 编码
+  /// 后中文会变成 %E8..，只有纯 ASCII 能稳定穿过那一层，Go 核心
+  /// 挑战错误一律带 WAF_CHALLENGE。SafeLine 另有产品名标记与
+  /// 非标准状态码 468（裸码即挑战，错误文案可能只有「HTTP 468」）。
+  static bool isChallengeError(String message) {
+    final lower = message.toLowerCase();
+    return lower.contains('waf_challenge') ||
+        lower.contains('cf_challenge') ||
+        lower.contains('safeline') ||
+        lower.contains('chaitin') ||
+        lower.contains('cloudflare') ||
+        lower.contains('just a moment') ||
+        message.contains('完成人机验证') ||
+        message.contains('手动完成验证') ||
+        message.contains('人机验证') ||
+        RegExp(r'(^|\D)468(\D|$)').hasMatch(message);
+  }
+
+  /// Go 核心通知橋接登記已因挑戰註銷（回環 /deregister）：清走
+  /// 該 source 嘅已登記記錄，之後 ensureVerified 先會重新恢復／
+  /// 驗證，唔會一直以為仲登記緊而跌直連撞牆。
+  static void markDeregistered(String source) {
+    _registeredSources.remove(source);
+  }
 
   static Future<int> _ensureServer() async {
     final existing = _server;
@@ -87,6 +105,30 @@ abstract final class WebViewBridge {
     _server = server;
     server.listen((request) async {
       try {
+        if (request.uri.path == '/deregister' && request.method == 'POST') {
+          final bytes = await request.fold<List<int>>(
+            <int>[],
+            (acc, chunk) => acc..addAll(chunk),
+          );
+          try {
+            final payload = jsonDecode(utf8.decode(bytes));
+            if (payload is Map) {
+              final sources = payload['sources'];
+              if (sources is List) {
+                for (final source in sources) {
+                  markDeregistered('$source');
+                }
+              }
+              final single = payload['source'];
+              if (single is String && single.isNotEmpty) {
+                markDeregistered(single);
+              }
+            }
+          } catch (_) {}
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(jsonEncode({'ok': true}));
+          return;
+        }
         if (request.uri.path != '/fetch') {
           request.response.statusCode = HttpStatus.notFound;
           return;
@@ -143,6 +185,7 @@ abstract final class WebViewBridge {
         request.response.write(
           jsonEncode({
             'ok': res['ok'] == true,
+            'status': res['status'] as int? ?? 0,
             'html': res['html'] as String? ?? '',
             'url': res['url'] as String? ?? target,
             if (res['error'] != null) 'error': res['error'],
@@ -174,6 +217,7 @@ abstract final class WebViewBridge {
 
   static Future<Map<String, dynamic>> _fetchHtmlOnce(String target) async {
     final loaded = Completer<void>();
+    var httpStatus = 0;
     HeadlessInAppWebView? headless;
     try {
       headless = HeadlessInAppWebView(
@@ -184,13 +228,22 @@ abstract final class WebViewBridge {
           userAgent: webViewUserAgent,
           mediaPlaybackRequiresUserGesture: true,
         ),
-        initialUserScripts: UnmodifiableListView(VerifyPageGuard.hiddenMuteScripts),
+        initialUserScripts: UnmodifiableListView(
+          VerifyPageGuard.hiddenMuteScripts,
+        ),
         onLoadStop: (controller, url) {
           if (!loaded.isCompleted) loaded.complete();
         },
         onReceivedError: (controller, request, error) {
           if (request.isForMainFrame == true && !loaded.isCompleted) {
             loaded.complete();
+          }
+        },
+        // 主框架 HTTP 狀態碼（403/468 挑戰頁）：唔記低嘅話狀態碼
+        // 喺橋接層丟失，Go 核心被逼當 200 正常頁交模組解析。
+        onReceivedHttpError: (controller, request, errorResponse) {
+          if (request.isForMainFrame == true) {
+            httpStatus = errorResponse.statusCode ?? httpStatus;
           }
         },
       );
@@ -208,6 +261,7 @@ abstract final class WebViewBridge {
       final url = await controller.getUrl();
       return {
         'ok': true,
+        'status': httpStatus,
         'html': html?.toString() ?? '',
         'url': url?.toString() ?? target,
       };
@@ -286,7 +340,9 @@ abstract final class WebViewBridge {
           userAgent: webViewUserAgent,
           mediaPlaybackRequiresUserGesture: true,
         ),
-        initialUserScripts: UnmodifiableListView(VerifyPageGuard.hiddenMuteScripts),
+        initialUserScripts: UnmodifiableListView(
+          VerifyPageGuard.hiddenMuteScripts,
+        ),
         onLoadStop: (controller, url) {
           if (!loaded.isCompleted) loaded.complete();
         },
@@ -346,10 +402,7 @@ try {
         },
       );
       if (result == null || result.error != null) {
-        return {
-          'ok': false,
-          'error': result?.error ?? zh('浏览器请求失败'),
-        };
+        return {'ok': false, 'error': result?.error ?? zh('浏览器请求失败')};
       }
       final value = result.value;
       if (value is! Map) {
@@ -547,16 +600,10 @@ try {
       var lastCookieHeader = '';
       while (DateTime.now().difference(started) < budget) {
         await Future<void>.delayed(const Duration(seconds: 2));
-        final cookies = await CookieManager.instance().getCookies(
-          url: WebUri(url),
+        lastCookieHeader = await VerifyPageGuard.captureCookieHeader(
+          controller,
+          url,
         );
-        final pairs = <String>[];
-        for (final cookie in cookies) {
-          final name = cookie.name.trim();
-          if (name.isEmpty) continue;
-          pairs.add('$name=${cookie.value}');
-        }
-        lastCookieHeader = pairs.join('; ');
         if (VerifyPageGuard.hasClearance(lastCookieHeader)) {
           final ua = await _headlessUserAgent(controller);
           final port = await _ensureServer();
@@ -646,8 +693,14 @@ try {
 /// 3. 自動完成唔再只認 cf_clearance：cdndefend 的
 ///    cdndefend_js_cookie 同樣視為已通過驗證，輪詢到就自動保存。
 abstract final class VerifyPageGuard {
-  /// 已知人機驗證產品的「已通過」Cookie 名（WAF 產品層面，非模組層面）。
-  static const clearanceCookies = ['cf_clearance', 'cdndefend_js_cookie'];
+  /// 已知人機驗證產品的「已通過」Cookie 名（WAF 產品層面，非模組層面）：
+  /// Cloudflare cf_clearance、cdndefend cdndefend_js_cookie、
+  /// SafeLine sl-challenge-jwt。
+  static const clearanceCookies = [
+    'cf_clearance',
+    'cdndefend_js_cookie',
+    'sl-challenge-jwt',
+  ];
 
   /// 人機驗證基建域名：挑戰流程可能主框架跳去呢啲域名，放行。
   static const challengeInfraHosts = [
@@ -656,20 +709,35 @@ abstract final class VerifyPageGuard {
     '*.hcaptcha.com',
     'recaptcha.net',
     'www.recaptcha.net',
+    // SafeLine 挑戰流程可能主框架跳去呢個精確 host，唔放行嘅話
+    // 導航守衛會取消，驗證永遠行唔完。只加精確 host，唔加
+    // *.chaitin.cn 通配。
+    'challenge.rivers.chaitin.cn',
   ];
 
   /// 挑戰跡象探測腳本（_ChallengePage 與無頭背景驗證共用同一份）：
   /// 回 'challenge'（主機係驗證基建／頁面有驗證 iframe／內文有挑戰
   /// 字眼）、'ok'（探唔到任何跡象）或 'unknown'（探測唔到，分唔出）。
   /// 只讀頁面狀態，絕對唔撳任何驗證框、唔填任何嘢。
+  /// SafeLine 挑戰標記（script/iframe src、innerHTML）：真站挑戰頁
+  /// 載入 waf-ce.chaitin.cn 腳本，正文未必有挑戰字眼，淨睇標題／
+  /// 內文會漏判做無挑戰。Dart 純函數 [htmlHasChallengeMarker] 共用
+  /// 同一份 pattern，方便 test。
+  static const challengeMarkerPattern = 'sl-challenge|chaitin';
+
+  static bool htmlHasChallengeMarker(String html) =>
+      RegExp(challengeMarkerPattern, caseSensitive: false).hasMatch(html);
+
   static const challengeProbeScript =
       '(function(){try{'
       'var h=(location.hostname||"");'
-      'if(/challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net/.test(h))return "challenge";'
+      'if(/challenges\\.cloudflare\\.com|hcaptcha\\.com|recaptcha\\.net|chaitin\\.cn/.test(h))return "challenge";'
       'var t=(document.title||"")+" "+(document.body?document.body.textContent.slice(0,2000):"");'
-      'var f=!!document.querySelector(\'iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"],iframe[src*="turnstile"]\');'
+      'var f=!!document.querySelector(\'iframe[src*="challenges.cloudflare.com"],iframe[src*="hcaptcha"],iframe[src*="recaptcha"],iframe[src*="turnstile"],iframe[src*="chaitin"],iframe[src*="sl-challenge"],script[src*="chaitin"],script[src*="sl-challenge"]\');'
       'var m=/cloudflare|checking your browser|verify you are human|attention required|just a moment|human verification|please verify|are you a robot/i.test(t);'
-      'return (f||m)?"challenge":"ok";'
+      'var s=false;'
+      'try{s=/$challengeMarkerPattern/i.test(document.documentElement.innerHTML.slice(0,200000));}catch(e){}'
+      'return (f||m||s)?"challenge":"ok";'
       '}catch(e){return "unknown";}})()';
 
   /// 喺指定 WebView 控制器上跑一次挑戰探測，回 'challenge'／'ok'／
@@ -694,12 +762,78 @@ abstract final class VerifyPageGuard {
     }
   }
 
-  /// Cookie 串入面有冇任一已知驗證通過 Cookie。
+  /// Cookie 串入面有冇任一已知驗證通過 Cookie：逐對精確匹配
+  /// 名稱且值非空，唔好子字串誤中（例如 xcf_clearance=、或值
+  /// 喺其他 cookie 入面含 cf_clearance= 字樣、或空值）。
   static bool hasClearance(String cookieHeader) {
     for (final name in clearanceCookies) {
-      if (cookieHeader.contains('$name=')) return true;
+      if (hasNamedCookie(cookieHeader, name)) return true;
     }
     return false;
+  }
+
+  /// Cookie 串入面有冇指定名稱且值非空嘅一對（精確匹配）。
+  static bool hasNamedCookie(String cookieHeader, String name) {
+    for (final pair in cookieHeader.split(';')) {
+      final at = pair.indexOf('=');
+      if (at <= 0) continue;
+      if (pair.substring(0, at).trim() != name) continue;
+      var value = pair.substring(at + 1).trim();
+      if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+        value = value.substring(1, value.length - 1).trim();
+      }
+      if (value.isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// 三條驗證擷取路（無頭背景驗證／全屏驗證頁／BrowserAuth）
+  /// 共用嘅合併擷取：poll 當前頁 URL，登入頁、當前頁、站點根
+  /// 三處 cookie 合併（當前頁優先，見 cookieCaptureUrls /
+  /// mergeCookieHeaders），document.cookie 放最低優先做後備
+  /// （攞唔到 HttpOnly），jar 逐 URL 覆蓋。getCookies 帶
+  /// webViewController——Windows WebView2 partition cookie、
+  /// iOS/macOS session-only cookie 只喺嗰個 WebView jar 度攞到。
+  /// 淨問驗證頁 URL 會漏咗跳轉後綁喺當前頁／根路徑嘅
+  /// clearance（SafeLine JWT 等）。
+  static Future<String> captureCookieHeader(
+    InAppWebViewController controller,
+    String authUrl,
+  ) async {
+    String? currentUrl;
+    try {
+      final current = await controller.getUrl();
+      if (current != null && current.toString().isNotEmpty) {
+        currentUrl = current.toString();
+      }
+    } catch (_) {}
+    final headers = <String>[];
+    try {
+      final raw = await controller.evaluateJavascript(
+        source: 'document.cookie',
+      );
+      var text = raw == null ? '' : raw.toString().trim();
+      if (text.startsWith('"') && text.endsWith('"') && text.length > 2) {
+        text = text.substring(1, text.length - 1);
+      }
+      if (text.isNotEmpty) headers.add(text);
+    } catch (_) {}
+    for (final url in cookieCaptureUrls(authUrl, currentUrl)) {
+      try {
+        final cookies = await CookieManager.instance().getCookies(
+          url: WebUri(url),
+          webViewController: controller,
+        );
+        final pairs = <String>[];
+        for (final cookie in cookies) {
+          final name = cookie.name.trim();
+          if (name.isEmpty) continue;
+          pairs.add('$name=${cookie.value}');
+        }
+        if (pairs.isNotEmpty) headers.add(pairs.join('; '));
+      } catch (_) {}
+    }
+    return mergeCookieHeaders(headers);
   }
 
   /// 模組申報域名清單（hosts，支援 `*.` 前綴）+ baseUrl/verifyUrl/
@@ -776,7 +910,8 @@ abstract final class VerifyPageGuard {
   /// 回 null）。
   static List<UserScript> get dialogBlockerScripts => [
     UserScript(
-      source: 'window.alert=function(){};'
+      source:
+          'window.alert=function(){};'
           'window.confirm=function(){return true;};'
           'window.prompt=function(){return null;};',
       injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
@@ -883,12 +1018,12 @@ abstract final class VerifyPageGuard {
   );
 }
 
-  /// 無頭背景驗證一次的結果（[WebViewBridge.verifyHeadless] 用）。
-  ///
-  /// 與 [VerifyOutcome] 的分界：[needsInteraction] 係唯一要彈返出嚟
-  /// 畀用戶人手撳嘅情況——頁面明確有挑戰跡象，但限時內攞唔到
-  /// clearance；[timedOut] 係分唔出勝負（載入失敗／探測唔到），
-  /// 唔標記、唔彈，下次閒置再試。
+/// 無頭背景驗證一次的結果（[WebViewBridge.verifyHeadless] 用）。
+///
+/// 與 [VerifyOutcome] 的分界：[needsInteraction] 係唯一要彈返出嚟
+/// 畀用戶人手撳嘅情況——頁面明確有挑戰跡象，但限時內攞唔到
+/// clearance；[timedOut] 係分唔出勝負（載入失敗／探測唔到），
+/// 唔標記、唔彈，下次閒置再試。
 enum HeadlessVerifyOutcome {
   /// 攞到 clearance，Cookie / UA 已登記橋接。
   success,
@@ -987,8 +1122,10 @@ class _ChallengePageState extends State<_ChallengePage> {
   int _calmPolls = 0;
 
   /// 主框架導航放行清單（模組申報域名 + 驗證基建域名）。
-  late final List<String> _allowedHosts =
-      VerifyPageGuard.allowedHostsFor(widget.source, widget.url);
+  late final List<String> _allowedHosts = VerifyPageGuard.allowedHostsFor(
+    widget.source,
+    widget.url,
+  );
 
   @override
   void initState() {
@@ -1055,16 +1192,10 @@ class _ChallengePageState extends State<_ChallengePage> {
     if (controller == null || _busy || _done) return;
     setState(() => _busy = true);
     try {
-      final cookies = await CookieManager.instance().getCookies(
-        url: WebUri(widget.url),
+      final cookieHeader = await VerifyPageGuard.captureCookieHeader(
+        controller,
+        widget.url,
       );
-      final pairs = <String>[];
-      for (final cookie in cookies) {
-        final name = cookie.name.trim();
-        if (name.isEmpty) continue;
-        pairs.add('$name=${cookie.value}');
-      }
-      final cookieHeader = pairs.join('; ');
       if (auto && !VerifyPageGuard.hasClearance(cookieHeader)) {
         await _checkNoChallenge(cookieHeader);
         return;
@@ -1167,8 +1298,10 @@ class _ChallengePageState extends State<_ChallengePage> {
                 // 站方反侦测脚本弹窗/外跳防护（见 VerifyPageGuard）：
                 // 对话框即时自动关，主框架跳去申报名单外域名取消。
                 shouldOverrideUrlLoading: (controller, action) async {
-                  final policy =
-                      VerifyPageGuard.navigationPolicy(action, _allowedHosts);
+                  final policy = VerifyPageGuard.navigationPolicy(
+                    action,
+                    _allowedHosts,
+                  );
                   if (policy == NavigationActionPolicy.CANCEL) {
                     _setStatus(zh('已阻止页面跳到外部网站，验证页面保持不变；通过后会自动保存。'));
                   }

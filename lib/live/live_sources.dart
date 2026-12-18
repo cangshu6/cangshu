@@ -153,6 +153,14 @@ class LiveSource {
 
   static bool isBuiltin(String id) => values.any((source) => source.id == id);
 
+  /// 綠色模式下直播收藏可唔可以出：只認現行可見源（內置公開
+  /// 平台/申報 livePublic 模組）；成人源、已卸載源、未知源
+  /// 一律 fail-closed 隱藏，記錄保留。
+  static bool isGreenVisibleSource(String id) {
+    final source = byId(id);
+    return source != null && !source.adult;
+  }
+
   LiveSource copyWith({bool? enabled}) => LiveSource(
     id: id,
     name: name,

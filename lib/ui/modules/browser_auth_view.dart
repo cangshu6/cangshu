@@ -51,9 +51,7 @@ class BrowserAuthButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text =
-        label ??
-        SourceSite.byId(source).effectiveAuth?.entryLabel ??
-        '浏览器验证';
+        label ?? SourceSite.byId(source).effectiveAuth?.entryLabel ?? '浏览器验证';
     return FocusRing(
       radius: 20,
       child: FilledButton.tonalIcon(
@@ -91,8 +89,10 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
 
   /// 自动保存（验证型）模式的主框架导航放行清单（模组申報域名 +
   /// 验证基建域名）；手动登录模式不启用守卫，行为不变。
-  late final List<String> _allowedHosts =
-      VerifyPageGuard.allowedHostsFor(widget.source, _authUrl);
+  late final List<String> _allowedHosts = VerifyPageGuard.allowedHostsFor(
+    widget.source,
+    _authUrl,
+  );
 
   AppRepository get _repository => AppScope.of(context).repository;
 
@@ -110,10 +110,9 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
   /// 登入/驗證頁地址（申報 url／舊 authUrl／baseUrl fallback）。
   String get _authUrl => _auth?.url ?? '';
 
-  String get _title =>
-      _autoSave
-          ? zh('${_site.displayName} 浏览器验证')
-          : zh('${_site.displayName} 登录验证');
+  String get _title => _autoSave
+      ? zh('${_site.displayName} 浏览器验证')
+      : zh('${_site.displayName} 登录验证');
 
   String get _initialStatus => _autoSave
       ? zh(
@@ -140,7 +139,10 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
 
   void _startPolling() {
     _poll?.cancel();
-    _poll = Timer.periodic(const Duration(seconds: 2), (_) => _capture(auto: true));
+    _poll = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _capture(auto: true),
+    );
   }
 
   Future<void> _capture({required bool auto}) async {
@@ -155,58 +157,21 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
     if (_saved && (auto || _autoSave)) return;
     setState(() => _busy = true);
     try {
-      // fix15：唔止攞登入頁 URL 嘅 cookie——登入後頁面已經
-      // 跳去首頁／其他路徑，session cookie 可能綁喺當前頁
-      // 或者站點根路徑，淨係問登入頁 URL 有機會漏咗最重要
-      // 嗰個（HttpOnly session cookie 要靠 WebView cookie
-      // jar 攞，document.cookie 攞唔到）。登入頁、當前頁、
-      // 站點根三處合併，同名以當前頁優先去重。
-      String? currentUrl;
-      try {
-        final current = await controller.getUrl();
-        if (current != null && current.toString().isNotEmpty) {
-          currentUrl = current.toString();
-        }
-      } catch (_) {}
-      // fix17：合併次序同優先序對齊（當前頁最高，見
-      // cookieCaptureUrls）；getCookies 必須帶
-      // webViewController——Windows WebView2 嘅 partition
-      // cookie、iOS/macOS session-only cookie 只喺嗰個
-      // WebView 嘅 jar 度攞到，唔帶 controller 有機會攞
-      // 唔到 HttpOnly session cookie，保存咗都係匿名。
-      // document.cookie 放最低優先做後備（攞唔到
-      // HttpOnly），jar 逐 URL 覆蓋上去。
-      final headers = <String>[];
-      try {
-        final raw = await controller.evaluateJavascript(
-          source: 'document.cookie',
-        );
-        var text = raw == null ? '' : raw.toString().trim();
-        if (text.startsWith('"') && text.endsWith('"') && text.length > 2) {
-          text = text.substring(1, text.length - 1);
-        }
-        if (text.isNotEmpty) headers.add(text);
-      } catch (_) {}
-      for (final url in cookieCaptureUrls(_authUrl, currentUrl)) {
-        try {
-          final cookies = await CookieManager.instance().getCookies(
-            url: WebUri(url),
-            webViewController: controller,
-          );
-          final pairs = <String>[];
-          for (final cookie in cookies) {
-            final name = cookie.name.trim();
-            if (name.isEmpty) continue;
-            pairs.add('$name=${cookie.value}');
-          }
-          if (pairs.isNotEmpty) headers.add(pairs.join('; '));
-        } catch (_) {}
-      }
-      final cookieHeader = mergeCookieHeaders(headers);
+      // 三條驗證擷取路共用合併擷取（poll 當前頁 URL、登入頁／
+      // 當前頁／站點根合併、document.cookie 後備，見
+      // VerifyPageGuard.captureCookieHeader；fix15/fix17 嘅
+      // 合併次序同 webViewController 要求都喺嗰度）。
+      final cookieHeader = await VerifyPageGuard.captureCookieHeader(
+        controller,
+        _authUrl,
+      );
       final pairs = cookieHeader.isEmpty
           ? const <String>[]
           : cookieHeader.split('; ');
-      final hasCfClearance = cookieHeader.contains('cf_clearance=');
+      final hasCfClearance = VerifyPageGuard.hasNamedCookie(
+        cookieHeader,
+        'cf_clearance',
+      );
       // 自动保存要求拿到已知验证 Cookie（cf_clearance 或 cdndefend 的
       // cdndefend_js_cookie）；手动保存则照样保存当前 Cookie 与
       // UA —— 有些站直接放行浏览器、不发验证 Cookie，之后靠桥接抓页即可。
@@ -303,7 +268,11 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
             '${localStorage.isNotEmpty ? '、${localStorage.length} 个登录令牌' : ''}'
             '和浏览器 UA'
             '${bridged ? '，并已启用浏览器桥接抓页' : ''}。'
-            '${probeState == 'authed' ? '已确认登录状态。' : probeState == 'unknown' ? '但未能确认登录状态，请打开一部作品详情确认。' : ''}'
+            '${probeState == 'authed'
+                ? '已确认登录状态。'
+                : probeState == 'unknown'
+                ? '但未能确认登录状态，请打开一部作品详情确认。'
+                : ''}'
             '可以返回模块正常使用了。',
           );
         });
@@ -324,8 +293,7 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
       // 免得下次保存又擷取返舊 token。
       final localStorageKeys = _auth?.localStorageKeys ?? const <String>[];
       await _repository.sourceAccount(widget.source, 'clearCookies', {
-        if (localStorageKeys.isNotEmpty)
-          'localStorageKeys': localStorageKeys,
+        if (localStorageKeys.isNotEmpty) 'localStorageKeys': localStorageKeys,
       });
       if (localStorageKeys.isNotEmpty) {
         try {
@@ -381,7 +349,9 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
               child: Text(
                 _status,
                 style: TextStyle(
-                  color: _saved ? Colors.green : Theme.of(context).colorScheme.primary,
+                  color: _saved
+                      ? Colors.green
+                      : Theme.of(context).colorScheme.primary,
                 ),
               ),
             ),
@@ -398,8 +368,7 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
                       // 登入表單驗證碼欄 onfocus 清空，嵌入式 WebView
                       // 焦點反彈會清走用戶已輸入嘅驗證碼。
                       initialUserScripts: UnmodifiableListView([
-                        if (_autoSave)
-                          ...VerifyPageGuard.dialogBlockerScripts,
+                        if (_autoSave) ...VerifyPageGuard.dialogBlockerScripts,
                         ...VerifyPageGuard.inputFocusGuardScripts,
                       ]),
                       initialSettings: InAppWebViewSettings(
@@ -436,11 +405,15 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
                         }
                         return policy;
                       },
-                      onJsAlert: _autoSave ? VerifyPageGuard.dismissAlert : null,
-                      onJsConfirm:
-                          _autoSave ? VerifyPageGuard.dismissConfirm : null,
-                      onJsPrompt:
-                          _autoSave ? VerifyPageGuard.dismissPrompt : null,
+                      onJsAlert: _autoSave
+                          ? VerifyPageGuard.dismissAlert
+                          : null,
+                      onJsConfirm: _autoSave
+                          ? VerifyPageGuard.dismissConfirm
+                          : null,
+                      onJsPrompt: _autoSave
+                          ? VerifyPageGuard.dismissPrompt
+                          : null,
                       // 錯誤浮面到狀態列，唔好再靜默失敗（例如登入
                       // 提交俾 Cloudflare 擋返挑戰頁，頁面冇任何反應）。
                       // 只報主框架錯誤，避免子資源噪音洗版；保存成功
@@ -458,8 +431,7 @@ class _BrowserAuthViewState extends State<BrowserAuthView> {
                       },
                       onConsoleMessage: (controller, message) {
                         if (_saved) return;
-                        if (message.messageLevel !=
-                            ConsoleMessageLevel.ERROR) {
+                        if (message.messageLevel != ConsoleMessageLevel.ERROR) {
                           return;
                         }
                         final text = '页面错误：${message.message}';

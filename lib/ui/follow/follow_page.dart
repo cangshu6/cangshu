@@ -94,9 +94,11 @@ class _FollowPageState extends State<FollowPage> {
       _currentKind != null &&
       !_currentKind!.isFavorites;
 
+  /// 站方收藏 tab 清單：綠色模式下成人源成個 tab 唔出
+  /// （源名都唔洩露），記錄保留。
   List<SourceSite> get _librarySites => [
     for (final site in SourceSite.values)
-      if (site.library) site,
+      if (site.library && widget.store.recordSourceVisible(site.id)) site,
   ];
 
   @override
@@ -159,6 +161,7 @@ class _FollowPageState extends State<FollowPage> {
   void _ensureLive(String source, LibraryKind kind) {
     final key = _liveKey(source, kind.id);
     if (source.isEmpty ||
+        !widget.store.recordSourceVisible(source) ||
         _liveCache.containsKey(key) ||
         _liveErrors.containsKey(key) ||
         _liveLoading.contains(key)) {
@@ -610,6 +613,12 @@ class _FollowPageState extends State<FollowPage> {
       if (_tab == _FollowTab.tmdb && !widget.store.syncState.sponsored) {
         _tab = _FollowTab.dramas;
       }
+      // library tab 開緊嗰陣綠色模式開咗（成人源 tab 消失）：
+      // 跌返追劇格，唔好留喺成人源收藏頁出源名/空狀態提示。
+      if (_tab == _FollowTab.library &&
+          !_librarySites.any((site) => site.id == _librarySource)) {
+        _tab = _FollowTab.dramas;
+      }
       final follows = widget.store.favorites;
       final tags = widget.store.favoriteTags;
       final inLibrary = _tab == _FollowTab.library;
@@ -760,8 +769,13 @@ class _FollowPageState extends State<FollowPage> {
   /// 有站源申報 library 能力時顯示手動同步掣（拉取站方帳號收藏入
   /// site list；追劇永遠唔推送去帳號）。
   Widget? _syncButton() {
+    // 綠色模式：同步掣只計可見源；全部係成人源就成個掣唔出，
+    // 同步亦唔會去拉成人源收藏。
     if (!SourceSite.values.any(
-      (site) => site.library && site.hasFavoritesKind,
+      (site) =>
+          site.library &&
+          site.hasFavoritesKind &&
+          widget.store.recordSourceVisible(site.id),
     )) {
       return null;
     }
@@ -781,7 +795,10 @@ class _FollowPageState extends State<FollowPage> {
     String? failure;
     try {
       for (final site in SourceSite.values.where(
-        (site) => site.library && site.hasFavoritesKind,
+        (site) =>
+            site.library &&
+            site.hasFavoritesKind &&
+            widget.store.recordSourceVisible(site.id),
       )) {
         final result = await LibrarySync(repository, widget.store).run(site.id);
         if (result.ok) {
@@ -1780,16 +1797,22 @@ class _FollowPageState extends State<FollowPage> {
             : Icons.bookmark_border_rounded,
       );
     }
+    // 追劇格空狀態只睇追劇格自己嘅記錄（日本AV/TMDB 入自己格、
+    // 成人記錄綠色下已喺 store 層隱藏）：全成人時同真冇記錄
+    // 完全一樣，唔寫已隱藏數量，missing hint 亦已喺 store 閘走。
+    final tabEmpty = _tab == _FollowTab.actresses
+        ? !view.follows.any((drama) => drama.source == javbusSourceId)
+        : _dramaFollowCount == 0;
     return StatusView(
-      key: ValueKey(view.follows.isEmpty),
-      title: view.follows.isEmpty ? '还没有追剧' : '没有匹配的追剧',
-      message: view.follows.isEmpty
+      key: ValueKey(tabEmpty),
+      title: tabEmpty ? '还没有追剧' : '没有匹配的追剧',
+      message: tabEmpty && _tab == _FollowTab.dramas
           ? missingSourceHint(
               widget.store.missingSourceRecords().follows,
               '部追剧',
             )
           : null,
-      icon: view.follows.isEmpty
+      icon: tabEmpty
           ? Icons.bookmark_border_rounded
           : Icons.search_off_rounded,
     );
@@ -2048,14 +2071,18 @@ class _FollowPageState extends State<FollowPage> {
       // TMDB 卡跟 TMDB tab 一致：分類／評分，唔出假「未观看」。
       caption = tmdbFollowCaption(drama);
     } else if (watch == null) {
-      caption = total > 0 ? zh('未观看 · 共 $total 集') : zh('未观看');
+      caption = total > 0
+          ? zh('未观看 · 共 $total ${drama.episodeUnit}')
+          : zh('未观看');
     } else if (total > 0 && watch.episode >= total && watch.finished) {
       caption = zh('已看完');
     } else {
-      final long = zh('看到第 ${watch.episode} 集 / 共 $total 集');
+      final long = zh(
+        '看到第 ${watch.episode} ${drama.episodeUnit} / 共 $total ${drama.episodeUnit}',
+      );
       caption = total > 0 && _fits(context, long, width)
           ? long
-          : zh('看到第 ${watch.episode} 集');
+          : zh('看到第 ${watch.episode} ${drama.episodeUnit}');
     }
     final poster = ProgressPoster(
       drama: drama,
@@ -2071,7 +2098,7 @@ class _FollowPageState extends State<FollowPage> {
       // TMDB 唔入 SourceSite，byId fallback 會出細楷 'tmdb'。
       tag: isTmdb ? 'TMDB' : SourceSite.byId(drama.source).name,
       badge: !isTmdb && state != null && state.hasUpdates
-          ? zh('${state.newEpisodes} 集更新')
+          ? zh('${state.newEpisodes} ${drama.episodeUnit}更新')
           : null,
       selected: selection?.contains(drama.id),
       onTap: selection == null ? () => _open(drama) : () => _toggle(drama.id),

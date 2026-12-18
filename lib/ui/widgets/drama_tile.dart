@@ -188,7 +188,7 @@ class DramaTile extends StatelessWidget {
     ),
     label: zhContent(
       '${rank == null ? '' : '第$rank名，'}'
-      '${drama.title}，${drama.episodes}集${drama.vip ? '，VIP' : ''}'
+      '${drama.title}，${drama.episodes}${drama.episodeUnit}${drama.vip ? '，VIP' : ''}'
       '${showScore && drama.score.isNotEmpty ? '，评分${drama.score}' : ''}',
     ),
     onTap: onTap,
@@ -249,7 +249,7 @@ class _DramaListRowState extends State<DramaListRow> {
     return Semantics(
       label: zhContent(
         '${widget.rank == null ? '' : '第${widget.rank}名，'}'
-        '${drama.title}，${drama.episodes}集${drama.vip ? '，VIP' : ''}'
+        '${drama.title}，${drama.episodes}${drama.episodeUnit}${drama.vip ? '，VIP' : ''}'
         '${widget.showScore && drama.score.isNotEmpty ? '，评分${drama.score}' : ''}',
       ),
       child: CallbackShortcuts(

@@ -129,18 +129,16 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	// 約束，另用 30 秒。橋接回 CF 挑戰錯誤時直接回該錯誤（自愈引導會接手），
 	// 其他橋接失敗則照舊直連。注意：只有主站（已驗證 host＋BaseURL/Aliases）
 	// 先行橋接；descriptor 的 CDN／嵌入域名照舊直連，避免渲染後頁面自毀。
-	// 例外：請求自帶 Cookie header（帳號登入型模組自管 session）時唔行橋接——
-	// 橋接 GET 只傳 URL、POST 亦會剝走 Cookie，改道會靜默丟棄模組嘅登入狀態，
-	// 令站方回訪客頁（2026-12-06 91porn 登入有效但詳情頁回鎖定頁實證）。
-	// 橋接係俾冇自管 session、靠真瀏覽器過人機驗證嘅源用；自帶 Cookie 嘅
-	// 模組直連本身可用，唔需要橋接。
-	moduleCookie := false
-	for name, value := range input.Header {
-		if strings.EqualFold(name, "Cookie") && strings.TrimSpace(value) != "" {
-			moduleCookie = true
-			break
-		}
-	}
+	// 例外：請求自帶登入 session Cookie（帳號登入型模組自管 session）時
+	// 唔行橋接——橋接 GET 只傳 URL、POST 亦會剝走 Cookie，改道會靜默
+	// 丟棄模組嘅登入狀態，令站方回訪客頁（2026-12-06 91porn 登入有效
+	// 但詳情頁回鎖定頁實證）。橋接係俾冇自管 session、靠真瀏覽器過
+	// 人機驗證嘅源用；自帶 session 嘅模組直連本身可用，唔需要橋接。
+	// 但 Cookie 串只有已知 WAF 驗證 Cookie（cf_clearance /
+	// sl-challenge-jwt 等）唔算自管 session：嗰啲 Cookie 綁瀏覽器指紋，
+	// 直連帶住都過唔到，必須行橋接（SafeLine 站保存 header 後直連
+	// 回挑戰頁、解析零條實證）。含其他 session cookie 先維持 bypass。
+	moduleCookie := moduleSessionCookie(input.Header)
 	if !moduleCookie && input.Body == nil && (input.Method == "" || strings.EqualFold(input.Method, http.MethodGet)) {
 		if _, _, isBridge := isWebViewBridgeFetchHost(input.URL); isBridge {
 			bridgeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -154,7 +152,7 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 					}
 					return HTTPResponse{Status: http.StatusOK, Body: body}, nil
 				}
-				if strings.Contains(bridgeErr.Error(), "完成人机验证") {
+				if strings.Contains(bridgeErr.Error(), wafChallengeMarker) || strings.Contains(bridgeErr.Error(), "完成人机验证") {
 					return HTTPResponse{}, bridgeErr
 				}
 			}
@@ -403,3 +401,40 @@ func (d *Downloader) RememberSite(source, site string) {
 }
 
 func (d *Downloader) BaseURL(source string) string { return d.providerBaseURL(source) }
+
+// knownWAFCookies 是已知 WAF 產品的驗證／會話 Cookie 名（小寫）：
+// 只有呢啲 Cookie 嘅請求唔算模組自管登入 session。sl-session 係
+// SafeLine 挑戰流程派嘅會話 Cookie，唔係站方登入狀態；
+// __cf_bm 係 Cloudflare bot management，同理。
+var knownWAFCookies = map[string]bool{
+	"cf_clearance":        true,
+	"__cf_bm":             true,
+	"cdndefend_js_cookie": true,
+	"sl-challenge-jwt":    true,
+	"sl-session":          true,
+}
+
+// moduleSessionCookie 判断请求 Cookie header 里有没有非 WAF 的
+// 登入 session cookie：逐对精确匹配名字、值非空先算；只有已知
+// WAF Cookie（或冇 Cookie）回 false，請求照行橋接。
+func moduleSessionCookie(header map[string]string) bool {
+	for name, value := range header {
+		if !strings.EqualFold(name, "Cookie") {
+			continue
+		}
+		for _, pair := range strings.Split(value, ";") {
+			cookieName, cookieValue, found := strings.Cut(pair, "=")
+			if !found {
+				continue
+			}
+			cookieName = strings.ToLower(strings.TrimSpace(cookieName))
+			if cookieName == "" || strings.TrimSpace(cookieValue) == "" {
+				continue
+			}
+			if !knownWAFCookies[cookieName] {
+				return true
+			}
+		}
+	}
+	return false
+}

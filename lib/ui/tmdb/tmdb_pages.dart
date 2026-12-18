@@ -1575,7 +1575,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
                   children: [
                     if (item.backdrop.isNotEmpty)
-                      AspectRatio(
+                      CappedAspectCover(
+                        coverKey: const ValueKey('tmdb-detail-backdrop'),
                         aspectRatio: 16 / 9,
                         child: _poster(
                           context,

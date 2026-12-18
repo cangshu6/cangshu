@@ -14,6 +14,10 @@ import (
 )
 
 func setupBridgeTestServer(t *testing.T, handler http.HandlerFunc) {
+	setupBridgeTestServerForHost(t, "example.com", handler)
+}
+
+func setupBridgeTestServerForHost(t *testing.T, host string, handler http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -33,13 +37,15 @@ func setupBridgeTestServer(t *testing.T, handler http.HandlerFunc) {
 	oldAgents := webViewBridgeAgents
 	oldSuffixes := webViewBridgeSuffixes
 	oldFetchSuffixes := webViewBridgeFetchSuffixes
+	oldSources := webViewBridgeSources
 	webViewBridgePort = port
-	webViewBridgeHosts = map[string]bool{"example.com": true}
-	webViewBridgeFetchHosts = map[string]bool{"example.com": true}
+	webViewBridgeHosts = map[string]bool{host: true}
+	webViewBridgeFetchHosts = map[string]bool{host: true}
 	webViewBridgeCookies = map[string]string{}
 	webViewBridgeAgents = map[string]string{}
 	webViewBridgeSuffixes = map[string]bool{}
 	webViewBridgeFetchSuffixes = map[string]bool{}
+	webViewBridgeSources = map[string]string{host: "testsource"}
 	webViewBridgeMu.Unlock()
 	t.Cleanup(func() {
 		webViewBridgeMu.Lock()
@@ -50,6 +56,7 @@ func setupBridgeTestServer(t *testing.T, handler http.HandlerFunc) {
 		webViewBridgeAgents = oldAgents
 		webViewBridgeSuffixes = oldSuffixes
 		webViewBridgeFetchSuffixes = oldFetchSuffixes
+		webViewBridgeSources = oldSources
 		webViewBridgeMu.Unlock()
 	})
 }

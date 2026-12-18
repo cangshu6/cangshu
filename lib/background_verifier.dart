@@ -70,8 +70,7 @@ class BackgroundVerifier extends ChangeNotifier {
   String? get current => _current;
   String get currentName => _currentName;
   Set<String> get needsInteraction => Set.unmodifiable(_needsInteraction);
-  Map<String, DateTime> get silentVerified =>
-      Map.unmodifiable(_silentVerified);
+  Map<String, DateTime> get silentVerified => Map.unmodifiable(_silentVerified);
   DateTime? get lastRunAt => _lastRunAt;
 
   bool get enabled => _store.backgroundAutoVerify && WebViewBridge.supported;
@@ -141,7 +140,9 @@ class BackgroundVerifier extends ChangeNotifier {
             registerBridgeOnNoChallenge:
                 ((module.effectiveAuth?.bridge ?? false) &&
                     _store.loginSavedAt(module.id) != null) ||
-                (module.browserFetch && _verifiedFresh(module.id)),
+                ((module.browserFetch ||
+                        _store.bridgeNeededAt(module.id) != null) &&
+                    _verifiedFresh(module.id)),
           );
         } catch (_) {
           outcome = HeadlessVerifyOutcome.timedOut;
@@ -212,7 +213,10 @@ class BackgroundVerifier extends ChangeNotifier {
           _store.loginSavedAt(module.id) != null) {
         return true;
       }
-      return module.browserFetch && !stale(module);
+      // 持久需要橋接旗當 browserFetch 處理（見 bridge_restore）。
+      return (module.browserFetch ||
+              _store.bridgeNeededAt(module.id) != null) &&
+          !stale(module);
     }
 
     final queue = modules
@@ -222,6 +226,7 @@ class BackgroundVerifier extends ChangeNotifier {
               module.installed &&
               (module.browserFetch ||
                   module.verifyUrl.isNotEmpty ||
+                  _store.bridgeNeededAt(module.id) != null ||
                   needsBridgeRestore(module)) &&
               (stale(module) || needsBridgeRestore(module)),
         )

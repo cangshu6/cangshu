@@ -15,6 +15,7 @@ import 'package:duanju_app/ui/explore/explore_page.dart';
 import 'package:duanju_app/ui/explore/folder_page.dart';
 import 'package:duanju_app/ui/follow/follow_page.dart';
 import 'package:duanju_app/ui/novel/novel_reader_page.dart';
+import 'package:duanju_app/ui/widgets/cover_image.dart';
 import 'package:duanju_app/zh_script.dart';
 
 import 'support/fakes.dart';
@@ -79,6 +80,7 @@ void main() {
       SourceSite('nosearch', '無搜尋源', '', pagedSearch: false),
       SourceSite('comicsrc', '漫畫源', '', pagedSearch: true, comic: true),
       SourceSite('novelsrc', '小說源', '', pagedSearch: true, novel: true),
+      SourceSite('imagesrc', '圖片源', '', pagedSearch: true, image: true),
     ]);
   });
 
@@ -94,15 +96,60 @@ void main() {
   });
 
   test('detail episode unit follows content kind', () {
-    Drama drama({String source = 'nosearch', String kind = ''}) =>
-        Drama(id: 'x', source: source, title: 'x', kind: kind);
+    Drama drama({
+      String source = 'nosearch',
+      String kind = '',
+      bool comic = false,
+      bool novel = false,
+    }) => Drama(
+      id: 'x',
+      source: source,
+      title: 'x',
+      kind: kind,
+      comic: comic,
+      novel: novel,
+    );
     expect(detailEpisodeUnit(drama(kind: 'comic')), '话');
     expect(detailEpisodeUnit(drama(kind: 'image')), '组');
     expect(detailEpisodeUnit(drama(kind: 'novel')), '章');
     expect(detailEpisodeUnit(drama(kind: 'video')), '集');
     expect(detailEpisodeUnit(drama(source: 'comicsrc')), '话');
     expect(detailEpisodeUnit(drama(source: 'novelsrc')), '章');
+    expect(detailEpisodeUnit(drama(source: 'imagesrc')), '组');
     expect(detailEpisodeUnit(drama()), '集');
+    // 逐件 kind 明示優先，唔俾站源申報蓋過。
+    expect(detailEpisodeUnit(drama(source: 'imagesrc', kind: 'video')), '集');
+    expect(detailEpisodeUnit(drama(source: 'imagesrc', kind: 'comic')), '话');
+    expect(detailEpisodeUnit(drama(source: 'comicsrc', kind: 'image')), '组');
+    // 逐件 comic/novel 標記（冇 kind）。
+    expect(detailEpisodeUnit(drama(comic: true)), '话');
+    expect(detailEpisodeUnit(drama(novel: true)), '章');
+    // Drama.episodeUnit 同 detailEpisodeUnit 同一邏輯。
+    expect(drama(kind: 'image').episodeUnit, '组');
+    expect(drama(source: 'imagesrc').episodeUnit, '组');
+  });
+
+  test('uniform and download job episode units', () {
+    Drama drama(String kind) =>
+        Drama(id: 'x-$kind', source: 'nosearch', title: 'x', kind: kind);
+    expect(uniformEpisodeUnit([drama('image'), drama('image')]), '组');
+    expect(uniformEpisodeUnit([drama('comic')]), '话');
+    expect(uniformEpisodeUnit([drama('image'), drama('video')]), '集');
+    expect(uniformEpisodeUnit(const []), '集');
+
+    DownloadJob job(Drama drama, String kind) => DownloadJob(
+      id: 'j',
+      drama: drama,
+      episode: Episode(const {}, 1),
+      state: 'completed',
+      kind: kind,
+    );
+    // 圖片 job 嘅 kind 係 comic（逐頁下載），單位跟 drama 出「组」。
+    expect(job(drama('image'), 'comic').episodeUnit, '组');
+    expect(job(drama('comic'), 'comic').episodeUnit, '话');
+    expect(job(drama('video'), '').episodeUnit, '集');
+    // 舊 job drama 冇 kind：靠 job kind=comic 後備出「话」。
+    expect(job(drama(''), 'comic').episodeUnit, '话');
   });
 
   test('detail play index range guard', () {
@@ -133,6 +180,42 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
   }
+
+  testWidgets('cover badge unit follows content kind', (tester) async {
+    final repository = _EmptyCatalogRepository();
+    Drama work(String kind, int episodes) => Drama(
+      id: 'x-$kind',
+      source: 'nosearch',
+      title: 'x',
+      kind: kind,
+      episodes: episodes,
+    );
+    await pumpPage(
+      tester,
+      repository,
+      Scaffold(
+        body: Column(
+          children: [
+            for (final (kind, episodes) in [
+              ('image', 1),
+              ('comic', 2),
+              ('novel', 3),
+              ('video', 4),
+            ])
+              SizedBox(
+                width: 120,
+                height: 160,
+                child: DramaCover(drama: work(kind, episodes)),
+              ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text(zhContent('共 1 组')), findsOneWidget);
+    expect(find.text(zhContent('共 2 话')), findsOneWidget);
+    expect(find.text(zhContent('共 3 章')), findsOneWidget);
+    expect(find.text(zhContent('共 4 集')), findsOneWidget);
+  });
 
   testWidgets('folder empty state offers retry', (tester) async {
     final store = await openStore();

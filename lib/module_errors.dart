@@ -63,6 +63,9 @@ bool isTransientModuleError(String error) {
       lower.contains('dns') ||
       lower.contains('cloudflare') ||
       lower.contains('cf_challenge') ||
+      lower.contains('waf_challenge') ||
+      lower.contains('safeline') ||
+      lower.contains('chaitin') ||
       lower.contains('just a moment') ||
       error.contains('超时') ||
       error.contains('逾時') ||

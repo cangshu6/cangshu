@@ -777,6 +777,26 @@ class Drama {
       kind == 'comic' || kind == 'image' || (kind.isEmpty && comic);
   bool get isImageKind => kind == 'image';
   bool get isNovelKind => kind == 'novel' || (kind.isEmpty && novel);
+
+  /// 圖片圖集路由：逐件 kind=image 明示優先；冇逐件 kind 時跟
+  /// 站源 manifest 嘅 image 申報。explicit comic/video 唔會俾
+  /// image 站源蓋過，混合模組逐件類型仍然準確。
+  bool get usesImageViewer {
+    if (isImageKind) return true;
+    if (kind.isNotEmpty) return false;
+    return SourceSite.byId(source).image;
+  }
+
+  /// 集數單位：逐件 kind 優先，冇申報先跟站源級 comic／novel／
+  /// image 申報。圖片「组」、漫畫「话」、小說「章」、影片「集」
+  /// （簡體原文，顯示時經 zh()／zhContent() 轉繁簡）。
+  String get episodeUnit {
+    final site = SourceSite.byId(source);
+    if (isNovelKind || (kind.isEmpty && site.novel)) return '章';
+    if (usesImageViewer) return '组';
+    if (isComicKind || (kind.isEmpty && site.comic)) return '话';
+    return '集';
+  }
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
   // seriesTitle 係系列名（唔帶季數後綴），合併卡用佢做標題。
@@ -1409,6 +1429,21 @@ class WatchEntry {
   );
 }
 
+/// 一批作品共用嘅集數單位：全部同一單位先用嗰個，混合類型
+/// （例如下載清單同時有影片同圖片）跌返通用「集」。
+String uniformEpisodeUnit(Iterable<Drama> dramas) {
+  String? unit;
+  for (final drama in dramas) {
+    final next = drama.episodeUnit;
+    if (unit == null) {
+      unit = next;
+    } else if (unit != next) {
+      return '集';
+    }
+  }
+  return unit ?? '集';
+}
+
 class DownloadJob {
   const DownloadJob({
     required this.id,
@@ -1435,6 +1470,13 @@ class DownloadJob {
   final int pagesDone;
   final int pagesTotal;
   bool get comic => kind == 'comic';
+
+  /// 下載單位跟作品類型（圖片「组」／漫畫「话」／影片「集」）；
+  /// 舊 job 嘅 drama 可能冇 kind，靠 job kind=comic 後備出「话」。
+  String get episodeUnit {
+    final unit = drama.episodeUnit;
+    return unit == '集' && comic ? '话' : unit;
+  }
   final String id;
   final Drama drama;
   final Episode episode;

@@ -69,6 +69,12 @@ Future<void> _settleImages(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 350));
 }
 
+/// 開右上「···」選單。
+Future<void> _openMenu(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('image-viewer-menu')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -89,7 +95,7 @@ void main() {
     expect(detailEpisodeUnit(work('album', '')), '组');
   });
 
-  testWidgets('phone viewer operates swipe controls thumbnails and zoom', (
+  testWidgets('phone viewer operates minimal controls and menu', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -133,65 +139,162 @@ void main() {
     );
     await _settleImages(tester);
 
+    // 簡潔版：頂部返回／張數／收藏／「···」，底部縮圖條；
+    // 冇縮放條、冇資料條，標題唔直接顯示（入選單）。
     expect(find.byKey(const ValueKey('image-viewer-pages')), findsOneWidget);
     expect(find.text('1 / 6'), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-back')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-favorite')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-menu')), findsOneWidget);
     expect(find.byKey(const ValueKey('image-viewer-strip')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-zoom-bar')), findsNothing);
     expect(
       find.byKey(const ValueKey('image-viewer-phone-info')),
-      findsOneWidget,
+      findsNothing,
     );
-    expect(find.text(zhContent('海边日落')), findsWidgets);
+    expect(find.text(zhContent('海边日落')), findsNothing);
 
+    // 左右滑動翻頁。
+    await tester.drag(
+      find.byKey(const ValueKey('image-viewer-pages')),
+      const Offset(-300, 0),
+    );
+    await _settleImages(tester);
+    expect(find.text('2 / 6'), findsOneWidget);
+    await tester.drag(
+      find.byKey(const ValueKey('image-viewer-pages')),
+      const Offset(300, 0),
+    );
+    await _settleImages(tester);
+    expect(find.text('1 / 6'), findsOneWidget);
+
+    // 縮圖跳轉。
     await tester.tap(find.byKey(const ValueKey('image-viewer-thumb-3')));
     await _settleImages(tester);
     expect(find.text('4 / 6'), findsOneWidget);
 
+    // 鍵盤翻頁：箭咀／PageDown／Home／End。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await _settleImages(tester);
     expect(find.text('5 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await _settleImages(tester);
+    expect(find.text('6 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await _settleImages(tester);
+    expect(find.text('1 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await _settleImages(tester);
+    expect(find.text('6 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await _settleImages(tester);
+    expect(find.text('5 / 6'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('image-viewer-zoom-in')));
+    // 雙擊放大後拖拉唔翻頁（pan），適應視窗後先再滑到。
+    await tester.tapAt(const Offset(195, 330));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(const Offset(195, 330));
     await tester.pumpAndSettle();
-    expect(find.text('125%'), findsOneWidget);
+    await tester.drag(
+      find.byKey(const ValueKey('image-viewer-pages')),
+      const Offset(-300, 0),
+    );
+    await _settleImages(tester);
+    expect(find.text('5 / 6'), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('image-viewer-fit')));
-    await tester.pumpAndSettle();
-    expect(find.text('100%'), findsOneWidget);
-
+    // 收藏。
     await tester.tap(find.byKey(const ValueKey('image-viewer-favorite')));
     await tester.pump();
     expect(store.isFavorite(work.id), isTrue);
 
-    // Tap the main image to hide the glass controls, then tap again.
+    // 「···」選單：標題／尺寸、保存、複製、適應視窗、全屏、圖組。
+    await _openMenu(tester);
+    expect(find.text(zhContent('海边日落')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-save')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-copy')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-fit')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('image-viewer-fullscreen')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('image-viewer-episodes')),
+      findsOneWidget,
+    );
+    // 適應視窗（唔跌功能）：還原後滑動翻頁返嚟。
+    await tester.tap(find.byKey(const ValueKey('image-viewer-fit')));
+    await tester.pumpAndSettle();
+    expect(find.text('5 / 6'), findsOneWidget);
+    await tester.drag(
+      find.byKey(const ValueKey('image-viewer-pages')),
+      const Offset(-300, 0),
+    );
+    await _settleImages(tester);
+    expect(find.text('6 / 6'), findsOneWidget);
+
+    // 2.5 秒無操作自動隱藏：淨圖＋底部進度線，點畫面出返。
+    await tester.pump(const Duration(milliseconds: 2600));
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsNothing);
+    expect(find.byKey(const ValueKey('image-viewer-strip')), findsNothing);
+    expect(find.byKey(const ValueKey('image-viewer-menu')), findsNothing);
+    expect(find.byKey(const ValueKey('image-viewer-progress')), findsOneWidget);
     await tester.tapAt(const Offset(195, 330));
     await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-progress')), findsNothing);
+
+    // 操作後重新計時：撳縮圖後 2.3 秒仲顯示，再 0.3 秒先隱藏。
+    await tester.tap(find.byKey(const ValueKey('image-viewer-thumb-0')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1 / 6'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 2300));
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('image-viewer-counter')), findsNothing);
     await tester.tapAt(const Offset(195, 330));
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('image-viewer-episodes-phone')));
+    // 經選單切換圖組。
+    await _openMenu(tester);
+    await tester.tap(find.byKey(const ValueKey('image-viewer-episodes')));
     await tester.pumpAndSettle();
     await tester.tap(find.text(zhContent('第二组')));
     await tester.pumpAndSettle();
     await _settleImages(tester);
     expect(find.text('1 / 6'), findsOneWidget);
+    await _openMenu(tester);
     expect(find.textContaining(zhContent('第二组')), findsWidgets);
+    // 上一組／下一組喺選單入面。
+    expect(
+      find.byKey(const ValueKey('image-viewer-previous-episode')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('image-viewer-next-episode')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('image-viewer-previous-episode')),
+    );
+    await tester.pumpAndSettle();
+    await _settleImages(tester);
+    expect(find.text('1 / 6'), findsOneWidget);
 
+    // 經選單全屏開關。
+    await _openMenu(tester);
     await tester.tap(find.byKey(const ValueKey('image-viewer-fullscreen')));
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
+    await _openMenu(tester);
     await tester.tap(find.byKey(const ValueKey('image-viewer-fullscreen')));
     await tester.pump(const Duration(milliseconds: 350));
-    expect(
-      find.byKey(const ValueKey('image-viewer-phone-info')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
 
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('wide viewer shows three glass columns and copy works', (
+  testWidgets('wide viewer defaults to big image, panels toggle from menu', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -241,18 +344,33 @@ void main() {
     );
     await _settleImages(tester);
 
+    // 預設大圖＋底部縮圖，左右欄收起。
+    expect(find.byKey(const ValueKey('image-viewer-left-panel')), findsNothing);
+    expect(find.byKey(const ValueKey('image-viewer-grid')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('image-viewer-info-panel')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('image-viewer-strip')), findsOneWidget);
+    expect(find.text('Wide Album'), findsNothing);
+
+    // 選單開左欄（縮圖格），格仔跳轉。
+    await _openMenu(tester);
+    expect(
+      find.byKey(const ValueKey('image-viewer-toggle-left')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('image-viewer-toggle-right')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('image-viewer-toggle-left')));
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('image-viewer-left-panel')),
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('image-viewer-grid')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('image-viewer-info-panel')),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('image-viewer-strip')), findsOneWidget);
-    expect(find.text('Wide Album'), findsOneWidget);
-
     final gridThumb = find.descendant(
       of: find.byKey(const ValueKey('image-viewer-grid')),
       matching: find.byKey(const ValueKey('image-viewer-thumb-2')),
@@ -261,15 +379,48 @@ void main() {
     await _settleImages(tester);
     expect(find.text('3 / 8'), findsOneWidget);
 
+    // 選單開右欄（資料欄）。
+    await _openMenu(tester);
+    await tester.tap(find.byKey(const ValueKey('image-viewer-toggle-right')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('image-viewer-info-panel')),
+      findsOneWidget,
+    );
+    expect(find.text('Wide Album'), findsOneWidget);
+    expect(find.byKey(const ValueKey('image-viewer-meta')), findsOneWidget);
+
+    // 收起左右欄。
+    await tester.tap(find.byKey(const ValueKey('image-viewer-close-left')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('image-viewer-close-right')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('image-viewer-left-panel')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('image-viewer-info-panel')),
+      findsNothing,
+    );
+
+    // 經選單複製連結。
+    await _openMenu(tester);
     await tester.tap(find.byKey(const ValueKey('image-viewer-copy')));
     await tester.pump();
     expect(clipboard, 'https://example.invalid/image-3.png');
 
+    // 鍵盤翻頁。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await _settleImages(tester);
     expect(find.text('2 / 8'), findsOneWidget);
 
-    await tester.pump(const Duration(seconds: 1));
+    // 自動隱藏＋點畫面出返。
+    await tester.pump(const Duration(milliseconds: 2600));
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsNothing);
+    expect(find.byKey(const ValueKey('image-viewer-progress')), findsOneWidget);
+    await tester.tapAt(const Offset(720, 450));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('image-viewer-counter')), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
   });
 
   testWidgets('image page error can retry', (tester) async {
@@ -314,6 +465,6 @@ void main() {
     await _settleImages(tester);
     expect(find.byKey(const ValueKey('image-viewer-retry-0')), findsNothing);
     expect(find.text('1 / 2'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 3));
   });
 }

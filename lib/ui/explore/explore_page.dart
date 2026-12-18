@@ -936,10 +936,10 @@ class ExplorePageState extends State<ExplorePage> {
         drama: drama,
         kicker: zh('继续观看'),
         meta: total > 0
-            ? '看到第 ${entry.episode} 集 · 共 $total 集'
-            : '看到第 ${entry.episode} 集',
+            ? '看到第 ${entry.episode} ${drama.episodeUnit} · 共 $total ${drama.episodeUnit}'
+            : '看到第 ${entry.episode} ${drama.episodeUnit}',
         progress: total > 0 ? entry.episode / total : null,
-        action: zh('继续第 $next 集'),
+        action: zh('继续第 $next ${drama.episodeUnit}'),
         onPlay: () => _open(drama, autoplay: true),
         onDetail: () => _open(drama),
       );
@@ -951,7 +951,7 @@ class ExplorePageState extends State<ExplorePage> {
         kicker: zh('今日推荐'),
         meta: [
           if (drama.category.isNotEmpty) drama.category,
-          if (drama.episodes > 0) '共 ${drama.episodes} 集',
+          if (drama.episodes > 0) '共 ${drama.episodes} ${drama.episodeUnit}',
         ].join(' · '),
         action: zh('立即观看'),
         onPlay: () => _open(drama, autoplay: true),

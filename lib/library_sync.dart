@@ -43,6 +43,11 @@ class LibrarySync {
     String kind = 'favorites',
   }) async {
     if (_running) return LibrarySyncResult(error: zh('同步进行中'));
+    // 綠色模式下成人源唔同步（唔拉站方收藏、唔出錯誤訊息
+    // 洩露源名）；記錄保留，關閉綠色後照常同步。
+    if (!store.recordSourceVisible(source)) {
+      return const LibrarySyncResult();
+    }
     final site = SourceSite.byId(source);
     if (!site.library || !store.allowsSource(source) || store.locked) {
       return LibrarySyncResult(error: zh('站源未支持收藏同步'));

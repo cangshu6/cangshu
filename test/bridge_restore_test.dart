@@ -10,6 +10,7 @@ void main() {
     bool bridgeRegistered = false,
     bool verifiedFresh = false,
     bool autoVerifyEnabled = true,
+    bool persistedBridgeNeeded = false,
   }) => bridgeEnsureAction(
     browserFetch: browserFetch,
     hasVerifyUrl: hasVerifyUrl,
@@ -18,6 +19,7 @@ void main() {
     bridgeRegistered: bridgeRegistered,
     verifiedFresh: verifiedFresh,
     autoVerifyEnabled: autoVerifyEnabled,
+    persistedBridgeNeeded: persistedBridgeNeeded,
   );
 
   group('bridgeEnsureAction', () {
@@ -133,6 +135,39 @@ void main() {
     test('普通模組：乜都唔做', () {
       expect(action(), BridgeEnsureAction.none);
       expect(action(verifiedFresh: true), BridgeEnsureAction.none);
+    });
+    test('持久需要橋接旗：冇申報 browserFetch 都當 browserFetch 恢復', () {
+      // 撞挑戰驗證過、verifiedAt 新鮮、重啟未登記：靜默恢復，
+      // 唔受背景自動驗證開關影響。
+      expect(
+        action(persistedBridgeNeeded: true, verifiedFresh: true),
+        BridgeEnsureAction.restore,
+      );
+      expect(
+        action(
+          persistedBridgeNeeded: true,
+          verifiedFresh: true,
+          autoVerifyEnabled: false,
+        ),
+        BridgeEnsureAction.restore,
+      );
+    });
+
+    test('持久需要橋接旗：驗證過期行按需驗證，已登記新鮮乜都唔做', () {
+      expect(action(persistedBridgeNeeded: true), BridgeEnsureAction.verify);
+      expect(
+        action(
+          persistedBridgeNeeded: true,
+          verifiedFresh: true,
+          bridgeRegistered: true,
+        ),
+        BridgeEnsureAction.none,
+      );
+      // 自動驗證關＋過期：唔彈驗證頁（同 browserFetch 一致）。
+      expect(
+        action(persistedBridgeNeeded: true, autoVerifyEnabled: false),
+        BridgeEnsureAction.none,
+      );
     });
   });
 }
