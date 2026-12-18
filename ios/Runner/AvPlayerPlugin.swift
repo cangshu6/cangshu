@@ -158,7 +158,7 @@ final class AvPlayerEngine: NSObject, FlutterStreamHandler,
     } else {
       asset = AVURLAsset(
         url: url,
-        options: [AVURLAssetHTTPHeaderFieldsKey: headers])
+        options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     }
     let item = AVPlayerItem(asset: asset)
     item.preferredForwardBufferDuration = 30
