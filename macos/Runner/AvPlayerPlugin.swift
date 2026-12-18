@@ -11,9 +11,7 @@ import FlutterMacOS
 // 最低 macOS 12.0：AVRoutePickerView 10.15+、PiP contentSource 12.0+。
 
 func registerAvPlayerPlugin(registry: FlutterPluginRegistry) {
-  guard let registrar = registry.registrar(forPlugin: "AvPlayerPlugin") else {
-    return
-  }
+  let registrar = registry.registrar(forPlugin: "AvPlayerPlugin")
   AvPlayerEngine.shared.register(messenger: registrar.messenger)
   registrar.register(
     AvPlayerViewFactory(), withId: "duanju/avplayer_view")
@@ -326,8 +324,8 @@ final class AvPlayerEngine: NSObject, FlutterStreamHandler,
 final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
   func create(
     withViewIdentifier viewId: Int64, arguments args: Any?
-  ) -> FlutterPlatformView {
-    AvPlayerPlatformView()
+  ) -> NSView {
+    AvPlayerPlatformView().view()
   }
 }
 
@@ -338,7 +336,7 @@ private final class AvPlayerHostView: NSView {
   }
 }
 
-final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
+final class AvPlayerPlatformView: NSObject {
   private let host: AvPlayerHostView
 
   override init() {
