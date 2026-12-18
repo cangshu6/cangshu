@@ -55,4 +55,4 @@ jobs:
           name: macos-unsigned
           path: dist/macos/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 2
