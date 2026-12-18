@@ -63,4 +63,4 @@ jobs:
           name: ios-unsigned
           path: dist/ios/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 2
