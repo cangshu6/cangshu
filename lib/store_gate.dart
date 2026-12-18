@@ -45,8 +45,13 @@ import 'zh_script.dart';
 ///                                    X-Hopeapp-Encrypted: 1 同
 ///                                    X-Hopeapp-Sha256（所派 bytes）
 ///   GET  /store/key               -> {key: base64} 帳號模組密鑰
-///   GET  /store/release/latest    -> {tag, assets:[{id,name,size}]}
-///   GET  /store/release/asset/<id> -> {url}
+///   GET  /store/release/latest    -> {tag: vX.Y.Z+build, version,
+///                                    build, publishedAt,
+///                                    assets:[{id,name,size,digest,
+///                                    platform,abi}]}
+///                                    （auth 可選，未登入照查）
+///   GET  /store/release/asset/<id> -> {url}（伺服器簽名下載地址，
+///                                    auth 可選）
 ///   GET  /maccms/sources          -> {sources: [{id, name, api, adult}]}
 ///                                    （伺服器管理嘅 MacCMS 預置清單）
 /// /store/file 額外帶 repo 參數俾伺服器定位倉庫（伺服器可忽略，
@@ -105,7 +110,6 @@ final _moduleIdPattern = RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$');
 final _repoPattern = RegExp(r'^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$');
 final _tagPattern = RegExp(r'^v\d+\.\d+\.\d+$');
 final _hashPattern = RegExp(r'^[0-9a-f]{64}$');
-final _buildPattern = RegExp(r'\+(\d+)$');
 
 class StoreGate {
   StoreGate(this.store, this.repository);
@@ -480,68 +484,93 @@ class StoreGate {
 
   // ---- 應用更新 ----
 
-  /// 登入時經伺服器查更新（/store/release/latest + asset 直鏈）；
-  /// 未登入或伺服器任何失敗都退回核心公開路徑。注意 repo 已轉
-  /// 私有：公開路徑未登入查 Releases 會 404，實際等於查唔到
-  /// 更新（錯誤文案已遮蔽，唔出帳號 URL）。更新架構改唔改
-  /// 等用戶決定，呢度唔擅自改。唔會因為 401/503 拋錯俾
-  /// 呼叫方（公開路徑本身失敗先拋）。
-  Future<AppUpdate?> checkUpdate(String currentVersion) async {
-    if (!loggedIn) return repository.checkUpdate(currentVersion);
+  /// 經同步伺服器查更新：登入與否都行同一條路（未登入唔送
+  /// Bearer、照送 build header；伺服器 release 路 auth 可選兼
+  /// 豁免逼更新閘）。repo 已轉私有，唔再退回任何公開路徑；
+  /// 失敗一律通用遮蔽文案，唔出伺服器/倉庫地址。
+  Future<AppUpdate?> checkUpdate(String currentVersion) => checkUpdateOnServer(
+    serverUrl: _serverUrl,
+    token: loggedIn ? store.syncState.token : '',
+    currentVersion: currentVersion,
+  );
+
+  /// 冇 LocalStore 嗰陣（手動檢查 syncStore 為 null）用預設
+  /// 伺服器地址行同一條路，唔好跌返核心公開檢查。
+  static Future<AppUpdate?> checkUpdateOnServer({
+    required String serverUrl,
+    String token = '',
+    required String currentVersion,
+  }) async {
+    final gate = _ServerUpdateCheck(serverUrl, token);
     try {
-      final latest = await _getJson('/store/release/latest');
-      final tag = (latest['tag'] as String? ?? '').trim();
-      final version = tag.startsWith('v') ? tag.substring(1) : tag;
-      final current = _buildNumber(currentVersion);
-      final next = _buildNumber(version);
-      if (current == null || next == null) {
-        throw StoreGateException(StoreGateFailure.other, zh('更新服务器没有返回有效的版本号'));
+      final latest = await gate.getJson('/store/release/latest');
+      final version = _latestVersion(latest);
+      final current = AppVersion.tryParse(currentVersion);
+      if (version == null || current == null) {
+        throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
       }
-      if (next <= current) return null;
-      final page = 'https://github.com/cswcss20/hopeapp/releases/tag/$tag';
-      final assets = <AppUpdateAsset>[];
-      final chosen = _platformAsset(latest['assets']);
-      if (chosen != null) {
-        final resolved = await _getJson('/store/release/asset/${chosen.$1}');
-        final url = resolved['url'] as String? ?? '';
-        if (url.isNotEmpty) {
-          assets.add(
-            AppUpdateAsset(name: chosen.$2, url: url, size: chosen.$3),
-          );
+      if (version.compareTo(current) <= 0) return null;
+      final rawAssets = latest['assets'];
+      final assets = <AppUpdateAsset>[
+        if (rawAssets is List)
+          for (final row in rawAssets)
+            if (row is Map)
+              AppUpdateAsset.fromJson(Map<String, dynamic>.from(row)),
+      ];
+      final chosen = selectPlatformAsset(
+        assets,
+        platform: currentUpdatePlatform(),
+        androidAbis: currentAndroidAbis(),
+      );
+      final resolved = <AppUpdateAsset>[];
+      if (chosen != null && chosen.id > 0) {
+        final mint = await gate.getJson('/store/release/asset/${chosen.id}');
+        final url = _resolveServerUrl(serverUrl, mint['url']);
+        if (url == null) {
+          throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
         }
+        // digest 一齊傳去下載驗證（update_prompt 下載後驗 sha256）。
+        resolved.add(chosen.withUrl(url));
       }
-      return AppUpdate(version: version, url: page, assets: assets);
+      return AppUpdate(version: version.toString(), url: '', assets: resolved);
     } catch (failure) {
-      DiaryService.add(zh('[更新] 服务器查更新失败：$failure'));
-      return repository.checkUpdate(currentVersion);
+      DiaryService.add(zh('[更新] 服务器查更新失败'));
+      if (failure is StoreGateException &&
+          failure.failure == StoreGateFailure.updateRequired) {
+        rethrow;
+      }
+      throw StoreGateException(
+        StoreGateFailure.unreachable,
+        zh('检查更新失败，请稍后再试'),
+      );
     }
   }
 
-  (String, String, int)? _platformAsset(Object? raw) {
-    if (raw is! List) return null;
-    for (final row in raw) {
-      if (row is! Map) continue;
-      final name = row['name'] as String? ?? '';
-      final matches = Platform.isWindows
-          ? name.endsWith('-setup.exe')
-          : Platform.isAndroid
-          ? name.contains('arm64-v8a') && name.endsWith('.apk')
-          : Platform.isIOS
-          ? name.endsWith('.ipa')
-          : Platform.isMacOS
-          ? name.endsWith('.dmg')
-          : false;
-      if (!matches) continue;
-      final id = row['id'];
-      if (id == null) continue;
-      return ('$id', name, (row['size'] as num?)?.toInt() ?? 0);
+  /// 伺服器 latest 回應 -> 版本：version+build 欄位優先，
+  /// 冇就解析合成 tag（vX.Y.Z+build / 純 semver）。
+  static AppVersion? _latestVersion(Map<String, dynamic> latest) {
+    final version = latest['version'] as String? ?? '';
+    final build = (latest['build'] as num?)?.toInt();
+    if (version.isNotEmpty && build != null) {
+      return AppVersion.tryParse('$version+$build');
     }
-    return null;
+    return AppVersion.tryParse(latest['tag'] as String? ?? '');
   }
 
-  static int? _buildNumber(String version) {
-    final match = _buildPattern.firstMatch(version.trim());
-    return match == null ? null : int.tryParse(match.group(1)!);
+  /// 簽名下載地址只接受同伺服器同 host 嘅 http(s) 地址
+  /// （相對路徑 resolve 返伺服器）；其他一律拒，唔好俾
+  /// 回應帶去第三方/倉庫地址下載。
+  static String? _resolveServerUrl(String serverUrl, Object? raw) {
+    if (raw is! String || raw.trim().isEmpty) return null;
+    final base = Uri.tryParse(serverUrl);
+    final uri = Uri.tryParse(raw.trim());
+    if (base == null || uri == null) return null;
+    final resolved = uri.hasScheme ? uri : base.resolveUri(uri);
+    if (resolved.scheme != 'http' && resolved.scheme != 'https') {
+      return null;
+    }
+    if (resolved.host != base.host) return null;
+    return resolved.toString();
   }
 
   // ---- HTTP ----
@@ -650,10 +679,10 @@ class StoreGate {
       final request =
           await (method == 'GET' ? client.getUrl(uri) : client.postUrl(uri))
               .timeout(timeout);
-      request.headers.set(
-        HttpHeaders.authorizationHeader,
-        'Bearer ${store.syncState.token}',
-      );
+      final token = store.syncState.token.trim();
+      if (loggedIn && token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
       // 逼更新標記：伺服器開咗最低版本檢查嗰陣，冇標記／舊 build
       // 會回 426。標記由 +197 起送出。
       request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
@@ -699,6 +728,67 @@ class StoreGate {
       throw StoreGateException(
         StoreGateFailure.unreachable,
         zh('连不上同步服务器，请检查网络后重试'),
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+/// 更新檢查專用 HTTP（static 路用）：同 StoreGate._request 一樣
+/// 送 build header，token 有先送 Bearer；錯誤一律通用文案。
+class _ServerUpdateCheck {
+  _ServerUpdateCheck(String serverUrl, this.token)
+    : serverUrl = serverUrl.endsWith('/')
+          ? serverUrl.substring(0, serverUrl.length - 1)
+          : serverUrl;
+
+  final String serverUrl;
+  final String token;
+
+  Future<Map<String, dynamic>> getJson(String requestPath) async {
+    final client = HttpClient(context: appSecurityContext);
+    try {
+      final request = await client
+          .getUrl(Uri.parse('$serverUrl$requestPath'))
+          .timeout(_requestTimeout);
+      if (token.trim().isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer ${token.trim()}',
+        );
+      }
+      request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
+      final response = await request.close().timeout(_requestTimeout);
+      final builder = BytesBuilder(copy: false);
+      var total = 0;
+      await for (final chunk in response.timeout(_requestTimeout)) {
+        total += chunk.length;
+        if (total > (1 << 20)) {
+          throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
+        }
+        builder.add(chunk);
+      }
+      final bytes = builder.takeBytes();
+      if (response.statusCode == 426) {
+        throw StoreGateException(
+          StoreGateFailure.updateRequired,
+          zh('需要更新 Hopeapp 至最新版本先可以繼續用'),
+        );
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
+      }
+      final decoded = jsonDecode(utf8.decode(bytes));
+      return decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+    } on StoreGateException {
+      rethrow;
+    } catch (_) {
+      throw StoreGateException(
+        StoreGateFailure.unreachable,
+        zh('检查更新失败，请稍后再试'),
       );
     } finally {
       client.close(force: true);
