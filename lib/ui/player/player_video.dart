@@ -6,9 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../playback_kernel.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import 'audio_artwork.dart';
+import 'avplayer_view.dart';
+import 'exoplayer_view.dart';
 import 'playback_handle.dart';
 
 class PlayerVideo extends StatelessWidget {
@@ -23,16 +26,58 @@ class PlayerVideo extends StatelessWidget {
   final VideoFit fit;
 
   @override
-  Widget build(BuildContext context) => StreamBuilder(
-    stream: player.stream.tracks,
-    initialData: player.state.tracks,
-    builder: (context, snapshot) {
-      final session = handle.session;
-      return session.audio || audioOnly(snapshot.requireData)
-          ? AudioArtwork(drama: session.detail.drama)
-          : _video(context);
-    },
-  );
+  Widget build(BuildContext context) {
+    final session = handle.session;
+    // 原生內核（AVPlayer/ExoPlayer，當前集）：原生 platform view，
+    // videoFit 裁切同 mpv 路徑共用同一套 OverflowBox 邏輯。
+    if (session.kernelKind != PlaybackKernel.mpv &&
+        identical(player, session.player)) {
+      if (session.audio) return AudioArtwork(drama: session.detail.drama);
+      return _nativeVideo(context);
+    }
+    return StreamBuilder(
+      stream: player.stream.tracks,
+      initialData: player.state.tracks,
+      builder: (context, snapshot) {
+        return session.audio || audioOnly(snapshot.requireData)
+            ? AudioArtwork(drama: session.detail.drama)
+            : _video(context);
+      },
+    );
+  }
+
+  Widget _nativeVideo(BuildContext context) {
+    final session = handle.session;
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return ColoredBox(
+      color: Colors.black,
+      child: StreamBuilder(
+        stream: session.kernelStream,
+        initialData: session.kernelState,
+        builder: (context, snapshot) => LayoutBuilder(
+          builder: (context, constraints) {
+            final box = constraints.biggest;
+            final source = snapshot.data?.videoSize ?? session.videoSize;
+            final size = source == null || !box.isFinite || box.isEmpty
+                ? box
+                : fit.size(box, source, ratio);
+            return ClipRect(
+              child: OverflowBox(
+                minWidth: size.width,
+                maxWidth: size.width,
+                minHeight: size.height,
+                maxHeight: size.height,
+                child: switch (session.kernelKind) {
+                  PlaybackKernel.exoplayer => const ExoPlayerView(),
+                  _ => const AvPlayerView(),
+                },
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 
   Widget _video(BuildContext context) {
     final controller = handle.video(player);

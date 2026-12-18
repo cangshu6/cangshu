@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
 import '../../local_store.dart';
@@ -69,7 +68,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _Panel.quality: LayerLink(),
     _Panel.fit: LayerLink(),
   };
-  Player? _bound;
+  Object? _bound;
   Timer? _hideTimer;
   Timer? _tapTimer;
   Timer? _streakTimer;
@@ -168,7 +167,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       _session.setForeground(playerVisible(state));
 
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) {
       _refresh();
       return;
@@ -178,7 +177,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = player.stream;
+    final stream = _session.kernelStreams;
     _subscriptions.add(
       stream.position.listen((position) {
         final target = _seekTarget;
@@ -309,7 +308,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   void _startStreak(int side) {
-    final duration = _session.player.state.duration;
+    final duration = _session.kernelState.duration;
     if (!_session.ready || duration <= Duration.zero) return;
     _streak = side;
     _streakTaps = 0;
@@ -338,7 +337,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _streakTimer?.cancel();
     final steps = _streak;
     _streak = 0;
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (steps == 0 || !_session.ready || state.duration <= Duration.zero) {
       return;
     }
@@ -350,7 +349,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   void _seekBy(Duration offset) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (!_session.ready || state.duration <= Duration.zero) return;
     final target = (state.position.inMilliseconds + offset.inMilliseconds)
         .clamp(0, state.duration.inMilliseconds);
@@ -505,7 +504,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       fit: StackFit.expand,
       children: [
         PlayerVideo(
-          key: ValueKey(session.player),
+          key: ValueKey(session.kernelBinding),
           handle: widget.handle,
           player: session.player,
           fit: session.videoFit,
@@ -718,6 +717,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const Spacer(),
+              if (_session.airPlayAvailable)
+                _icon(
+                  Icons.airplay_rounded,
+                  'AirPlay',
+                  () => unawaited(_session.showAirPlayPicker()),
+                ),
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(Icons.picture_in_picture_alt_rounded, '小窗', onMiniWindow),
               _icon(Icons.settings_rounded, zh('播放设置'), _openSettings),
@@ -875,6 +880,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
               const SizedBox(width: 4),
               if (session.danmakuSupported) _danmakuButton(context),
+              if (_session.airPlayAvailable)
+                _icon(
+                  Icons.airplay_rounded,
+                  'AirPlay',
+                  () => unawaited(_session.showAirPlayPicker()),
+                ),
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(Icons.picture_in_picture_alt_rounded, '小窗', onMiniWindow),
               _icon(
@@ -1019,10 +1030,10 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   Widget _clock(double fontSize) => PlaybackProgressBuilder(
-    player: _session.player,
+    streams: _session.kernelStreams,
     active: _visible || _pinned,
     builder: (context) {
-      final state = _session.player.state;
+      final state = _session.kernelState;
       final position = _seekValue != null
           ? Duration(milliseconds: _seekValue!.round())
           : state.position;
@@ -1095,14 +1106,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _progress(BuildContext context, {required double thumb}) =>
       PlaybackProgressBuilder(
-        player: _session.player,
+        streams: _session.kernelStreams,
         active: _visible || _pinned,
         builder: (context) => _progressBar(context, thumb: thumb),
       );
 
   Widget _progressBar(BuildContext context, {required double thumb}) {
     final session = _session;
-    final state = session.player.state;
+    final state = session.kernelState;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
     final max = duration.inMilliseconds > 0
@@ -1168,9 +1179,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   Widget _thinProgress(BuildContext context) => PlaybackProgressBuilder(
-    player: _session.player,
+    streams: _session.kernelStreams,
     builder: (context) {
-      final state = _session.player.state;
+      final state = _session.kernelState;
       final duration = state.duration.inMilliseconds;
       return LinearProgressIndicator(
         value: duration > 0 ? state.position.inMilliseconds / duration : 0,

@@ -78,6 +78,7 @@ type ModuleManifest struct {
 	BrowserFingerprint bool                 `json:"browserFingerprint"`
 	CoverAlign         string               `json:"coverAlign"`
 	ImageDecrypt       *ImageDecrypt        `json:"imageDecrypt"`
+	CoverDecrypt       *coverDecryptDecl    `json:"coverDecrypt"`
 	Media              *manifestMedia       `json:"media"`
 	AuthURL            string               `json:"authUrl"`
 	LibraryKinds       []LibraryKind        `json:"libraryKinds"`

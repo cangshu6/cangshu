@@ -27,6 +27,7 @@ import '../widgets/group_card.dart';
 import 'appearance_settings.dart';
 import 'backup_actions.dart';
 import 'boss_key_tile.dart';
+import 'kernel_priority_tile.dart';
 import 'diary_view.dart';
 import 'settings_rows.dart';
 import 'sync_account_view.dart';
@@ -219,6 +220,12 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
+          KernelPriorityTile(
+            value: preferences.kernelPriority,
+            onChanged: (priority) => savePreferences(
+              preferences.copyWith(kernelPriority: priority),
+            ),
+          ),
           ValueTile<TelevisionDecoder>(
             title: '解码方式',
             subtitle: '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效',

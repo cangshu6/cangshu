@@ -77,6 +77,7 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    registerAvPlayerPlugin(registry: flutterViewController)
     mediaControls = MediaControls(messenger: flutterViewController.engine.binaryMessenger)
     let channel = FlutterMethodChannel(
       name: "duanju/device", binaryMessenger: flutterViewController.engine.binaryMessenger)

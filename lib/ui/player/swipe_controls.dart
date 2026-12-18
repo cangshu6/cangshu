@@ -53,14 +53,14 @@ class _SwipeControlsState extends State<SwipeControls> {
     _episodeCancel();
   }
 
-  int get _duration => _session.player.state.duration.inMilliseconds;
+  int get _duration => _session.kernelState.duration.inMilliseconds;
 
   int get _seekTarget => (_seekFrom! + _seekOffset).round().clamp(0, _duration);
 
   void _seekStart(DragStartDetails _) {
     if (!_session.ready || _duration <= 0) return;
     setState(() {
-      _seekFrom = _session.player.state.position.inMilliseconds;
+      _seekFrom = _session.kernelState.position.inMilliseconds;
       _seekOffset = 0;
     });
   }
@@ -239,7 +239,7 @@ class _SwipeControlsState extends State<SwipeControls> {
       text: formatClock(Duration(milliseconds: _seekTarget)),
       children: [
         TextSpan(
-          text: ' / ${formatClock(_session.player.state.duration)}',
+          text: ' / ${formatClock(_session.kernelState.duration)}',
           style: TextStyle(color: Colors.white.withValues(alpha: .6)),
         ),
       ],

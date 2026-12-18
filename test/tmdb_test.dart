@@ -98,6 +98,40 @@ void main() {
       expect(decrypt!.limit, 100);
     });
 
+    test('aes declarations and synonyms', () {
+      final ecb = ImageDecrypt.fromJsonOrNull({
+        'algorithm': 'aes128ecb',
+        'key': '30313233343536373839616263646566',
+        'keyEncoding': 'hex',
+      });
+      expect(ecb?.algorithm, 'aes-128-ecb');
+      final ecbSynonym = ImageDecrypt.fromJsonOrNull({
+        'type': 'aes-ecb',
+        'key': '30313233343536373839616263646566',
+        'keyEncoding': 'hex',
+        'padding': 'none',
+      });
+      expect(ecbSynonym?.algorithm, 'aes-ecb');
+      expect(ecbSynonym?.padding, 'none');
+      final cbc = ImageDecrypt.fromJsonOrNull({
+        'algorithm': 'aes-128-cbc',
+        'key': '30313233343536373839616263646566',
+        'keyEncoding': 'hex',
+        'iv': '66656463626139383736353433323130',
+        'ivEncoding': 'hex',
+        'padding': 'pkcs7',
+      });
+      expect(cbc?.algorithm, 'aes-cbc');
+      expect(cbc?.iv, '66656463626139383736353433323130');
+      expect(
+        ImageDecrypt.fromJsonOrNull({
+          'algorithm': 'aes-cbc',
+          'key': '30313233343536373839616263646566',
+        }),
+        isNull,
+      );
+    });
+
     test('undeclared or invalid stays null', () {
       expect(ImageDecrypt.fromJsonOrNull(null), isNull);
       expect(

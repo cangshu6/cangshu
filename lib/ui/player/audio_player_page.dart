@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../local_store.dart';
 import '../../models.dart';
@@ -46,7 +45,7 @@ class AudioPlayerPage extends StatefulWidget {
 class _AudioPlayerPageState extends State<AudioPlayerPage>
     with WidgetsBindingObserver {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
-  Player? _bound;
+  Object? _bound;
   double? _seekValue;
 
   PlaybackSession get _session => widget.handle.session;
@@ -79,14 +78,14 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       _session.setForeground(playerVisible(state));
 
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) return;
     _bound = player;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = player.stream;
+    final stream = _session.kernelStreams;
     for (final changes in [stream.duration, stream.buffering, stream.playing]) {
       _subscriptions.add(changes.listen((_) => _refresh()));
     }
@@ -117,7 +116,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   }
 
   void _seekBy(Duration offset) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (!_session.ready || state.duration <= Duration.zero) return;
     final target = state.position + offset;
     unawaited(
@@ -460,7 +459,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       _info(),
       const SizedBox(height: 20),
       PlaybackProgressBuilder(
-        player: _session.player,
+        streams: _session.kernelStreams,
         builder: (context) => _progress(),
       ),
       const SizedBox(height: 16),
@@ -523,7 +522,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
 
   Widget _progress() {
     final session = _session;
-    final state = session.player.state;
+    final state = session.kernelState;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
     final max = duration.inMilliseconds > 0

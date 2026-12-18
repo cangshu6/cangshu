@@ -280,31 +280,56 @@ class ModuleDetailAction {
   }
 }
 
-/// 模組 manifest 申報的圖片解密（imageDecrypt）：核心封面
-/// 下載後頭 limit bytes XOR 解密；未申報 null 照舊。
+/// 模組 manifest 申報的圖片解密（imageDecrypt／coverDecrypt
+/// 映射）：核心封面下載後按 algorithm 解密（xor 頭 limit bytes；
+/// aes-128-ecb／aes-ecb／aes-cbc 全圖或頭 limit bytes，limit
+/// 須為 16 倍數）；未申報 null 照舊。同義詞 aes128ecb 正規化為
+/// aes-128-ecb、aes-128-cbc 併入 aes-cbc，type 是 algorithm 別名。
 class ImageDecrypt {
   const ImageDecrypt({
     required this.algorithm,
     required this.key,
     this.keyEncoding = 'utf8',
     this.limit = 0,
+    this.iv = '',
+    this.ivEncoding = '',
+    this.padding = '',
   });
   final String algorithm;
   final String key;
   final String keyEncoding;
   final int limit;
+  final String iv;
+  final String ivEncoding;
+  final String padding;
 
   static ImageDecrypt? fromJsonOrNull(Object? value) {
     if (value is! Map) return null;
     final json = Map<String, dynamic>.from(value);
-    final algorithm = '${json['algorithm'] ?? ''}'.trim().toLowerCase();
+    final raw = '${json['algorithm'] ?? json['type'] ?? ''}'
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[-_ ]'), '');
+    final algorithm = switch (raw) {
+      'xor' => 'xor',
+      'aes128ecb' => 'aes-128-ecb',
+      'aesecb' => 'aes-ecb',
+      'aescbc' || 'aes128cbc' => 'aes-cbc',
+      _ => '',
+    };
     final key = '${json['key'] ?? ''}';
-    if (algorithm != 'xor' || key.isEmpty) return null;
+    final iv = '${json['iv'] ?? ''}';
+    if (algorithm.isEmpty || key.isEmpty) return null;
+    if (algorithm == 'aes-cbc' && iv.isEmpty) return null;
+    final keyEncoding = '${json['keyEncoding'] ?? 'utf8'}';
     return ImageDecrypt(
       algorithm: algorithm,
       key: key,
-      keyEncoding: '${json['keyEncoding'] ?? 'utf8'}',
+      keyEncoding: keyEncoding,
       limit: json['limit'] is num ? (json['limit'] as num).toInt() : 0,
+      iv: iv,
+      ivEncoding: '${json['ivEncoding'] ?? keyEncoding}',
+      padding: '${json['padding'] ?? ''}',
     );
   }
 }
@@ -797,6 +822,7 @@ class Drama {
     if (isComicKind || (kind.isEmpty && site.comic)) return '话';
     return '集';
   }
+
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
   // seriesTitle 係系列名（唔帶季數後綴），合併卡用佢做標題。
@@ -1477,6 +1503,7 @@ class DownloadJob {
     final unit = drama.episodeUnit;
     return unit == '集' && comic ? '话' : unit;
   }
+
   final String id;
   final Drama drama;
   final Episode episode;

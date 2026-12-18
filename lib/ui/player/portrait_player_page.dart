@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../local_store.dart';
 import '../../models.dart';
@@ -62,7 +61,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     with WidgetsBindingObserver {
   late final _pages = PageController(initialPage: _session.index);
   final List<StreamSubscription<dynamic>> _subscriptions = [];
-  Player? _bound;
+  Object? _bound;
   Timer? _hintTimer;
   String _hint = '';
   bool _scrolling = false;
@@ -153,14 +152,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       _session.setForeground(playerVisible(state));
 
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) return;
     _bound = player;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = player.stream;
+    final stream = _session.kernelStreams;
     _subscriptions.add(
       stream.position.listen((position) {
         final target = _seekTarget;
@@ -1032,7 +1031,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         text: formatClock(Duration(milliseconds: value.round())),
         children: [
           TextSpan(
-            text: ' / ${formatClock(_session.player.state.duration)}',
+            text: ' / ${formatClock(_session.kernelState.duration)}',
             style: TextStyle(color: Colors.white.withValues(alpha: .6)),
           ),
         ],
@@ -1047,7 +1046,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   );
 
   void _seekBy(Duration offset) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (!_session.ready || state.duration <= Duration.zero) return;
     final target = (state.position.inMilliseconds + offset.inMilliseconds)
         .clamp(0, state.duration.inMilliseconds);
@@ -1094,14 +1093,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   }
 
   Widget _progress(BuildContext context) => PlaybackProgressBuilder(
-    player: _session.player,
+    streams: _session.kernelStreams,
     active: _chromeShown,
     builder: _progressBar,
   );
 
   Widget _progressBar(BuildContext context) {
     final session = _session;
-    final state = session.player.state;
+    final state = session.kernelState;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
     final max = duration.inMilliseconds > 0

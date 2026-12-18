@@ -266,28 +266,30 @@ class PlaybackSettingsList extends StatelessWidget {
               ],
             ),
           ],
-          const SizedBox(height: 18),
-          Text(zh('音画同步'), style: label),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final ms in audioDelayOptions)
-                _Choice(
-                  label: ms == 0
-                      ? zh('0 秒')
-                      : '${ms > 0 ? '+' : '-'}${(ms.abs() / 1000).toStringAsFixed(1)} ${zh('秒')}',
-                  selected: ms == session.audioDelayMs,
-                  onSelected: () => _change(() => session.setAudioDelay(ms)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            zh('声音慢于画面调负数，快于画面调正数；蓝牙耳机延迟通常调负数。'),
-            style: TextStyle(fontSize: 12, color: label.color),
-          ),
+          if (session.audioDelaySupported) ...[
+            const SizedBox(height: 18),
+            Text(zh('音画同步'), style: label),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final ms in audioDelayOptions)
+                  _Choice(
+                    label: ms == 0
+                        ? zh('0 秒')
+                        : '${ms > 0 ? '+' : '-'}${(ms.abs() / 1000).toStringAsFixed(1)} ${zh('秒')}',
+                    selected: ms == session.audioDelayMs,
+                    onSelected: () => _change(() => session.setAudioDelay(ms)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              zh('声音慢于画面调负数，快于画面调正数；蓝牙耳机延迟通常调负数。'),
+              style: TextStyle(fontSize: 12, color: label.color),
+            ),
+          ],
           if (!session.audio) ...[
             const SizedBox(height: 18),
             Text(zh('画面比例'), style: label),

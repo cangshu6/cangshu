@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
 import '../../local_store.dart';
@@ -12,6 +11,7 @@ import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../recommend/feed_overlay.dart';
 import 'danmaku_overlay.dart';
+import 'mini_player.dart' show playerVisible;
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_surface.dart';
@@ -39,14 +39,15 @@ class FeedPlayerPage extends StatefulWidget {
   State<FeedPlayerPage> createState() => _FeedPlayerPageState();
 }
 
-class _FeedPlayerPageState extends State<FeedPlayerPage> {
+class _FeedPlayerPageState extends State<FeedPlayerPage>
+    with WidgetsBindingObserver {
   /// 全屏是窗口 / 设备级状态，换一部剧不该退回竖屏，所以放在类上；
   /// [_live] 用来判断最后一屏离开时才复原方向。
   static bool _fullscreen = false;
   static int _live = 0;
 
   final List<StreamSubscription<dynamic>> _subscriptions = [];
-  Player? _bound;
+  Object? _bound;
   int _sheets = 0;
 
   PlaybackSession get _session => widget.handle.session;
@@ -55,6 +56,7 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
   void initState() {
     super.initState();
     _live++;
+    WidgetsBinding.instance.addObserver(this);
     if (_fullscreen) unawaited(_applyFullscreen(true));
     _session.addListener(_changed);
     _bind();
@@ -63,6 +65,7 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
   @override
   void dispose() {
     _live--;
+    WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
@@ -74,15 +77,21 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      // 同其他播放頁一致：切背景按 backgroundPlayback 設定停/續播，
+      // 唔好原生核喺背景繼續出聲。
+      _session.setForeground(playerVisible(state));
+
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) return;
     _bound = player;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = player.stream;
+    final stream = _session.kernelStreams;
     for (final changes in [stream.playing, stream.duration, stream.buffering]) {
       _subscriptions.add(changes.listen((_) => _changed()));
     }
@@ -127,10 +136,8 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
     DramaSeason? picked;
     await _sheet(
       fitContent: true,
-      (_) => SeasonSheet(
-        session: _session,
-        onSeason: (season) => picked = season,
-      ),
+      (_) =>
+          SeasonSheet(session: _session, onSeason: (season) => picked = season),
     );
     if (!mounted) return;
     if (picked case final season?) {
@@ -212,7 +219,7 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
           children: [
             if (session.ready)
               PlayerVideo(
-                key: ValueKey(session.player),
+                key: ValueKey(session.kernelBinding),
                 handle: widget.handle,
                 player: session.player,
                 fit: session.videoFit,
@@ -232,18 +239,18 @@ class _FeedPlayerPageState extends State<FeedPlayerPage> {
               const IgnorePointer(child: ColoredBox(color: Colors.black38)),
             if (session.error == null)
               PlaybackProgressBuilder(
-                player: session.player,
+                streams: session.kernelStreams,
                 builder: (context) => FeedOverlay(
-                  position: session.player.state.position,
-                  duration: session.player.state.duration,
-                  buffer: session.player.state.buffer,
+                  position: session.kernelState.position,
+                  duration: session.kernelState.duration,
+                  buffer: session.kernelState.buffer,
                   title: zhContent(drama.title),
                   episodeText: zh(
                     '第 ${session.episode.number} 集 · 共 ${session.detail.episodes.length} 集',
                   ),
                   description: drama.description,
                   sourceName: SourceSite.byId(drama.source).name,
-                  playing: session.player.state.playing,
+                  playing: session.kernelState.playing,
                   enabled: session.ready,
                   following: widget.store.following(drama.id) != null,
                   danmakuEnabled: session.danmakuEnabled,

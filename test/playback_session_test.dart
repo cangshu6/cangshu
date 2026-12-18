@@ -4,6 +4,7 @@ import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/playback_session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -109,6 +110,12 @@ Future<void> _settle(FakePlayer player) async {
 }
 
 void main() {
+  // 呢套係 mpv 行為測試（FakePlayer）：固定 mpv-only 平台，
+  // 唔好俾 test 預設 Android 嘅 ExoPlayer 預設核干擾。
+  // Exo 揀核/回退/handle 由 playback_kernel_test 覆蓋。
+  setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.windows);
+  tearDown(() => debugDefaultTargetPlatformOverride = null);
+
   test('blocked words saved elsewhere reach the playing session', () async {
     final store = await openStore();
     final (session, _) = await _open(_PlaybackRepository(), store);

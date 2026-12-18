@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
@@ -59,7 +58,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _options = <FocusNode>[];
   final _links = {for (final menu in _Menu.values) menu: LayerLink()};
   StreamSubscription<bool>? _playing;
-  Player? _bound;
+  Object? _bound;
   Timer? _hideTimer;
   Timer? _seekCommit;
   Timer? _seekDisplay;
@@ -117,11 +116,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   void _changed() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (!identical(player, _bound)) {
       _bound = player;
       unawaited(_playing?.cancel());
-      _playing = player.stream.playing.listen((playing) {
+      _playing = _session.kernelStreams.playing.listen((playing) {
         if (!mounted) return;
         if (playing) {
           _scheduleHide();
@@ -151,7 +150,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (!mounted ||
           !_visible ||
           _menu != null ||
-          !_session.player.state.playing ||
+          !_session.kernelState.playing ||
           _session.error != null) {
         return;
       }
@@ -183,7 +182,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   }
 
   void _step(int seconds) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     final duration = state.duration;
     if (!_session.ready || duration <= Duration.zero) return;
     if (!(_seekCommit?.isActive ?? false)) {
@@ -332,9 +331,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         if (down) _session.togglePlayback();
         return KeyEventResult.handled;
       case LogicalKeyboardKey.mediaPlay || LogicalKeyboardKey.mediaPause:
-        if (down &&
-            _session.player.state.playing !=
-                (key == LogicalKeyboardKey.mediaPlay)) {
+        if (down && _session.paused == (key == LogicalKeyboardKey.mediaPlay)) {
           _session.togglePlayback();
         }
         return KeyEventResult.handled;
@@ -440,7 +437,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   fit: StackFit.expand,
                   children: [
                     PlayerVideo(
-                      key: ValueKey(_session.player),
+                      key: ValueKey(_session.kernelBinding),
                       handle: widget.handle,
                       player: _session.player,
                       fit: _session.videoFit,
@@ -503,7 +500,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   Widget _controls(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final playing = _session.player.state.playing;
+    final playing = _session.kernelState.playing;
     final menu = _menu;
     final preferences = _session.preferences;
     return Stack(
@@ -641,9 +638,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     return Align(
       alignment: const Alignment(0, -.07),
       child: PlayerGlassIconPill(
-        icon: forward
-            ? Icons.fast_forward_rounded
-            : Icons.fast_rewind_rounded,
+        icon: forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
         label: zh('${forward ? '快进' : '快退'} ${_seekOffset.abs()} 秒'),
         height: 48,
         iconSize: 24,
@@ -661,7 +656,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         bottom: bottom,
         height: 28,
         child: PlaybackProgressBuilder(
-          player: _session.player,
+          streams: _session.kernelStreams,
           active: !focusable || _visible,
           builder: (context) => ListenableBuilder(
             listenable: _bar,
@@ -675,7 +670,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   Widget _progressRow({required bool focused, required bool focusable}) {
     final colors = Theme.of(context).colorScheme;
-    final state = _session.player.state;
+    final state = _session.kernelState;
     final duration = state.duration;
     final total = duration.inMilliseconds;
     final position = _seekTarget ?? state.position;
@@ -948,7 +943,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final selected = _selected(menu);
     String label(Object value) => switch (menu) {
       _Menu.speed => '${value}x',
-      _Menu.quality => value == 0 ? zh('自动') : _session.qualityText(value as int),
+      _Menu.quality =>
+        value == 0 ? zh('自动') : _session.qualityText(value as int),
       _Menu.fit => zh((value as VideoFit).label),
     };
     return Container(

@@ -16,6 +16,15 @@ const danmakuColors = [
   0xFF8CF08C,
 ];
 
+/// 播放內核優先：失敗自動回退另一個內核。
+/// 存檔用 .name；舊檔得 avplayerFirst/mpvFirst，照讀。
+/// 預設值 avplayerFirst 係跨平台存檔預設：實際排序由 orderedKernels
+/// 決定——優先內核唔喺平台申報表時用申報順序第一個，所以 Android
+/// 新裝/舊檔（avplayerFirst）實際 ExoPlayer 優先，iOS/macOS AVPlayer
+/// 優先，唔使按平台改預設值、同步過嚟嘅值亦唔會揀到唔存在嘅內核。
+/// 平台得一個內核時設定頁唔顯示，呢個值照同步、唔影響播放。
+enum KernelPriority { avplayerFirst, exoplayerFirst, mpvFirst }
+
 enum TelevisionDecoder {
   optimized,
   hardware,
@@ -142,6 +151,7 @@ class PlaybackPreferences {
     this.backgroundPlayback = false,
     this.videoFit = VideoFit.auto,
     this.adBlock = true,
+    this.kernelPriority = KernelPriority.avplayerFirst,
   });
 
   final double speed;
@@ -181,6 +191,7 @@ class PlaybackPreferences {
   final bool backgroundPlayback;
   final VideoFit videoFit;
   final bool adBlock;
+  final KernelPriority kernelPriority;
 
   bool preopens({required bool television}) => preopen ?? !television;
 
@@ -219,6 +230,7 @@ class PlaybackPreferences {
     bool? backgroundPlayback,
     VideoFit? videoFit,
     bool? adBlock,
+    KernelPriority? kernelPriority,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -254,6 +266,7 @@ class PlaybackPreferences {
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
     videoFit: videoFit ?? this.videoFit,
     adBlock: adBlock ?? this.adBlock,
+    kernelPriority: kernelPriority ?? this.kernelPriority,
   );
 
   Map<String, dynamic> toJson() => {
@@ -291,6 +304,7 @@ class PlaybackPreferences {
     'backgroundPlayback': backgroundPlayback,
     'videoFit': videoFit.name,
     'adBlock': adBlock,
+    'kernelPriority': kernelPriority.name,
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -362,6 +376,9 @@ class PlaybackPreferences {
       backgroundPlayback: value['backgroundPlayback'] as bool? ?? false,
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       adBlock: value['adBlock'] as bool? ?? true,
+      kernelPriority:
+          KernelPriority.values.asNameMap()[value['kernelPriority']] ??
+          KernelPriority.avplayerFirst,
     );
   }
 }

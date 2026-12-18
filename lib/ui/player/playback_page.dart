@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
 import '../../local_store.dart';
@@ -49,7 +48,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   MediaQueryData? _media;
   bool _shown = false;
   bool _locked = false;
-  Player? _bound;
+  Object? _bound;
   StreamSubscription<bool>? _playing;
 
   PlaybackSession get _session => widget.handle.session;
@@ -116,18 +115,29 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) return;
     _bound = player;
     unawaited(_playing?.cancel());
-    _playing = player.stream.playing.listen((_) => _sync());
+    _playing = _session.kernelStreams.playing.listen((_) => _sync());
   }
 
   void _sync() {
     if (!mounted) return;
     final session = _session;
-    final playing = session.player.state.playing;
+    final playing = session.kernelState.playing;
+    final avPlayer = session.airPlayAvailable;
+    // 無條件通知：回退去 mpv 嗰陣要熄返 AV 自動 PiP。
+    session.setAutoPictureInPicture(
+      avPlayer &&
+          playing &&
+          !widget.feed &&
+          !_television &&
+          !_audio &&
+          widget.store.playbackPreferences.autoPictureInPicture,
+    );
     final iosVideo =
+        !avPlayer &&
         Platform.isIOS &&
         !session.audio &&
         (session.ready && session.aspectKnown || _pip.active);
@@ -171,9 +181,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   void _action(String action) {
     switch (action) {
       case 'play':
-        if (!_session.player.state.playing) _session.togglePlayback();
+        if (_session.paused) _session.togglePlayback();
       case 'pause':
-        if (_session.player.state.playing) _session.togglePlayback();
+        if (!_session.paused) _session.togglePlayback();
       case 'toggle':
         _session.togglePlayback();
       case 'previous':
@@ -186,6 +196,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Future<void> _enterMini() async {
     _closeRoutesAbove();
     _session.setLocked(false);
+    if (_session.airPlayAvailable) {
+      await _session.startSystemPictureInPicture();
+      return;
+    }
     await _pip.enter(_session.aspectRatio, frame: widget.store.miniWindow);
   }
 

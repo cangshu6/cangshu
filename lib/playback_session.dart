@@ -14,6 +14,7 @@ import 'follow_state.dart';
 import 'local_store.dart';
 import 'media_controls.dart';
 import 'models.dart';
+import 'playback_kernel.dart';
 import 'playback_loader.dart';
 import 'playback_preferences.dart';
 import 'playback_preloader.dart';
@@ -98,6 +99,7 @@ class PlaybackSession extends ChangeNotifier {
     _danmakuEnabled = preferences.danmaku;
     _videoFit = preferences.videoFit;
     _unmutedVolume = store.playerVolume.clamp(1.0, 100.0);
+    _volume = _unmutedVolume;
     unawaited(_player.setVolume(_unmutedVolume));
     _loader = PlaybackLoader(repository);
     _preloader = PlaybackPreloader(repository)..addListener(_prime);
@@ -108,6 +110,24 @@ class PlaybackSession extends ChangeNotifier {
     store.addListener(_accessChanged);
     store.addListener(_syncDanmakuOptions);
     store.addListener(_syncMedia);
+    // 原生內核 handle 按平台申報建立（iOS/macOS AVPlayer、Android
+    // ExoPlayer），訂閱跟 session 一世，_bind（mpv standby swap）
+    // 唔可以掂佢哋，dispose 先一齊釋放。
+    for (final kernel in availablePlaybackKernels()) {
+      final PlaybackKernelHandle? handle = switch (kernel) {
+        PlaybackKernel.avplayer => AvPlayerKernelHandle(),
+        PlaybackKernel.exoplayer => ExoPlayerKernelHandle(),
+        PlaybackKernel.mpv => null,
+      };
+      if (handle == null) continue;
+      _nativeHandles[kernel] = handle;
+      _nativeSubscriptions.addAll([
+        handle.stream.listen((state) => _nativeStateChanged(kernel, state)),
+        handle.errors.listen((error) {
+          if (_kernelKind == kernel) _kernelError(error);
+        }),
+      ]);
+    }
     _bind();
     _saveTimer = Timer.periodic(
       const Duration(seconds: 5),
@@ -116,14 +136,18 @@ class PlaybackSession extends ChangeNotifier {
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_closed || !_acceptErrors || _loading || _error != null) return;
       if (_health.stalled(
-        position: player.state.position,
-        playing: player.state.playing && _playIntent,
+        position: kernelState.position,
+        // 原生核 buffering 時 playing=false；唔包埋 buffering 嘅話
+        // 中途卡 buffering 永遠唔觸發停滯恢復（mpv playing 唔會咁）。
+        playing: (kernelState.playing || kernelState.buffering) && _playIntent,
         foreground: _foreground,
         now: DateTime.now(),
       )) {
         DiaryService.add(
-          zh('[Play] 停滞检测 位置=${player.state.position.inSeconds}s '
-              '播放=${player.state.playing} 缓冲=${player.state.buffering}'),
+          zh(
+            '[Play] 停滞检测 位置=${kernelState.position.inSeconds}s '
+            '播放=${kernelState.playing} 缓冲=${kernelState.buffering}',
+          ),
         );
         unawaited(_recover('position_stalled_20s'));
       }
@@ -131,6 +155,10 @@ class PlaybackSession extends ChangeNotifier {
     unawaited(play(index, position: position, playWhenReady: autoplay));
   }
 
+  /// 只重綁 mpv Player 訂閱（standby swap 換 Player 時用）。
+  /// 原生內核 handle／訂閱同 kernel streams 係 session 級，
+  /// 唔可以喺呢度取消、dispose 或 close——舊版咁做令 constructor
+  /// 建完 AVPlayer handle 即被殺、kernel stream 即 close。
   void _bind() {
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
@@ -138,8 +166,8 @@ class PlaybackSession extends ChangeNotifier {
     _subscriptions.clear();
     final size = videoDisplaySize(player.state.videoParams);
     if (size != null) _videoSize = size;
-    if (audioOnly(player.state.tracks)) _audioDetected = true;
-    _buffering(player.state.buffering);
+    _audioDetected = audioOnly(player.state.tracks);
+    _buffering(kernelState.buffering);
     final stream = player.stream;
     _subscriptions.addAll([
       stream.error.listen(_playerError),
@@ -194,7 +222,7 @@ class PlaybackSession extends ChangeNotifier {
   DateTime? _speedResumeDeadline;
 
   void _holdNetworkSpeed() {
-    _speedResumeAt = player.state.position;
+    _speedResumeAt = kernelState.position;
     _speedResumeDeadline = DateTime.now().add(const Duration(seconds: 15));
   }
 
@@ -202,11 +230,12 @@ class PlaybackSession extends ChangeNotifier {
   String _videoOutputSession = '';
 
   Future<void> _logVideoOutput(VideoParams parameters) async {
+    if (_kernelKind != PlaybackKernel.mpv) return;
     final platform = player.platform;
     if (parameters.pixelformat == null || platform is! NativePlayer) return;
-    if (!player.state.playing ||
-        player.state.buffering ||
-        player.state.position < const Duration(seconds: 2)) {
+    if (!kernelState.playing ||
+        kernelState.buffering ||
+        kernelState.position < const Duration(seconds: 2)) {
       return;
     }
     final session = _plan?.session ?? '';
@@ -236,6 +265,23 @@ class PlaybackSession extends ChangeNotifier {
   DramaDetail detail;
   Player _player;
   Player? _standby;
+  final Map<PlaybackKernel, PlaybackKernelHandle> _nativeHandles = {};
+  PlaybackKernel _kernelKind = PlaybackKernel.mpv;
+  final _fallback = KernelFallback();
+  final _kernelStates = StreamController<KernelState>.broadcast();
+  final _kernelErrors = StreamController<String>.broadcast();
+  late final KernelStreams _kernelStreams = KernelStreams(
+    _kernelStates.stream,
+    _kernelErrors.stream,
+  );
+  final List<StreamSubscription<dynamic>> _nativeSubscriptions = [];
+  Timer? _noPictureTimer;
+  bool _nativeCompletedHandled = false;
+  // 原生核 open 完成前唔收 state：舊集/舊核嘅 stale state（尤其
+  // completed）唔可以當新集事件，否則會跳集/誤觸發 recovery。
+  bool _nativeOpen = false;
+  bool _nativePlaying = false;
+  bool _nativeBuffering = false;
   late final DanmakuController danmaku;
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
@@ -312,8 +358,303 @@ class PlaybackSession extends ChangeNotifier {
   VideoFit _videoFit = VideoFit.auto;
   double _resumePosition = 0;
   double _unmutedVolume = 100;
+  // 用戶而家揀嘅音量（含靜音 0）：原生核 state 係 ticker 回報，
+  // 快速連撳/回退嗰陣唔可以靠 stale state，session 自己記住。
+  double _volume = 100;
 
   Player get player => _player;
+
+  /// 目前用緊邊個內核（UI 出原生 platform view 定 mpv Video）。
+  PlaybackKernel get kernelKind => _kernelKind;
+
+  /// 當前原生內核 handle；mpv 時 null。派發一律經呢度，
+  /// 唔再逐處寫二元判斷，加內核唔使改派發。
+  PlaybackKernelHandle? get _nativeHandle => _nativeHandles[_kernelKind];
+
+  AvPlayerKernelHandle? get _av =>
+      _nativeHandles[PlaybackKernel.avplayer] as AvPlayerKernelHandle?;
+
+  /// 統一播放狀態，UI/session 只讀呢個，唔直接讀 media_kit state。
+  KernelState get kernelState => _nativeHandle?.state ?? _mpvState(player);
+
+  Stream<KernelState> get kernelStream => _kernelStates.stream;
+  KernelStreams get kernelStreams => _kernelStreams;
+
+  /// UI bind 身份：換內核/換 mpv Player（standby swap）時改變。
+  Object get kernelBinding => _nativeHandle ?? player;
+
+  KernelState _mpvState(Player target) => KernelState(
+    position: target.state.position,
+    duration: target.state.duration,
+    buffer: target.state.buffer,
+    playing: target.state.playing,
+    buffering: target.state.buffering,
+    completed: target.state.completed,
+    volume: target.state.volume,
+    rate: target.state.rate,
+    videoSize: videoDisplaySize(target.state.videoParams),
+  );
+
+  void _emitKernelState() {
+    if (!_closed && !_kernelStates.isClosed) {
+      _kernelStates.add(kernelState);
+    }
+  }
+
+  // 內核命令派發：原生內核行 channel handle，mpv 行 media_kit。
+  Future<void> _kPause() => _nativeHandle?.pause() ?? player.pause();
+  Future<void> _kPlay() => _nativeHandle?.play() ?? player.play();
+  Future<void> _kPlayOrPause() {
+    final handle = _nativeHandle;
+    if (handle == null) {
+      return _playIntent ? player.play() : player.pause();
+    }
+    return _playIntent ? handle.play() : handle.pause();
+  }
+
+  Future<void> _kSeek(Duration target) =>
+      _nativeHandle?.seek(target) ?? player.seek(target);
+
+  /// 停晒所有內核（換集/回退前唔好留舊核出聲出畫）。
+  Future<void> _kStop() async {
+    for (final handle in _nativeHandles.values) {
+      await handle.stop().catchError((Object _) {});
+    }
+    await player.stop().catchError((Object _) {});
+  }
+
+  /// AirPlay 路由選擇（只有 AVPlayer 內核有；mpv 唔出掣）。
+  Future<void> showAirPlayPicker() async {
+    if (_kernelKind == PlaybackKernel.avplayer) {
+      await _av?.showRoutePicker();
+    }
+  }
+
+  bool get airPlayAvailable => _kernelKind == PlaybackKernel.avplayer;
+
+  Future<void> startSystemPictureInPicture() async {
+    if (_kernelKind == PlaybackKernel.avplayer) {
+      await _av?.startPictureInPicture();
+    }
+  }
+
+  Future<void> stopSystemPictureInPicture() async {
+    // 唔睇當前內核：回退咗去 mpv 之後 AV 嗰邊可能仲開住 PiP，
+    // 要照熄，唔好留個舊畫面 PiP。
+    await _av?.stopPictureInPicture();
+  }
+
+  void setAutoPictureInPicture(bool enabled) {
+    // 同上：換核後要熄 AV 自動 PiP，否則背景時會彈舊 AV 畫面。
+    unawaited(
+      _av?.setAutoPictureInPicture(
+        enabled && _kernelKind == PlaybackKernel.avplayer,
+      ),
+    );
+  }
+
+  void _nativeStateChanged(PlaybackKernel kernel, KernelState state) {
+    if (_closed || _kernelKind != kernel || !_nativeOpen) return;
+    if (state.audioOnly) _audioDetected = true;
+    if (state.videoSize != null) {
+      _videoSize = state.videoSize;
+      // 有畫面即唔係純音頻；清走開播初期誤判嘅 audioOnly 殘留。
+      _audioDetected = false;
+    }
+    // 原生 ticker 每 250/500ms 重複報同一狀態；buffering/endBoost
+    // 只跟轉變行，唔好每次都重 arm stall timer/取消長按倍速。
+    if (state.buffering != _nativeBuffering) {
+      _nativeBuffering = state.buffering;
+      _buffering(state.buffering);
+    }
+    if (state.duration > Duration.zero) {
+      _lastDuration = state.duration.inMilliseconds / 1000;
+      _guardResumePosition(state.duration);
+    }
+    if (state.position > Duration.zero && _openedIndex == _index) {
+      _resumePosition = state.position.inMilliseconds / 1000;
+    }
+    if (_nativePlaying && !state.playing) {
+      endBoost();
+      _networkSpeed = 0;
+    }
+    _nativePlaying = state.playing;
+    if (!state.completed) _nativeCompletedHandled = false;
+    _sync();
+    if (state.completed && !_nativeCompletedHandled) {
+      _nativeCompletedHandled = true;
+      _completed(true);
+    }
+  }
+
+  /// 內核失敗：先自動回退另一內核一次（保留集數/進度/倍速），
+  /// 無得回退先入現有 recovery 路徑。唔無限循環。
+  void _kernelError(String error) {
+    if (_closed || !_acceptErrors || error.trim().isEmpty) return;
+    final plan = _plan;
+    if (plan != null) {
+      final next = _fallback.next(
+        current: _kernelKind,
+        available: availablePlaybackKernels(),
+        plan: plan,
+      );
+      if (next != null) {
+        DiaryService.add(
+          zh(
+            '[Play] 内核失败自动切换 ${_kernelKind.name} -> ${next.name}：'
+            '${_diagnostic(error)}',
+          ),
+        );
+        unawaited(_fallbackOpen(next, plan));
+        return;
+      }
+    }
+    _queueRecovery('player_error');
+  }
+
+  Future<void> _fallbackOpen(PlaybackKernel next, PlaybackPlan plan) async {
+    await _serialize(() async {
+      if (_closed || !identical(_plan, plan)) return;
+      // 排隊等 serialize 期間仲播緊，入到嚟先計位置先準。
+      final position = currentPosition > 0 ? currentPosition : _resumePosition;
+      _acceptErrors = true;
+      _loading = true;
+      _loadingMessage = zh('正在切换播放内核');
+      _notify();
+      try {
+        await _openKernel(plan, position, force: next);
+        if (_closed) return;
+        _openedIndex = _index;
+        _health.reset();
+        await _setRate(_rate);
+        _loading = false;
+        _notify();
+        danmaku.setPlan(plan);
+        _syncDanmaku();
+      } catch (_) {
+        if (_closed) return;
+        _loading = false;
+        _queueRecovery('open_exception');
+      }
+    });
+  }
+
+  /// 按設定優先＋怪源判定揀內核開 plan。open 失敗自動回退一次。
+  Future<void> _openKernel(
+    PlaybackPlan plan,
+    double positionSeconds, {
+    PlaybackKernel? force,
+  }) async {
+    final kind = chooseKernel(
+      priority: store.playbackPreferences.kernelPriority,
+      available: availablePlaybackKernels(),
+      plan: plan,
+      force: force,
+    );
+    _kernelKind = kind;
+    _nativeCompletedHandled = false;
+    _nativeOpen = false;
+    _nativePlaying = false;
+    _nativeBuffering = false;
+    _audioDetected = false;
+    DiaryService.add(
+      zh('[Play] 内核=${kind.name} 判定=${kernelEligibility(kind, plan).reason}'),
+    );
+    try {
+      final handle = _nativeHandles[kind];
+      if (handle != null) {
+        await player.stop().catchError((Object _) {});
+        for (final entry in _nativeHandles.entries) {
+          if (entry.key != kind) {
+            await entry.value.stop().catchError((Object _) {});
+          }
+        }
+        await handle.open(
+          plan,
+          positionSeconds: positionSeconds,
+          play: _foreground && _playIntent,
+          volume: _volume,
+          rate: _rate,
+        );
+        _nativeOpen = true;
+      } else {
+        for (final native in _nativeHandles.values) {
+          await native.stop().catchError((Object _) {});
+        }
+        await _configure(player, plan);
+        // 回退去 mpv 要保留用戶音量/靜音，唔好用返 mpv 舊值。
+        await player.setVolume(_volume);
+        await _limitCache(player, !_engaged);
+        await _selectAudio(player, true);
+        await player.open(
+          Media(
+            plan.url,
+            httpHeaders: plan.headers,
+            start: positionSeconds > 0
+                ? Duration(milliseconds: (positionSeconds * 1000).round())
+                : null,
+          ),
+          play: _foreground && _playIntent,
+        );
+      }
+    } catch (error) {
+      final next = _fallback.next(
+        current: kind,
+        available: availablePlaybackKernels(),
+        plan: plan,
+      );
+      if (next == null) rethrow;
+      DiaryService.add(
+        zh(
+          '[Play] 内核打开失败自动切换 ${kind.name} -> ${next.name}：'
+          '${_diagnostic(error)}',
+        ),
+      );
+      await _openKernel(plan, positionSeconds, force: next);
+      return;
+    }
+    _armNoPictureWatchdog();
+    _emitKernelState();
+    _notify();
+  }
+
+  /// 開播後 12 秒仍無畫面/無進度，當失敗觸發回退（audio 集豁免畫面）。
+  void _armNoPictureWatchdog() {
+    _noPictureTimer?.cancel();
+    final ticket = _generation;
+    final started = DateTime.now();
+    final startPosition = kernelState.position;
+    void check() {
+      if (_closed || ticket != _generation || !_acceptErrors) return;
+      final elapsed = DateTime.now().difference(started);
+      // 已經有畫面（或 audio 集已經前進）就唔使再睇。
+      final state = kernelState;
+      if (state.videoSize != null ||
+          (audio &&
+              state.position > startPosition + const Duration(seconds: 1))) {
+        return;
+      }
+      if (!_loading &&
+          _error == null &&
+          kernelNoPicture(
+            state: state,
+            elapsed: elapsed,
+            audio: audio,
+            playIntent: _playIntent && _foreground,
+            startPosition: startPosition,
+          )) {
+        _kernelError('no_picture_12s');
+        return;
+      }
+      // 未判到死（慢源 buffering、暫停、背景、仲 loading）就再睇，
+      // 唔好一次過咗就永遠唔查；上限 60 秒，之後交 health/續播 watchdog。
+      if (elapsed < const Duration(seconds: 60)) {
+        _noPictureTimer = Timer(const Duration(seconds: 6), check);
+      }
+    }
+
+    _noPictureTimer = Timer(const Duration(seconds: 12), check);
+  }
 
   Player? get standby => _standbyOpen ? _standby : null;
   int get standbyIndex => _standbyOpen ? _standbyIndex : -1;
@@ -386,8 +727,8 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   double get currentPosition =>
-      _openedIndex == _index && player.state.position > Duration.zero
-      ? player.state.position.inMilliseconds / 1000
+      _openedIndex == _index && kernelState.position > Duration.zero
+      ? kernelState.position.inMilliseconds / 1000
       : _resumePosition;
 
   bool get _usable => !_closed && store.profileEpoch == _epoch;
@@ -408,7 +749,7 @@ class PlaybackSession extends ChangeNotifier {
     _stallTimer?.cancel();
     if (buffering) {
       _stallTimer = Timer(const Duration(milliseconds: 500), () {
-        if (_closed || !player.state.buffering) return;
+        if (_closed || !kernelState.buffering) return;
         _stalled = true;
         _notify();
       });
@@ -431,7 +772,7 @@ class PlaybackSession extends ChangeNotifier {
       _dropStandby();
       _playIntent = false;
       endBoost();
-      unawaited(player.pause());
+      unawaited(_kPause());
     }
     if (store.profileEpoch != _epoch ||
         store.locked ||
@@ -448,6 +789,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _sync() {
+    _emitKernelState();
     _syncDanmaku();
     _syncPreload();
     _syncMedia();
@@ -465,7 +807,7 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     if (!_playIntent && !controls.owns(this)) return;
-    final state = player.state;
+    final state = kernelState;
     final opened = ready && _openedIndex == _index;
     controls.update(
       this,
@@ -511,7 +853,7 @@ class PlaybackSession extends ChangeNotifier {
 
   void _pause() {
     if (!_usable || !_playIntent) return;
-    if (ready && player.state.playing) {
+    if (ready && kernelState.playing) {
       togglePlayback();
       return;
     }
@@ -524,7 +866,7 @@ class PlaybackSession extends ChangeNotifier {
 
   void _syncDanmaku() {
     if (_closed) return;
-    final state = player.state;
+    final state = kernelState;
     danmaku.update(
       position: state.position,
       duration: state.duration,
@@ -554,7 +896,7 @@ class PlaybackSession extends ChangeNotifier {
       _preloader.clear();
       return;
     }
-    final state = player.state;
+    final state = kernelState;
     final duration = state.duration.inMilliseconds;
     final position = state.position.inMilliseconds;
     final ahead = state.buffer.inMilliseconds - position;
@@ -593,24 +935,28 @@ class PlaybackSession extends ChangeNotifier {
 
   void _playerError(String error) {
     if (_closed || !_acceptErrors || error.trim().isEmpty) return;
+    // mpv 唔係當前內核時佢嘅 error 唔算數（原生核行自己條 error stream）。
+    if (_kernelKind != PlaybackKernel.mpv) return;
     final target = _diagnosticAddress.firstMatch(error)?.group(0);
     final plan = _plan;
     final planned = plan?.local == true
         ? 'local_file'
         : _diagnosticPlaybackTarget(plan?.url);
     DiaryService.add(
-      zh('[Play] 播放器报错：${_diagnostic(error)} '
-          'error_target=${_diagnosticPlaybackTarget(target)} plan_target=$planned'),
+      zh(
+        '[Play] 播放器报错：${_diagnostic(error)} '
+        'error_target=${_diagnosticPlaybackTarget(target)} plan_target=$planned',
+      ),
     );
-    _queueRecovery('player_error');
+    _kernelError(error);
   }
 
   void _completed(bool completed) {
     if (!completed || _loading || _closed || !_acceptErrors || _error != null) {
       return;
     }
-    final duration = player.state.duration;
-    final position = player.state.position;
+    final duration = kernelState.duration;
+    final position = kernelState.position;
     if (duration <= Duration.zero
         ? position <= Duration.zero
         : position < duration - const Duration(seconds: 2)) {
@@ -632,7 +978,7 @@ class PlaybackSession extends ChangeNotifier {
   void _stop() {
     _playIntent = false;
     endBoost();
-    unawaited(player.pause());
+    unawaited(_kPause());
     unawaited(saveProgress());
   }
 
@@ -677,7 +1023,8 @@ class PlaybackSession extends ChangeNotifier {
       await saveProgress();
       final next = await repository.detail(season.drama);
       if (!_current(ticket) || !_foreground) return false;
-      if (next.episodes.isEmpty) throw AppFailure(zh('${season.label}暂时没有可播放的分集'));
+      if (next.episodes.isEmpty)
+        throw AppFailure(zh('${season.label}暂时没有可播放的分集'));
       final watch = resume ? store.watched(season.drama.id) : null;
       final index = resumeEpisodeIndex(next.episodes, watch);
       final position =
@@ -739,14 +1086,14 @@ class PlaybackSession extends ChangeNotifier {
     _pendingError = true;
     if (!_foreground || (_errorTimer?.isActive ?? false)) return;
     final ticket = _generation;
-    final position = player.state.position;
+    final position = kernelState.position;
     _errorTimer = Timer(const Duration(milliseconds: 900), () {
       if (!_current(ticket) || !_foreground || !_acceptErrors) return;
       _pendingError = false;
-      final state = player.state;
+      final state = kernelState;
       if (state.playing &&
           !state.buffering &&
-          (state.width ?? 0) > 0 &&
+          (audio || (state.videoSize?.width ?? 0) > 0) &&
           state.position > position + const Duration(milliseconds: 300)) {
         return;
       }
@@ -772,13 +1119,17 @@ class PlaybackSession extends ChangeNotifier {
         ? PlaybackRecoveryAction.stop
         : _recovery.next(current);
     DiaryService.add(
-      zh('[Play] 自动恢复 原因=$reason 处理=${action.name} 线路=${current.routeIndex + 1}/${current.routeCount}'),
+      zh(
+        '[Play] 自动恢复 原因=$reason 处理=${action.name} 线路=${current.routeIndex + 1}/${current.routeCount}',
+      ),
     );
     if (action != PlaybackRecoveryAction.stop) {
       if (action == PlaybackRecoveryAction.alternative) {
         _setRouteNotice(
-          zh('当前线路异常，已自动切换至线路 ${current.routeIndex + 2}/'
-              '${current.routeCount}'),
+          zh(
+            '当前线路异常，已自动切换至线路 ${current.routeIndex + 2}/'
+            '${current.routeCount}',
+          ),
         );
       } else if (action == PlaybackRecoveryAction.refresh) {
         _setRouteNotice(zh('当前线路卡顿，正在刷新播放地址…'));
@@ -794,7 +1145,7 @@ class PlaybackSession extends ChangeNotifier {
         try {
           await saveProgress();
           _openedIndex = -1;
-          await player.stop();
+          await _kStop();
         } finally {
           await _release(current.session);
         }
@@ -834,8 +1185,8 @@ class PlaybackSession extends ChangeNotifier {
     final hwdec = switch (decoder) {
       TelevisionDecoder.software => 'no',
       TelevisionDecoder.hardwareDirect when Platform.isAndroid => 'mediacodec',
-      TelevisionDecoder.hardware ||
-      TelevisionDecoder.hardwareSwapUv when Platform.isAndroid =>
+      TelevisionDecoder.hardware || TelevisionDecoder.hardwareSwapUv
+          when Platform.isAndroid =>
         'mediacodec-copy',
       TelevisionDecoder.hardware when Platform.isIOS || Platform.isMacOS =>
         'videotoolbox-copy',
@@ -912,6 +1263,8 @@ class PlaybackSession extends ChangeNotifier {
         : null;
     _preloader.clear();
     final ticket = ++_generation;
+    _fallback.reset();
+    _noPictureTimer?.cancel();
     _seekSequence++;
     _seekWatchdog?.cancel();
     danmaku.setPlan(null);
@@ -925,7 +1278,12 @@ class PlaybackSession extends ChangeNotifier {
     }
     _resumePosition = position;
     _openedAt = position;
-    if (index != _index) _lastDuration = 0;
+    _nativeOpen = false;
+    if (index != _index) {
+      _lastDuration = 0;
+      _videoSize = null;
+      _audioDetected = false;
+    }
     _resumeGuardDone = false;
     _index = index;
     _loading = true;
@@ -948,7 +1306,7 @@ class PlaybackSession extends ChangeNotifier {
         await saveProgress();
         if (!_current(ticket)) return;
         _openedIndex = -1;
-        await player.stop();
+        await _kStop();
         final previous = _plan;
         _plan = null;
         if (recovery == PlaybackRecoveryAction.alternative) {
@@ -980,22 +1338,10 @@ class PlaybackSession extends ChangeNotifier {
           return;
         }
         if (plan.url.isEmpty) throw AppFailure(zh('站源未返回播放地址，请重试'));
-        await _configure(player, plan);
-        await _limitCache(player, !_engaged);
-        await _selectAudio(player, true);
         _plan = plan;
         installed = true;
         _acceptErrors = true;
-        await player.open(
-          Media(
-            plan.url,
-            httpHeaders: plan.headers,
-            start: position > 0
-                ? Duration(milliseconds: (position * 1000).round())
-                : null,
-          ),
-          play: _foreground && _playIntent,
-        );
+        await _openKernel(plan, position);
         if (!_current(ticket)) return;
         _openedIndex = index;
         _health.reset();
@@ -1019,7 +1365,9 @@ class PlaybackSession extends ChangeNotifier {
             _localFailure = error is AppFailure && error.code == 'local_media';
             _loginRequired =
                 error is AppFailure && error.code == 'source_login';
-            _error = error is AppFailure ? error.message : zh('无法播放这一集，请重试或换一集。');
+            _error = error is AppFailure
+                ? error.message
+                : zh('无法播放这一集，请重试或换一集。');
             _notify();
           }
         }
@@ -1037,7 +1385,9 @@ class PlaybackSession extends ChangeNotifier {
     final next = _standby!;
     final previous = _player;
     final previousPlan = _plan;
-    final volume = previous.state.volume;
+    // 音量跟用戶設定，唔跟舊 mpv player（之前可能係原生核播緊，
+    // mpv 嗰邊音量係舊值，靜音會唔見）。
+    final volume = _volume;
     unawaited(saveProgress());
     _preloader.clear();
     final ticket = ++_generation;
@@ -1060,6 +1410,15 @@ class PlaybackSession extends ChangeNotifier {
     _standbyOpen = false;
     _player = next;
     _standby = previous;
+    _kernelKind = PlaybackKernel.mpv;
+    _nativeOpen = false;
+    _nativeCompletedHandled = false;
+    _videoSize = null;
+    _lastDuration = 0;
+    for (final handle in _nativeHandles.values) {
+      unawaited(handle.stop().catchError((Object _) {}));
+    }
+    _fallback.reset();
     _plan = plan;
     _bind();
     _openedIndex = index;
@@ -1069,6 +1428,7 @@ class PlaybackSession extends ChangeNotifier {
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
+    _armNoPictureWatchdog();
     try {
       await _limitCache(next, false);
       await next.setVolume(volume);
@@ -1082,6 +1442,14 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _prime() {
+    // 原生內核優先（AVPlayer/ExoPlayer，含 Android 預設）時唔預開
+    // mpv standby：下一集 plan 照預取，切集時原生核直接 open 預取
+    // plan（降級，見架構報告）。mpv 優先先預開。
+    final ordered = orderedKernels(
+      store.playbackPreferences.kernelPriority,
+      availablePlaybackKernels(),
+    );
+    if (ordered.isNotEmpty && ordered.first != PlaybackKernel.mpv) return;
     final standby = _standby;
     final next = _index + 1;
     if (_closed ||
@@ -1093,7 +1461,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     // Prime only in the last stretch of the current episode; priming
     // earlier leaves the standby buffer and signed URL to go stale.
-    final state = player.state;
+    final state = kernelState;
     final duration = state.duration.inMilliseconds;
     if (duration <= 0 || duration - state.position.inMilliseconds > 240000) {
       return;
@@ -1154,22 +1522,24 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<int?> networkSpeed() async {
+    // 原生內核無 mpv cache-speed，網速顯示降級為無數據。
+    if (_kernelKind != PlaybackKernel.mpv) return null;
     final platform = player.platform;
     if (_closed || local || platform is! NativePlayer) return null;
-    if (_speedReading || _loading || !_foreground || !player.state.playing) {
+    if (_speedReading || _loading || !_foreground || !kernelState.playing) {
       return _networkSpeed;
     }
     final resumeAt = _speedResumeAt;
     if (resumeAt != null) {
       final progressed =
-          player.state.position > resumeAt + const Duration(milliseconds: 500);
+          kernelState.position > resumeAt + const Duration(milliseconds: 500);
       if (!progressed && DateTime.now().isBefore(_speedResumeDeadline!)) {
         return _networkSpeed;
       }
       _speedResumeAt = null;
       _speedResumeDeadline = null;
     }
-    if (player.state.buffering) return _networkSpeed;
+    if (kernelState.buffering) return _networkSpeed;
     _speedReading = true;
     try {
       final value = await platform.getProperty('cache-speed');
@@ -1201,7 +1571,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     _playIntent = true;
     if (!wasEngaged) unawaited(_limitCache(player, false));
-    if (ready) unawaited(player.play());
+    if (ready) unawaited(_kPlay());
   }
 
   Future<void> retry() =>
@@ -1226,10 +1596,15 @@ class PlaybackSession extends ChangeNotifier {
     return true;
   }
 
+  /// 播緊或者 buffering 緊都當播緊：原生核 buffering 時
+  /// playing=false，照 playing 判定會令暫停掣變播放掣。
+  bool get _effectivePlaying =>
+      kernelState.playing || (kernelState.buffering && _playIntent);
+
   void togglePlayback() {
     if (!_usable || !ready) return;
     endBoost();
-    _playIntent = !player.state.playing;
+    _playIntent = !_effectivePlaying;
     _health.reset();
     if (_playIntent) {
       _cancelStandbyIdle();
@@ -1242,29 +1617,28 @@ class PlaybackSession extends ChangeNotifier {
       _pausedSince = DateTime.now();
       _scheduleStandbyIdle();
     }
-    if (_playIntent && player.state.completed) {
+    if (_playIntent && kernelState.completed) {
       unawaited(play(_index));
       return;
     }
     if (_playIntent && _staleAudio) {
       _staleAudio = false;
-      final position = player.state.position;
-      if (player.state.duration > Duration.zero && position > Duration.zero) {
+      final position = kernelState.position;
+      if (kernelState.duration > Duration.zero && position > Duration.zero) {
         unawaited(
-          player
-              .seek(position)
+          _kSeek(position)
               .then(
-                (_) => player.state.playing
+                (_) => kernelState.playing
                     ? Future<void>.value()
-                    : player.playOrPause(),
+                    : _kPlayOrPause(),
               )
               .catchError((Object _) {}),
         );
       } else {
-        unawaited(player.playOrPause());
+        unawaited(_kPlayOrPause());
       }
     } else {
-      unawaited(player.playOrPause());
+      unawaited(_kPlayOrPause());
     }
     if (!_playIntent) unawaited(saveProgress());
     _syncDanmaku();
@@ -1279,11 +1653,11 @@ class PlaybackSession extends ChangeNotifier {
 
   void _armResumeWatchdog() {
     _cancelResumeWatchdog();
-    final position = player.state.position;
+    final position = kernelState.position;
     _resumeTimer = Timer(const Duration(seconds: 5), () {
       _resumeTimer = null;
       if (_closed || !_playIntent) return;
-      if (player.state.position > position) return;
+      if (kernelState.position > position) return;
       DiaryService.add(zh('[Play] 恢复后 5 秒没有进展，重新加载当前集'));
       unawaited(_reviveCurrent());
     });
@@ -1304,12 +1678,14 @@ class PlaybackSession extends ChangeNotifier {
     if (_openedAt <= 0 || seconds <= 1) return;
     if (_openedAt >= seconds - 5 || _openedAt >= seconds * .95) {
       DiaryService.add(
-        zh('[Play] 续播位置 ${_openedAt.toStringAsFixed(1)}s 已接近片尾 '
-            '${seconds.toStringAsFixed(1)}s，改为从头播放'),
+        zh(
+          '[Play] 续播位置 ${_openedAt.toStringAsFixed(1)}s 已接近片尾 '
+          '${seconds.toStringAsFixed(1)}s，改为从头播放',
+        ),
       );
       _openedAt = 0;
       _resumePosition = 0;
-      unawaited(player.seek(Duration.zero).catchError((Object _) {}));
+      unawaited(_kSeek(Duration.zero).catchError((Object _) {}));
     }
   }
 
@@ -1329,16 +1705,7 @@ class PlaybackSession extends ChangeNotifier {
     try {
       _health.reset();
       _staleAudio = false;
-      await player.open(
-        Media(
-          plan.url,
-          httpHeaders: plan.headers,
-          start: position > 0
-              ? Duration(milliseconds: (position * 1000).round())
-              : null,
-        ),
-        play: _foreground && _playIntent,
-      );
+      await _openKernel(plan, position);
       _openedIndex = _index;
     } catch (_) {
       if (_closed) return;
@@ -1417,13 +1784,13 @@ class PlaybackSession extends ChangeNotifier {
     danmaku.beginSeek();
     var succeeded = false;
     try {
-      await player.seek(target);
+      await _kSeek(target);
       succeeded = true;
     } catch (error) {
       DiaryService.add(zh('[Play] 跳转失败 目标=${target.inSeconds}s：$error'));
     } finally {
       if (!_closed && ticket == _seekSequence && generation == _generation) {
-        danmaku.endSeek(succeeded ? target : player.state.position);
+        danmaku.endSeek(succeeded ? target : kernelState.position);
       }
     }
     if (succeeded && ticket == _seekSequence) _watchSeek(target);
@@ -1436,16 +1803,18 @@ class PlaybackSession extends ChangeNotifier {
     Duration? settled;
     _seekWatchdog = Timer(const Duration(milliseconds: 2500), () {
       if (!_seekWatchStillValid(ticket)) return;
-      settled = player.state.position;
+      settled = kernelState.position;
       _seekWatchdog = Timer(const Duration(milliseconds: 2500), () {
         _seekWatchdog = null;
         if (!_seekWatchStillValid(ticket)) return;
-        final position = player.state.position;
+        final position = kernelState.position;
         if ((position - target).abs() <= const Duration(seconds: 2)) return;
         if (position > settled! + const Duration(milliseconds: 800)) return;
         DiaryService.add(
-          zh('[Play] 跳转未生效 目标=${target.inSeconds}s '
-              '位置=${position.inSeconds}s，重新打开当前线路'),
+          zh(
+            '[Play] 跳转未生效 目标=${target.inSeconds}s '
+            '位置=${position.inSeconds}s，重新打开当前线路',
+          ),
         );
         unawaited(_reopen(target));
       });
@@ -1461,10 +1830,10 @@ class PlaybackSession extends ChangeNotifier {
       _error == null;
 
   Duration? seekBy(int seconds) {
-    final duration = player.state.duration;
+    final duration = kernelState.duration;
     if (!ready || duration <= Duration.zero) return null;
     final target = Duration(
-      milliseconds: (player.state.position.inMilliseconds + seconds * 1000)
+      milliseconds: (kernelState.position.inMilliseconds + seconds * 1000)
           .clamp(0, duration.inMilliseconds),
     );
     unawaited(seekTo(target));
@@ -1474,7 +1843,7 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _setRate(double value) {
     _rates = _rates
         .catchError((Object _) {})
-        .then((_) => player.setRate(value));
+        .then((_) => _nativeHandle?.setRate(value) ?? player.setRate(value));
     return _rates.catchError((Object _) {});
   }
 
@@ -1482,10 +1851,7 @@ class PlaybackSession extends ChangeNotifier {
     if (!ready || _boostTimer != null || _boosting) return;
     _boostTimer = Timer(const Duration(milliseconds: 350), () {
       _boostTimer = null;
-      if (_closed ||
-          !ready ||
-          !player.state.playing ||
-          player.state.completed) {
+      if (_closed || !ready || !kernelState.playing || kernelState.completed) {
         return;
       }
       _boosting = true;
@@ -1551,18 +1917,23 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _applyVolume(double volume) {
-    if (!player.state.playing) _staleAudio = true;
-    unawaited(player.setVolume(volume));
+    _volume = volume.clamp(0.0, 100.0);
+    if (_kernelKind == PlaybackKernel.mpv && !kernelState.playing) {
+      _staleAudio = true;
+    }
+    unawaited(_nativeHandle?.setVolume(_volume) ?? player.setVolume(_volume));
   }
 
   double changeVolume(double delta) {
-    final volume = (player.state.volume + delta).clamp(0.0, 100.0);
+    // 用 session 記住嘅音量，唔用原生 ticker 嘅 stale state，
+    // 連撳音量鍵先會逐格累加。
+    final volume = (_volume + delta).clamp(0.0, 100.0);
     setVolume(volume);
     return volume;
   }
 
   double toggleMute() {
-    final current = player.state.volume;
+    final current = _volume;
     if (current > 0) _unmutedVolume = current;
     final target = current > 0 ? 0.0 : _unmutedVolume;
     _applyVolume(target);
@@ -1588,7 +1959,11 @@ class PlaybackSession extends ChangeNotifier {
   // 顯示前必須剔除，否則單音軌也會變成三條（auto/no/真軌道）。
   static bool _realTrack(String id) => id != 'auto' && id != 'no';
 
+  // 軌道降級（AVPlayer/ExoPlayer 一致）：原生核本身有 track
+  // selection，但呢度嘅軌道型別同選單係 media_kit 形狀，未接
+  // protocol 橋接之前回空、唔出死掣；外掛字幕同理唔載入。
   List<AudioTrack> get audioTracks {
+    if (_kernelKind != PlaybackKernel.mpv) return const [];
     final seen = <String>{};
     return [
       for (final track in _player.state.tracks.audio)
@@ -1597,6 +1972,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   List<SubtitleTrack> get subtitleTracks {
+    if (_kernelKind != PlaybackKernel.mpv) return const [];
     final seen = <String>{};
     return [
       for (final track in _player.state.tracks.subtitle)
@@ -1607,34 +1983,49 @@ class PlaybackSession extends ChangeNotifier {
   /// 已下載嘅外掛字幕（今集解析嗰陣模組申報嘅）：字幕選單除咗
   /// 內嵌軌，仲會列出呢啲，撳即經 SubtitleTrack.uri 載入。
   List<ExternalSubtitle> get externalSubtitles =>
-      List.unmodifiable(_plan?.subtitles ?? const []);
+      _kernelKind != PlaybackKernel.mpv
+      ? const []
+      : List.unmodifiable(_plan?.subtitles ?? const []);
 
   // 目前選中的是 auto 時，實際播放的是第一條（或標記 default 的）真軌道，
   // 界面高亮要對應到那一條，而不是 auto 偽軌道。
   AudioTrack get audioTrack {
+    if (_kernelKind != PlaybackKernel.mpv) return AudioTrack.auto();
     final current = _player.state.track.audio;
     if (current.id != 'auto') return current;
     final real = audioTracks;
     if (real.isEmpty) return current;
-    return real.firstWhere((track) => track.isDefault == true, orElse: () => real.first);
+    return real.firstWhere(
+      (track) => track.isDefault == true,
+      orElse: () => real.first,
+    );
   }
 
   SubtitleTrack get subtitleTrack {
+    if (_kernelKind != PlaybackKernel.mpv) return SubtitleTrack.auto();
     final current = _player.state.track.subtitle;
     if (current.id != 'auto') return current;
     final real = subtitleTracks;
     if (real.isEmpty) return current;
-    return real.firstWhere((track) => track.isDefault == true, orElse: () => real.first);
+    return real.firstWhere(
+      (track) => track.isDefault == true,
+      orElse: () => real.first,
+    );
   }
 
   int get audioDelayMs => _preferences.audioDelayMs;
 
+  /// 音画同步只有 mpv 有 audio-delay；原生核唔出死掣。
+  bool get audioDelaySupported => _kernelKind == PlaybackKernel.mpv;
+
   Future<void> setAudioTrack(AudioTrack track) async {
+    if (_kernelKind != PlaybackKernel.mpv) return;
     await _player.setAudioTrack(track);
     _notify();
   }
 
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
+    if (_kernelKind != PlaybackKernel.mpv) return;
     await _player.setSubtitleTrack(track);
     _notify();
   }
@@ -1683,7 +2074,7 @@ class PlaybackSession extends ChangeNotifier {
     await play(
       _index,
       position: currentPosition,
-      playWhenReady: _error != null || player.state.playing,
+      playWhenReady: _error != null || _playIntent,
     );
   }
 
@@ -1713,7 +2104,7 @@ class PlaybackSession extends ChangeNotifier {
         _index,
         position: currentPosition,
         recovery: PlaybackRecoveryAction.alternative,
-        playWhenReady: _error != null || player.state.playing,
+        playWhenReady: _error != null || _playIntent,
       );
       // 用户手动换线不该算进「自动恢复已试过几条备线」的次数。
       _recovery.reset();
@@ -1809,7 +2200,7 @@ class PlaybackSession extends ChangeNotifier {
       _cancelStandbyIdle();
       _dropStandby();
       _preloader.clear();
-      unawaited(player.pause());
+      unawaited(_kPause());
       unawaited(saveProgress());
     } else {
       _holdNetworkSpeed();
@@ -1841,8 +2232,8 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> saveProgress({bool quiet = false}) async {
     if (!_engaged || _openedIndex < 0 || store.profileEpoch != _epoch) return;
-    final position = player.state.position.inMilliseconds / 1000;
-    var duration = player.state.duration.inMilliseconds / 1000;
+    final position = kernelState.position.inMilliseconds / 1000;
+    var duration = kernelState.duration.inMilliseconds / 1000;
     if (duration <= 0 && _lastDuration > 0) duration = _lastDuration;
     if (position < .1) return;
     final key = '${detail.drama.id}:$_openedIndex:$position:$duration';
@@ -1898,6 +2289,14 @@ class PlaybackSession extends ChangeNotifier {
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
+    _noPictureTimer?.cancel();
+    // 原生內核同 kernel streams 喺呢度先釋放（唔係 _bind）：
+    // 先取消訂閱免 dispose 期間 error 回呼，再 dispose handle。
+    for (final subscription in _nativeSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    unawaited(_kernelStates.close());
+    unawaited(_kernelErrors.close());
     danmaku.dispose();
     _preloader.dispose();
     final session = _plan?.session ?? '';
@@ -1909,6 +2308,11 @@ class PlaybackSession extends ChangeNotifier {
     unawaited(
       _operations.catchError((Object _) {}).then((_) async {
         await _rates.catchError((Object _) {});
+        // 原生 handle 等 operations 行完先 dispose，唔好 operation
+        // 之後再 open 一個無 session 嘅原生 player 出嚟出聲。
+        for (final handle in _nativeHandles.values) {
+          await handle.dispose().catchError((Object _) {});
+        }
         await player.dispose();
         await standby?.dispose();
       }),

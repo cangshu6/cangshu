@@ -20,7 +20,7 @@ bool playerVisible(AppLifecycleState? state) =>
     PictureInPicture.instance.active;
 
 Widget _video(PlaybackHandle handle) => PlayerVideo(
-  key: ValueKey(handle.session.player),
+  key: ValueKey(handle.session.kernelBinding),
   handle: handle,
   player: handle.session.player,
 );
@@ -122,8 +122,8 @@ class _MiniWindowViewState extends State<MiniWindowView> {
           child: ListenableBuilder(
             listenable: _session,
             builder: (context, _) => StreamBuilder<bool>(
-              stream: _session.player.stream.playing,
-              initialData: _session.player.state.playing,
+              stream: _session.kernelStreams.playing,
+              initialData: _session.kernelState.playing,
               builder: (context, snapshot) =>
                   _body(context, playing: snapshot.data ?? false),
             ),
@@ -219,7 +219,7 @@ class _MiniWindowViewState extends State<MiniWindowView> {
           bottom: 2,
           height: 20,
           child: PlaybackProgressBuilder(
-            player: session.player,
+            streams: session.kernelStreams,
             builder: (context) => _progress(context),
           ),
         ),
@@ -229,7 +229,7 @@ class _MiniWindowViewState extends State<MiniWindowView> {
 
   Widget _progress(BuildContext context) {
     final session = _session;
-    final state = session.player.state;
+    final state = session.kernelState;
     final duration = state.duration.inMilliseconds;
     final max = duration > 0 ? duration.toDouble() : 1.0;
     final enabled = session.ready && duration > 0;
