@@ -14,11 +14,12 @@ import 'zh_script.dart';
 ///    統一轉簡體、保留空格標點先至送得去各站搜尋。正規化 key
 ///    （[normalizeDramaTitle]）去晒標點空格，只用嚟做比對，唔做查詢。
 /// 2. 快取全域共用：key 只用正規化劇名，唔混入來源清單，唔同模組
-///    入去命中同一個快取。快取存齊全部模組嘅結果（唔預先排除目前
-///    模組），顯示嗰陣先按 [SameTitleFinder.find] 嘅 excludeSourceId
-///    濾走目前模組，所以 A 頁見 {B..K}、B 頁見 {A,C..K}，其餘一致。
-///    新裝模組會令快取視為未覆蓋而重查；停用／卸載咗嘅模組會由
-///    顯示嗰陣濾走。
+///    入去命中同一個快取。查詢排除目前模組（excludeSourceId）——
+///    自己嗰源唔使查、唔列，慳返一次搜尋；快取 sourceIds 記低
+///    查過邊啲源，之後由另一模組入去，之前排除嗰源未覆蓋就只
+///    補查嗰源（topUp），唔成池重查，所以 A 頁見 {B..K}、B 頁
+///    補查 A 後見 {A,C..K}，其餘一致。新裝模組一樣只補查新源；
+///    停用／卸載咗嘅模組會由顯示嗰陣濾走。
 ///
 /// 配對門檻：正規化後完全相同先算同名（可信度 1.0）；只差一個通用
 /// 後綴（例如「（全集）」「（短剧）」）算 0.85。低過 0.85 唔列，
@@ -368,8 +369,9 @@ class SameTitleFinder {
   /// 逐源串流問各模組；[force] 跳過快取即查。個別模組出錯／逾時
   /// 只跳過該模組，記入 [SameTitleSnapshot.pendingSourceIds]。
   ///
-  /// [sources] 係全部候選模組（包括目前模組，等快取一次過覆蓋晒）；
-  /// [excludeSourceId] 係目前模組，只影響顯示，唔影響查詢同快取。
+  /// [sources] 係全部候選模組（包括目前模組）；
+  /// [excludeSourceId] 係目前模組，查詢同顯示都排除佢——自己嗰源
+  /// 唔查唔列。快取未覆蓋嘅源（之前排除過／新裝）只補查嗰啲。
   ///
   /// 串流：每查完一個源就經 [onProgress] 回一次增量快照（按源次序
   /// 排列），唔等齊晒先出；快取隨住增量更新。集數唔喺度補——
@@ -386,9 +388,15 @@ class SameTitleFinder {
   }) async {
     final key = cacheKey(title);
     final query = searchQueryForTitle(title);
+    // 自己嗰源唔查：查詢清單先排除，顯示再濾一次兜底（快取可能
+    // 有之前由其他模組入去查到嘅自己源結果）。
+    final searchable = [
+      for (final source in sources)
+        if (source.id != excludeSourceId) source,
+    ];
     if (!force) {
       final hit = _cache[key];
-      if (hit != null && !hit.isStale && !_hasNewSource(hit, sources)) {
+      if (hit != null && !hit.isStale) {
         final cached = SameTitleSnapshot(
           matches: hit.matches,
           fetchedAt: hit.fetchedAt,
@@ -397,15 +405,18 @@ class SameTitleFinder {
           pendingSourceIds: hit.pendingSourceIds,
         );
         final visible = _visible(cached, excludeSourceId, sources);
-        if (hit.complete) return visible;
-        // Partial 但未過短 TTL：先回舊結果，再只補查漏咗嘅源，
+        if (hit.complete && !_hasNewSource(hit, searchable)) {
+          return visible;
+        }
+        // Partial（有源上次失敗）或者有源未覆蓋（之前排除過嘅
+        // 自己源／新裝模組）：先回舊結果，再只補查漏咗嗰啲源，
         // 唔使全部源由頭查過。
         onProgress?.call(visible);
         final topped = await _topUp(
           key: key,
           cached: cached,
           query: query,
-          sources: sources,
+          sources: searchable,
           search: search,
           searchTimeout: searchTimeout,
           onProgress: (full) =>
@@ -417,7 +428,7 @@ class SameTitleFinder {
     final searched = await _fetch(
       key: key,
       query: query,
-      sources: sources,
+      sources: searchable,
       search: search,
       searchTimeout: searchTimeout,
       // 強制重查係要最新集數：唔好將舊快取嘅集數合併返入新結果，
@@ -456,7 +467,8 @@ class SameTitleFinder {
     }
     final pending = <String>[
       for (final match in cached.matches)
-        if (!match.hasEpisodeCount) match.source.id,
+        if (!match.hasEpisodeCount && match.source.id != excludeSourceId)
+          match.source.id,
     ];
     if (pending.isEmpty) {
       return _visible(cached, excludeSourceId, sources);
@@ -694,7 +706,12 @@ class SameTitleFinder {
   }) async {
     final todo = [
       for (final source in sources)
-        if (cached.pendingSourceIds.contains(source.id)) source,
+        if (cached.pendingSourceIds.contains(source.id) ||
+            // sourceIds 為空係舊快取未知覆蓋，視為已覆蓋，
+            // 唔好成池補查；有記錄先知邊啲源未覆蓋。
+            (cached.sourceIds.isNotEmpty &&
+                !cached.sourceIds.contains(source.id)))
+          source,
     ];
     if (todo.isEmpty) return cached;
     final order = <String, int>{
@@ -705,8 +722,16 @@ class SameTitleFinder {
     };
     final searchedIds = <String>{
       for (final source in sources)
-        if (!cached.pendingSourceIds.contains(source.id)) source.id,
+        if ((cached.sourceIds.isEmpty ||
+                cached.sourceIds.contains(source.id)) &&
+            !cached.pendingSourceIds.contains(source.id))
+          source.id,
     };
+    // 補查完覆蓋範圍擴大：舊覆蓋＋今次查嘅源，下次唔再當未覆蓋。
+    final coveredIds = <String>{
+      ...cached.sourceIds,
+      for (final source in sources) source.id,
+    }.toList();
     String? lastEmitted;
     void emit() {
       final raw = SameTitleSnapshot(
@@ -720,7 +745,7 @@ class SameTitleFinder {
         ],
         fetchedAt: cached.fetchedAt,
         fromCache: cached.fromCache,
-        sourceIds: cached.sourceIds,
+        sourceIds: coveredIds,
         pendingSourceIds: [
           for (final source in sources)
             if (!searchedIds.contains(source.id)) source.id,

@@ -11,6 +11,36 @@ DramaDetails _open(FakeRepository repository, LocalStore store, Drama drama) {
   return details;
 }
 
+class _VerifyRepository extends FakeRepository {
+  int verifyRequests = 0;
+  bool failFirstDetail = false;
+  int seasonsRequests = 0;
+  bool failFirstSeasons = false;
+
+  @override
+  Future<List<DramaSeason>> seasons(Drama drama) async {
+    seasonsRequests++;
+    if (failFirstSeasons && seasonsRequests == 1) {
+      throw StateError('需要验证');
+    }
+    return [DramaSeason(number: 1, drama: drama)];
+  }
+
+  @override
+  Future<void> ensureVerified(String source) async {
+    verifyRequests++;
+  }
+
+  @override
+  Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
+    if (failFirstDetail && detailRequests == 0) {
+      detailRequests++;
+      throw StateError('需要验证');
+    }
+    return super.detail(drama, force: force);
+  }
+}
+
 void main() {
   final first = drama('a', title: '剧甲');
 
@@ -66,6 +96,42 @@ void main() {
     await details.load();
     expect(details.error, isNull);
     expect(details.episodes, hasLength(3));
+  });
+
+  test('detail loads without waiting for verification', () async {
+    final repository = _VerifyRepository()
+      ..details[first.id] = dramaDetail(first, count: 3);
+    final details = _open(repository, await openStore(), first);
+    await pumpEventQueue();
+
+    expect(details.loading, isFalse);
+    expect(details.episodes, hasLength(3));
+    // 首屏唔等 ensureVerified：成功就根本唔叫佢。
+    expect(repository.verifyRequests, 0);
+  });
+
+  test('failed detail verifies once and retries', () async {
+    final repository = _VerifyRepository()
+      ..failFirstDetail = true
+      ..details[first.id] = dramaDetail(first, count: 3);
+    final details = _open(repository, await openStore(), first);
+    await pumpEventQueue();
+
+    expect(repository.verifyRequests, 1);
+    expect(details.error, isNull);
+    expect(details.episodes, hasLength(3));
+  });
+
+  test('seasons reload after verification retry succeeds', () async {
+    final repository = _VerifyRepository()
+      ..failFirstDetail = true
+      ..failFirstSeasons = true
+      ..details[first.id] = dramaDetail(first, count: 3);
+    final details = _open(repository, await openStore(), first);
+    await pumpEventQueue();
+
+    expect(details.episodes, hasLength(3));
+    expect(details.seasons, hasLength(1));
   });
 
   test('disabled sources are never requested', () async {

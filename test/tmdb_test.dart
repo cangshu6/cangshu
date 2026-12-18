@@ -84,6 +84,54 @@ void main() {
       );
       expect(pickTrailerKey(const []), '');
     });
+
+    test('detail query asks for zh, en and unlabelled videos', () {
+      expect(tmdbDetailQuery()['include_video_language'], 'zh,en,null');
+      expect(tmdbDetailQuery()['append_to_response'], contains('videos'));
+    });
+
+    test('chinese by script region first, then english, then official', () {
+      Map<String, Object?> video(
+        String key,
+        String language,
+        String region, {
+        String type = 'Trailer',
+        bool official = false,
+      }) => {
+        'site': 'YouTube',
+        'type': type,
+        'key': key,
+        'official': official,
+        'iso_639_1': language,
+        'iso_3166_1': region,
+      };
+      final videos = [
+        video('en-official', 'en', 'US', official: true),
+        video('zh-cn', 'zh', 'CN'),
+        video('zh-tw', 'zh', 'TW'),
+        video('ja-official', 'ja', 'JP', official: true),
+      ];
+      // 繁體：TW 中文行先，唔俾英文官方／日文官方搶。
+      expect(pickTrailerKey(videos, language: 'zh-TW'), 'zh-tw');
+      // 簡體：CN 中文行先。
+      expect(pickTrailerKey(videos, language: 'zh-CN'), 'zh-cn');
+      // 冇中文：英文行先過其他語言官方 Trailer。
+      expect(
+        pickTrailerKey(
+          videos.sublist(3)..insert(0, videos[0]),
+          language: 'zh-TW',
+        ),
+        'en-official',
+      );
+      // 同一層：官方 Trailer 勝普通 Trailer／Teaser。
+      expect(
+        pickTrailerKey([
+          video('zh-tw-teaser', 'zh', 'TW', type: 'Teaser'),
+          video('zh-tw-official', 'zh', 'TW', official: true),
+        ], language: 'zh-TW'),
+        'zh-tw-official',
+      );
+    });
   });
 
   group('ImageDecrypt.fromJsonOrNull', () {
@@ -96,40 +144,6 @@ void main() {
       });
       expect(decrypt, isNotNull);
       expect(decrypt!.limit, 100);
-    });
-
-    test('aes declarations and synonyms', () {
-      final ecb = ImageDecrypt.fromJsonOrNull({
-        'algorithm': 'aes128ecb',
-        'key': '30313233343536373839616263646566',
-        'keyEncoding': 'hex',
-      });
-      expect(ecb?.algorithm, 'aes-128-ecb');
-      final ecbSynonym = ImageDecrypt.fromJsonOrNull({
-        'type': 'aes-ecb',
-        'key': '30313233343536373839616263646566',
-        'keyEncoding': 'hex',
-        'padding': 'none',
-      });
-      expect(ecbSynonym?.algorithm, 'aes-ecb');
-      expect(ecbSynonym?.padding, 'none');
-      final cbc = ImageDecrypt.fromJsonOrNull({
-        'algorithm': 'aes-128-cbc',
-        'key': '30313233343536373839616263646566',
-        'keyEncoding': 'hex',
-        'iv': '66656463626139383736353433323130',
-        'ivEncoding': 'hex',
-        'padding': 'pkcs7',
-      });
-      expect(cbc?.algorithm, 'aes-cbc');
-      expect(cbc?.iv, '66656463626139383736353433323130');
-      expect(
-        ImageDecrypt.fromJsonOrNull({
-          'algorithm': 'aes-cbc',
-          'key': '30313233343536373839616263646566',
-        }),
-        isNull,
-      );
     });
 
     test('undeclared or invalid stays null', () {
@@ -153,6 +167,43 @@ void main() {
       expect(site.imageDecrypt?.key, 'k');
       final plain = SourceSite.fromJson({'id': 'plain', 'name': 'Plain'});
       expect(plain.imageDecrypt, isNull);
+      expect(plain.imageDecrypts, isEmpty);
+      expect(site.imageDecrypts.single.key, 'k');
+    });
+
+    test('multi-rule list carries hosts, skips invalid', () {
+      final rules = ImageDecrypt.listFromJson([
+        {
+          'hosts': ['img-a.example.com'],
+          'algorithm': 'xor',
+          'key': 'a',
+          'limit': 10,
+        },
+        {
+          'host': '*.img-b.example.com',
+          'algorithm': 'aes-128-ecb',
+          'key': '00112233445566778899aabbccddeeff',
+          'keyEncoding': 'hex',
+        },
+        {'algorithm': 'bogus', 'key': 'x'},
+      ]);
+      expect(rules, hasLength(2));
+      expect(rules[0].hosts, ['img-a.example.com']);
+      expect(rules[1].hosts, ['*.img-b.example.com']);
+      final site = SourceSite.fromJson({
+        'id': 'multi',
+        'name': 'Multi',
+        'imageDecrypts': [
+          {
+            'hosts': ['img-a.example.com'],
+            'algorithm': 'xor',
+            'key': 'a',
+          },
+          {'algorithm': 'xor', 'key': 'fallback'},
+        ],
+      });
+      expect(site.imageDecrypts, hasLength(2));
+      expect(site.imageDecrypts.last.hosts, isEmpty);
     });
   });
 

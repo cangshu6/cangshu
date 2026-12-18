@@ -940,9 +940,18 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<AppUpdate?> checkUpdate(String version) async {
-    // 更新檢查已改經同步伺服器（StoreGate.checkUpdate，登入與否
-    // 都行）；核心公開路退役，唔再直連倉庫查 Releases。
-    throw AppFailure(zh('检查更新失败，请稍后再试'));
+    final result = await _call({'action': 'checkUpdate', 'version': version});
+    return result['available'] == true
+        ? AppUpdate(
+            version: result['version'] as String,
+            url: result['url'] as String,
+            assets: [
+              for (final asset in result['assets'] as List? ?? const [])
+                if (asset is Map)
+                  AppUpdateAsset.fromJson(asset.cast<String, dynamic>()),
+            ],
+          )
+        : null;
   }
 
   @override

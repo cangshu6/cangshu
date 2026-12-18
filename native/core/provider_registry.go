@@ -40,6 +40,9 @@ type SourceDescriptor struct {
 	// imageDecrypt／media.imageDecrypt）：封面下載後頭
 	// limit bytes 解密先入快取，未申報 nil 照舊。
 	ImageDecrypt *ImageDecrypt
+	// ImageDecrypts 是全部解密規則（多條按封面 host 分流）；
+	// ImageDecrypt 保留第一條兼容舊路徑。
+	ImageDecrypts []*ImageDecrypt
 	// AuthURL 是模組在 manifest 申報的瀏覽器登入/驗證頁地址（跟
 	// CoverAlign 同一管線）；前端有此欄位且模組有 account 能力時，
 	// 在模組頁顯示瀏覽器登入入口。未申報時為空字串。

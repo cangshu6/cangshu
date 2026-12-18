@@ -26,6 +26,8 @@ class DramaDetails extends ChangeNotifier {
   String _warning = '';
   String? _error;
   bool _loading = false;
+  bool _seasonsLoading = false;
+  String _seasonsFor = '';
   int _group = 0;
   int _generation = 0;
   bool _disposed = false;
@@ -72,48 +74,77 @@ class DramaDetails extends ChangeNotifier {
     _loading = true;
     _error = null;
     _notify();
-    // 按需驗證（+210 第 9 項）：開詳情頁嗰陣先驗，24 小時內驗過就
-    // 零延遲；過期先靜默驗，探到互動挑戰先即時彈驗證頁，撳完自動
-    // 儲存、之後下面嘅 detail() 自動重試。
-    await repository.ensureVerified(_drama.source);
-    if (!_current(generation)) return;
-    if (!_seasons.any((season) => season.drama.id == _drama.id)) {
+    if (_seasonsFor != _drama.id) {
       unawaited(_loadSeasons(generation));
     }
+    // ensureVerified 唔阻塞首屏：詳情直接攞，唔好入頁先等驗證
+    // 探測（過期驗證要靜默開頁探，慢嗰陣成個首屏一齊等）。
+    // detail 失敗先補驗一次再重試——要驗證／要恢復橋接登記嘅源
+    // 第一次會失敗，補驗（互動挑戰即時彈驗證頁，撳完自動儲存）
+    // 之後重試就通；detail 成功就唔驗，唔喺用戶睇緊詳情嗰陣
+    // 背景彈驗證頁出嚟。目錄入口（SourceCatalog）照舊先驗。
     try {
       final detail = await repository.detail(_drama);
       if (!_current(generation)) return;
-      _drama = repository.catalogUpdates.current(_drama).merge(detail.drama);
-      _episodes = detail.episodes;
-      _cast = detail.cast;
-      _warning = detail.warning;
-      _group = groupCount == 0 ? 0 : resumeIndex ~/ episodeGroupSize;
-      _loading = false;
-      _notify();
-      repository.catalogUpdates.publish(_drama, retryCover: true);
-      unawaited(store.refreshDrama(_drama).catchError((Object _) {}));
-      unawaited(_supplement(generation));
-    } catch (error) {
+      _applyDetail(detail, generation);
+    } catch (_) {
       if (!_current(generation)) return;
-      _error = error.toString();
-      _loading = false;
-      _notify();
-      repository.catalogUpdates.publish(_drama, retryCover: true);
+      try {
+        await repository.ensureVerified(_drama.source);
+        if (!_current(generation)) return;
+        final detail = await repository.detail(_drama);
+        if (!_current(generation)) return;
+        _applyDetail(detail, generation);
+      } catch (error) {
+        if (!_current(generation)) return;
+        _error = error.toString();
+        _loading = false;
+        _notify();
+        repository.catalogUpdates.publish(_drama, retryCover: true);
+      }
     }
   }
 
+  void _applyDetail(DramaDetail detail, int generation) {
+    // 季數喺補驗之前攞可能失敗咗（橋接未恢復）：詳情成功後
+    // 季數仲未有就再攞一次，唔好成頁冇季數條。
+    if (!_seasonsLoading && _seasonsFor != _drama.id) {
+      unawaited(_loadSeasons(generation));
+    }
+    _drama = repository.catalogUpdates.current(_drama).merge(detail.drama);
+    _episodes = detail.episodes;
+    _cast = detail.cast;
+    _warning = detail.warning;
+    _group = groupCount == 0 ? 0 : resumeIndex ~/ episodeGroupSize;
+    _loading = false;
+    _notify();
+    repository.catalogUpdates.publish(_drama, retryCover: true);
+    unawaited(store.refreshDrama(_drama).catchError((Object _) {}));
+    unawaited(_supplement(generation));
+  }
+
   Future<void> _loadSeasons(int generation) async {
+    if (_seasonsLoading) return;
+    _seasonsLoading = true;
+    final dramaId = _drama.id;
     try {
       final seasons = await repository.seasons(_drama);
       if (!_current(generation)) return;
       _seasons = seasons;
+      _seasonsFor = dramaId;
       _notify();
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _seasonsLoading = false;
+    }
   }
 
   Future<void> selectSeason(DramaSeason season) async {
     if (!allowed || season.drama.id == _drama.id) return;
     _drama = repository.catalogUpdates.current(season.drama);
+    if (_seasons.any((entry) => entry.drama.id == _drama.id)) {
+      _seasonsFor = _drama.id;
+    }
     _episodes = const [];
     _cast = const [];
     _warning = '';

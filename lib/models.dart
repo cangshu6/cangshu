@@ -285,6 +285,8 @@ class ModuleDetailAction {
 /// aes-128-ecb／aes-ecb／aes-cbc 全圖或頭 limit bytes，limit
 /// 須為 16 倍數）；未申報 null 照舊。同義詞 aes128ecb 正規化為
 /// aes-128-ecb、aes-128-cbc 併入 aes-cbc，type 是 algorithm 別名。
+/// 多條規則時每條帶 hosts，核心按封面 host 分流（見 Go
+/// image_decrypt.go）；Dart 只保存申報，解密喺核心做。
 class ImageDecrypt {
   const ImageDecrypt({
     required this.algorithm,
@@ -294,6 +296,7 @@ class ImageDecrypt {
     this.iv = '',
     this.ivEncoding = '',
     this.padding = '',
+    this.hosts = const [],
   });
   final String algorithm;
   final String key;
@@ -302,6 +305,9 @@ class ImageDecrypt {
   final String iv;
   final String ivEncoding;
   final String padding;
+
+  /// 呢條規則適用嘅封面 host；空 = 兜底規則。
+  final List<String> hosts;
 
   static ImageDecrypt? fromJsonOrNull(Object? value) {
     if (value is! Map) return null;
@@ -330,7 +336,22 @@ class ImageDecrypt {
       iv: iv,
       ivEncoding: '${json['ivEncoding'] ?? keyEncoding}',
       padding: '${json['padding'] ?? ''}',
+      hosts: [
+        ...(json['hosts'] as List? ?? const []).whereType<String>(),
+        if (json['host'] is String && (json['host'] as String).isNotEmpty)
+          json['host'] as String,
+      ],
     );
+  }
+
+  /// 多條規則申報：接受陣列（每條物件）或單條物件，唔合法
+  /// 嘅規則逐條跳過。核心 imageDecrypts 欄位行呢條路。
+  static List<ImageDecrypt> listFromJson(Object? value) {
+    if (value is List) {
+      return [for (final row in value) ?fromJsonOrNull(row)];
+    }
+    final single = fromJsonOrNull(value);
+    return single == null ? const [] : [single];
   }
 }
 
@@ -355,6 +376,7 @@ class SourceSite {
     this.vipPrompt = true,
     this.coverAlign = '',
     this.imageDecrypt,
+    this.imageDecrypts = const [],
     this.authUrl = '',
     this.libraryKinds = const [],
     this.baseUrl = '',
@@ -399,6 +421,9 @@ class SourceSite {
     vipPrompt: json['vipPrompt'] != false,
     coverAlign: stringValue(json['coverAlign']),
     imageDecrypt: ImageDecrypt.fromJsonOrNull(json['imageDecrypt']),
+    imageDecrypts: ImageDecrypt.listFromJson(
+      json['imageDecrypts'] ?? json['imageDecrypt'],
+    ),
     authUrl: stringValue(json['authUrl']),
     libraryKinds: LibraryKind.listFromJson(json['libraryKinds']),
     baseUrl: stringValue(json['baseUrl']),
@@ -452,6 +477,7 @@ class SourceSite {
   // 橫幅封面在直身卡片的裁切位置；未申報時為空字串。
   final String coverAlign;
   final ImageDecrypt? imageDecrypt;
+  final List<ImageDecrypt> imageDecrypts;
   // 模組 manifest 申報的瀏覽器登入/驗證頁地址；有此欄位且有 account
   // 能力時，模組頁顯示瀏覽器登入入口。未申報時為空字串。
   final String authUrl;

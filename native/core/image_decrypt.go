@@ -6,6 +6,9 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"net"
+	"net/url"
 	"strings"
 )
 
@@ -21,6 +24,22 @@ import (
 // coverDecryptDecl）。優先序：頂層 imageDecrypt > media.imageDecrypt
 // > 頂層 coverDecrypt > media.coverDecrypt，逐個試，頭一個合法嘅生效；
 // 全部唔合法／未申報照舊原圖，普通圖唔受影響。
+//
+// 多條規則（唔同圖床唔同加密方式）：imageDecrypt／coverDecrypt
+// 都可以寫陣列，每條規則帶 "hosts" 申報適用封面 host，核心按
+// 封面 URL host 分流，唔使 api 2 函數：
+//
+//	"imageDecrypt": [
+//	  {"hosts":["img-a.example.com"],"algorithm":"aes-cbc","key":"<hex>","keyEncoding":"hex","iv":"<32 hex>","ivEncoding":"hex"},
+//	  {"hosts":["*.img-b.example.com"],"algorithm":"xor","key":"...","limit":100},
+//	  {"algorithm":"aes-ecb","key":"<hex>","keyEncoding":"hex"}
+//	]
+//
+// hosts 寫法：完整 host（"img.example.com"）、萬用子域
+// （"*.example.com" 或 ".example.com"，配任何子域）、可帶
+// scheme／port（正規化時剝走）。冇 hosts 嘅規則係兜底，
+// 冇 host 規則命中先用；多條命中用頭一條。最多認 16 條，
+// 唔合法嘅規則逐條跳過。舊單條物件寫法照舊，行為不變。
 //
 // algorithm 同義詞正規化：xor；aes-128-ecb（aes128ecb 同義，key 必須
 // 16 bytes）；aes-ecb（key 16/24/32 bytes）；aes-cbc／aes-128-cbc
@@ -44,6 +63,11 @@ type ImageDecrypt struct {
 	IV          string `json:"iv,omitempty"`
 	IVEncoding  string `json:"ivEncoding,omitempty"`
 	Padding     string `json:"padding,omitempty"`
+	// Hosts 是呢條規則適用嘅封面 host（多條規則分流用）；
+	// 空 = 兜底規則，任何 host 都配。Host 是單數別名，
+	// 正規化時併入 Hosts。
+	Hosts []string `json:"hosts,omitempty"`
+	Host  string   `json:"host,omitempty"`
 }
 
 // coverDecryptDecl 是上游 guoapp manifest coverDecrypt 申報形狀：
@@ -53,14 +77,16 @@ type ImageDecrypt struct {
 // 亦容忍作者將 imageDecrypt 形狀（algorithm/keyEncoding/limit）
 // 寫入 coverDecrypt。
 type coverDecryptDecl struct {
-	Type        string `json:"type"`
-	Algorithm   string `json:"algorithm"`
-	Key         string `json:"key"`
-	KeyEncoding string `json:"keyEncoding"`
-	IV          string `json:"iv"`
-	IVEncoding  string `json:"ivEncoding"`
-	Padding     string `json:"padding"`
-	Limit       int    `json:"limit"`
+	Type        string   `json:"type"`
+	Algorithm   string   `json:"algorithm"`
+	Key         string   `json:"key"`
+	KeyEncoding string   `json:"keyEncoding"`
+	IV          string   `json:"iv"`
+	IVEncoding  string   `json:"ivEncoding"`
+	Padding     string   `json:"padding"`
+	Limit       int      `json:"limit"`
+	Hosts       []string `json:"hosts"`
+	Host        string   `json:"host"`
 }
 
 func (decl *coverDecryptDecl) toImageDecrypt() *ImageDecrypt {
@@ -98,32 +124,201 @@ func (decl *coverDecryptDecl) toImageDecrypt() *ImageDecrypt {
 		IV:          decl.IV,
 		IVEncoding:  ivEncoding,
 		Padding:     padding,
+		Hosts:       decl.Hosts,
+		Host:        decl.Host,
 	}
+}
+
+// imageDecryptDecls 接受單條物件或多條陣列兩種申報形狀。
+type imageDecryptDecls []*ImageDecrypt
+
+func (decls *imageDecryptDecls) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*decls = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []*ImageDecrypt
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		*decls = list
+		return nil
+	}
+	var single ImageDecrypt
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return err
+	}
+	*decls = []*ImageDecrypt{&single}
+	return nil
+}
+
+// coverDecryptDecls 同 imageDecryptDecls，接受物件或陣列。
+type coverDecryptDecls []*coverDecryptDecl
+
+func (decls *coverDecryptDecls) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*decls = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []*coverDecryptDecl
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		*decls = list
+		return nil
+	}
+	var single coverDecryptDecl
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return err
+	}
+	*decls = []*coverDecryptDecl{&single}
+	return nil
+}
+
+func (decls coverDecryptDecls) toImageDecrypts() []*ImageDecrypt {
+	rules := make([]*ImageDecrypt, 0, len(decls))
+	for _, decl := range decls {
+		rules = append(rules, decl.toImageDecrypt())
+	}
+	return rules
 }
 
 // manifestMedia 是 manifest "media" 段（只取 imageDecrypt／coverDecrypt）。
 type manifestMedia struct {
-	ImageDecrypt *ImageDecrypt     `json:"imageDecrypt"`
-	CoverDecrypt *coverDecryptDecl `json:"coverDecrypt"`
+	ImageDecrypt imageDecryptDecls `json:"imageDecrypt"`
+	CoverDecrypt coverDecryptDecls `json:"coverDecrypt"`
 }
 
 // effectiveImageDecrypt 取申報，優先序見 ImageDecrypt 說明；
 // 唔合法嘅申報跳過試下一個，全部唔合法回 nil，照舊唔解密。
-func (manifest ModuleManifest) effectiveImageDecrypt() *ImageDecrypt {
-	candidates := []*ImageDecrypt{manifest.ImageDecrypt}
+// maxImageDecryptRules 多條規則上限，防申報失控；正常模組
+// 幾個圖床幾條夠用（上游 api 2 最多 4 條，呢度俾足）。
+const maxImageDecryptRules = 16
+
+// effectiveImageDecrypts 取全部規則：按優先序逐組試，頭一組
+// 有合法規則就用晒嗰組（唔跨組混合，避免兩套申報打架）；
+// 組內唔合法嘅規則逐條跳過。全部唔合法回 nil。
+func (manifest ModuleManifest) effectiveImageDecrypts() []*ImageDecrypt {
+	groups := [][]*ImageDecrypt{manifest.ImageDecrypt}
 	if manifest.Media != nil {
-		candidates = append(candidates, manifest.Media.ImageDecrypt)
+		groups = append(groups, manifest.Media.ImageDecrypt)
 	}
-	candidates = append(candidates, manifest.CoverDecrypt.toImageDecrypt())
+	groups = append(groups, manifest.CoverDecrypt.toImageDecrypts())
 	if manifest.Media != nil {
-		candidates = append(candidates, manifest.Media.CoverDecrypt.toImageDecrypt())
+		groups = append(groups, manifest.Media.CoverDecrypt.toImageDecrypts())
 	}
-	for _, candidate := range candidates {
-		if normalized := normalizeImageDecrypt(candidate); normalized != nil {
-			return normalized
+	for _, group := range groups {
+		rules := make([]*ImageDecrypt, 0, len(group))
+		for _, candidate := range group {
+			if len(rules) >= maxImageDecryptRules {
+				break
+			}
+			if normalized := normalizeImageDecrypt(candidate); normalized != nil {
+				rules = append(rules, normalized)
+			}
+		}
+		if len(rules) > 0 {
+			return rules
 		}
 	}
 	return nil
+}
+
+func (manifest ModuleManifest) effectiveImageDecrypt() *ImageDecrypt {
+	if rules := manifest.effectiveImageDecrypts(); len(rules) > 0 {
+		return rules[0]
+	}
+	return nil
+}
+
+// normalizeImageDecryptHosts 正規化規則 hosts：細階、剝 scheme／
+// port／path、去重；"*.example.com"／".example.com" 保留萬用
+// 前綴。認唔到嘅條目丟棄。
+func normalizeImageDecryptHosts(hosts []string, single string) []string {
+	raw := append([]string{}, hosts...)
+	if strings.TrimSpace(single) != "" {
+		raw = append(raw, single)
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, entry := range raw {
+		host := strings.ToLower(strings.TrimSpace(entry))
+		if host == "" {
+			continue
+		}
+		if idx := strings.Index(host, "://"); idx >= 0 {
+			host = host[idx+3:]
+		}
+		if idx := strings.IndexAny(host, "/?#"); idx >= 0 {
+			host = host[:idx]
+		}
+		wildcard := strings.HasPrefix(host, "*.") || strings.HasPrefix(host, ".")
+		host = strings.TrimPrefix(host, "*.")
+		host = strings.TrimPrefix(host, ".")
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, ".")
+		if host == "" || strings.ContainsAny(host, " \t") {
+			continue
+		}
+		if wildcard {
+			host = "*." + host
+		}
+		if seen[host] {
+			continue
+		}
+		seen[host] = true
+		out = append(out, host)
+	}
+	return out
+}
+
+// imageDecryptHostMatches 規則 host 形狀配封面 host：完整相等，
+// 或 "*.example.com" 配任何子域（唔配 example.com 本身）。
+func imageDecryptHostMatches(pattern, host string) bool {
+	if strings.HasPrefix(pattern, "*.") {
+		return strings.HasSuffix(host, pattern[1:])
+	}
+	return pattern == host
+}
+
+// selectImageDecrypt 按封面 URL host 揀規則：頭一條 hosts 命中
+// 嘅優先；冇命中用頭一條冇 hosts 嘅兜底規則；都冇回 nil
+// （照舊原圖，唔好亂解）。URL 解唔到 host 淨係兜底配。
+func selectImageDecrypt(rules []*ImageDecrypt, rawURL string) *ImageDecrypt {
+	if len(rules) == 0 {
+		return nil
+	}
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+		host = strings.ToLower(parsed.Hostname())
+	}
+	var fallback *ImageDecrypt
+	for _, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		if len(rule.Hosts) == 0 {
+			if fallback == nil {
+				fallback = rule
+			}
+			continue
+		}
+		if host == "" {
+			continue
+		}
+		for _, pattern := range rule.Hosts {
+			if imageDecryptHostMatches(pattern, host) {
+				return rule
+			}
+		}
+	}
+	return fallback
 }
 
 // canonicalImageDecryptAlgorithm 將 algorithm／type 同義詞正規化；
@@ -160,6 +355,8 @@ func normalizeImageDecrypt(decrypt *ImageDecrypt) *ImageDecrypt {
 	normalized := *decrypt
 	normalized.Algorithm = algorithm
 	normalized.Type = ""
+	normalized.Hosts = normalizeImageDecryptHosts(decrypt.Hosts, decrypt.Host)
+	normalized.Host = ""
 	normalized.KeyEncoding = strings.ToLower(strings.TrimSpace(decrypt.KeyEncoding))
 	if normalized.KeyEncoding == "" {
 		normalized.KeyEncoding = "utf8"
@@ -366,6 +563,51 @@ func imageDecryptForSource(source string) *ImageDecrypt {
 		}
 	}
 	return nil
+}
+
+// imageDecryptsForSource 按來源 id 查全部解密規則；舊 descriptor
+// 淨得單條嗰陣包返一條 list。
+func imageDecryptsForSource(source string) []*ImageDecrypt {
+	for _, descriptor := range registeredDescriptors() {
+		if descriptor.ID == source {
+			if len(descriptor.ImageDecrypts) > 0 {
+				return descriptor.ImageDecrypts
+			}
+			if descriptor.ImageDecrypt != nil {
+				return []*ImageDecrypt{descriptor.ImageDecrypt}
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+// imageDecryptForSourceURL 按來源＋封面 URL host 揀啱嘅解密規則。
+func imageDecryptForSourceURL(source, rawURL string) *ImageDecrypt {
+	return selectImageDecrypt(imageDecryptsForSource(source), rawURL)
+}
+
+// imageDecryptCacheTagForRules 多條規則快取指紋：單條冇 hosts
+// 沿用舊 tag（舊快取唔作廢）；其餘 v4 指紋含全部規則同 hosts，
+// 改申報自動作廢舊快取。
+func imageDecryptCacheTagForRules(rules []*ImageDecrypt) string {
+	if len(rules) == 0 {
+		return ""
+	}
+	if len(rules) == 1 && len(rules[0].Hosts) == 0 {
+		return imageDecryptCacheTag(rules[0])
+	}
+	var b strings.Builder
+	b.WriteString("\x00imageDecrypt:v4:")
+	for _, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		b.WriteString(rule.Algorithm + ":" + rule.KeyEncoding + ":" + rule.Key +
+			":" + rule.IVEncoding + ":" + rule.IV + ":" + rule.Padding +
+			":" + itoa(rule.Limit) + ":[" + strings.Join(rule.Hosts, ",") + "];")
+	}
+	return b.String()
 }
 
 // imageDecryptCacheTag 令封面快取 key 區分解密申報：模組加／改

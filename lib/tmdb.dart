@@ -387,9 +387,31 @@ List<TmdbPerson> parseTmdbCrew(Object? crewRows, {Object? createdBy}) {
   return people.take(24).toList();
 }
 
-/// 由 videos 結果揀預告：YouTube Trailer 官方優先，其次 Trailer，
-/// 再 Teaser。冇就回空，UI 收起預告掣。
-String pickTrailerKey(List videos) {
+/// 詳情請求參數：videos 要中英文都攞，唔跟請求語言過濾——
+/// TMDB videos 跟 language 過濾，繁體請求只回繁體地區預告、
+/// 簡體只回簡體地區，另一邊有預告都攞唔到（用戶轉繁體預告掣
+/// 即出返就係咁）。include_video_language 明示 zh,en,null
+/// （null = 無語言標記嗰啲），揀邊條由 [pickTrailerKey] 按
+/// 中文（跟繁簡地區）優先決定。
+Map<String, String> tmdbDetailQuery() => const {
+  'append_to_response': 'credits,videos,recommendations',
+  'include_video_language': 'zh,en,null',
+};
+
+/// 由 videos 結果揀預告：中文（跟繁簡地區）優先，其次英文，
+/// 再其他語言／無語言標記；同一層入面官方 Trailer 優先，
+/// 其次 Trailer，再 Teaser。冇就回空，UI 收起預告掣。
+/// [language] 係請求語言（zh-TW 繁體／zh-CN 簡體），決定
+/// 中文預告邊個地區行先（繁體 TW/HK/MO、簡體 CN/SG）。
+String pickTrailerKey(List videos, {String language = 'zh-CN'}) {
+  final traditional =
+      language.contains('TW') ||
+      language.contains('HK') ||
+      language.contains('MO') ||
+      language.contains('Hant');
+  final preferredRegions = traditional
+      ? const {'TW', 'HK', 'MO'}
+      : const {'CN', 'SG'};
   Map? best;
   var bestScore = -1;
   for (final row in videos) {
@@ -397,12 +419,21 @@ String pickTrailerKey(List videos) {
     if ('${row['site'] ?? ''}' != 'YouTube') continue;
     final key = row['key'];
     if (key is! String || key.isEmpty) continue;
-    final type = '${row['type'] ?? ''}';
-    var score = switch (type) {
-      'Trailer' => 2,
-      'Teaser' => 1,
-      _ => 0,
+    final isoLanguage = '${row['iso_639_1'] ?? ''}'.toLowerCase();
+    final isoRegion = '${row['iso_3166_1'] ?? ''}'.toUpperCase();
+    final tier = switch (isoLanguage) {
+      'zh' => preferredRegions.contains(isoRegion) ? 40 : 30,
+      'en' => 20,
+      _ => 10,
     };
+    final type = '${row['type'] ?? ''}';
+    var score =
+        tier +
+        switch (type) {
+          'Trailer' => 2,
+          'Teaser' => 1,
+          _ => 0,
+        };
     if (row['official'] == true) score += 2;
     if (score > bestScore) {
       bestScore = score;
@@ -574,9 +605,7 @@ class TmdbClient {
   }
 
   Future<TmdbDetail> detail(String mediaType, int id) async {
-    final json = await _get('/$mediaType/$id', {
-      'append_to_response': 'credits,videos,recommendations',
-    });
+    final json = await _get('/$mediaType/$id', tmdbDetailQuery());
     final item = TmdbItem.fromJson(json, mediaType: mediaType);
     if (item == null) throw const TmdbException('bad-json');
     final credits = json['credits'] is Map
@@ -598,7 +627,10 @@ class TmdbClient {
           if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
       ],
       crew: parseTmdbCrew(credits['crew'], createdBy: json['created_by']),
-      trailerKey: pickTrailerKey(videos is List ? videos : const []),
+      trailerKey: pickTrailerKey(
+        videos is List ? videos : const [],
+        language: language,
+      ),
       related: [
         for (final row in (related is List ? related : const []))
           if (row is Map)

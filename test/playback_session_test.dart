@@ -1,9 +1,13 @@
-import 'dart:ui';
+import 'dart:async';
 
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/models.dart';
+import 'package:duanju_app/playback_kernel.dart';
 import 'package:duanju_app/playback_session.dart';
+import 'package:duanju_app/ui/player/playback_sheets.dart';
+import 'package:duanju_app/zh_script.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -67,6 +71,66 @@ class _PlaybackRepository extends FakeRepository {
 
 final _show = drama('show', title: '测试剧');
 
+class _FakeNativeHandle implements PlaybackKernelHandle {
+  _FakeNativeHandle(this.kind);
+
+  @override
+  final PlaybackKernel kind;
+  bool failOpen = false;
+  KernelState _state = const KernelState();
+  final _states = StreamController<KernelState>.broadcast();
+  final _errors = StreamController<String>.broadcast();
+
+  @override
+  KernelState get state => _state;
+  @override
+  Stream<KernelState> get stream => _states.stream;
+  @override
+  Stream<String> get errors => _errors.stream;
+
+  void emit(KernelState state) {
+    _state = state;
+    _states.add(state);
+  }
+
+  void emitError(String error) => _errors.add(error);
+
+  @override
+  Future<void> open(
+    PlaybackPlan plan, {
+    required double positionSeconds,
+    required bool play,
+    required double volume,
+    required double rate,
+  }) async {
+    if (failOpen) throw StateError('native open failed');
+    _state = KernelState(
+      position: Duration(milliseconds: (positionSeconds * 1000).round()),
+      playing: play,
+      volume: volume,
+      rate: rate,
+    );
+  }
+
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> seek(Duration target) async {}
+  @override
+  Future<void> setRate(double rate) async {}
+  @override
+  Future<void> setVolume(double volume) async {}
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {
+    await _states.close();
+    await _errors.close();
+  }
+}
+
 Future<(PlaybackSession, FakePlayer)> _open(
   _PlaybackRepository repository,
   LocalStore store, {
@@ -74,6 +138,7 @@ Future<(PlaybackSession, FakePlayer)> _open(
   double position = 0,
   FakePlayer? standby,
   bool autoplay = true,
+  Map<PlaybackKernel, PlaybackKernelHandle>? nativeHandles,
 }) async {
   final player = FakePlayer();
   final session = PlaybackSession(
@@ -85,6 +150,7 @@ Future<(PlaybackSession, FakePlayer)> _open(
     index: index,
     position: position,
     autoplay: autoplay,
+    nativeHandles: nativeHandles,
   );
   addTearDown(() {
     if (_closed.add(session)) session.dispose();
@@ -531,5 +597,131 @@ void main() {
     expect(session.stalled, isTrue);
     player.buffer(false);
     expect(session.stalled, isFalse);
+  });
+  test(
+    'native size state notifies listeners for portrait/landscape split',
+    () async {
+      // AVPlayer（iOS）同 ExoPlayer（Android）共用 _nativeStateChanged，
+      // 兩邊都要驗：首次尺寸、跨越 1、audioOnly 變化先 notify，
+      // ticker 重複同一尺寸唔 notify。
+      for (final (platform, kernel) in [
+        (TargetPlatform.iOS, PlaybackKernel.avplayer),
+        (TargetPlatform.android, PlaybackKernel.exoplayer),
+      ]) {
+        debugDefaultTargetPlatformOverride = platform;
+        final handle = _FakeNativeHandle(kernel);
+        final store = await openStore();
+        final (session, _) = await _open(
+          _PlaybackRepository(),
+          store,
+          nativeHandles: {kernel: handle},
+        );
+        expect(session.kernelKind, kernel);
+        expect(session.airPlayAvailable, kernel == PlaybackKernel.avplayer);
+        expect(session.aspectKnown, isFalse);
+
+        var notifications = 0;
+        session.addListener(() => notifications++);
+        KernelState state({Size? size, bool audioOnly = false}) => KernelState(
+          position: const Duration(seconds: 1),
+          duration: const Duration(seconds: 100),
+          playing: true,
+          videoSize: size,
+          audioOnly: audioOnly,
+        );
+
+        // 首次已知尺寸（橫屏）：分流 listener 要收到。
+        handle.emit(state(size: const Size(1920, 1080)));
+        await pumpEventQueue();
+        expect(notifications, 1, reason: '$kernel first size');
+        expect(session.aspectRatio, greaterThan(1));
+
+        // ticker 重複同一尺寸：唔再 notify。
+        handle.emit(state(size: const Size(1920, 1080)));
+        handle.emit(state(size: const Size(1280, 720)));
+        await pumpEventQueue();
+        expect(notifications, 1, reason: '$kernel ticker repeat');
+
+        // 比例跨越 1（橫→豎）：notify。
+        handle.emit(state(size: const Size(720, 1280)));
+        await pumpEventQueue();
+        expect(notifications, 2, reason: '$kernel crossing 1');
+        expect(session.aspectRatio, lessThan(1));
+
+        // audioOnly 變化：notify，audio 分流跟住變。
+        handle.emit(state(audioOnly: true));
+        await pumpEventQueue();
+        expect(notifications, 3, reason: '$kernel audioOnly on');
+        expect(session.audio, isTrue);
+
+        handle.emit(state(size: const Size(720, 1280)));
+        await pumpEventQueue();
+        expect(notifications, 4, reason: '$kernel audioOnly off');
+        expect(session.audio, isFalse);
+
+        _close(session);
+        await pumpEventQueue();
+      }
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    },
+  );
+
+  test('native open failure falls back to mpv with a toast', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final handle = _FakeNativeHandle(PlaybackKernel.avplayer)..failOpen = true;
+    final store = await openStore();
+    final (session, _) = await _open(
+      _PlaybackRepository(),
+      store,
+      nativeHandles: {PlaybackKernel.avplayer: handle},
+    );
+    await pumpEventQueue();
+
+    expect(session.kernelKind, PlaybackKernel.mpv);
+    expect(session.airPlayAvailable, isFalse);
+    expect(session.routeNotice, zh('已自动切换到 mpv'));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+  });
+  testWidgets('settings sheet shows actual kernel and updates on fallback', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final handle = _FakeNativeHandle(PlaybackKernel.avplayer);
+    // session 有真 timer（保存／健康檢查），開 session 同回退
+    // 要行 runAsync，唔好喺 testWidgets fake async 入面等。
+    final session = await tester.runAsync(() async {
+      final store = await openStore();
+      final (session, _) = await _open(
+        _PlaybackRepository(),
+        store,
+        nativeHandles: {PlaybackKernel.avplayer: handle},
+      );
+      return session;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlaybackSettingsList(
+            session: session!,
+            onFailure: () {},
+            onCast: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('${zh('播放内核')}：AVPlayer'), findsOneWidget);
+
+    // 原生核播放中失敗回退 mpv：設定頁即時跟住變，唔使重開。
+    await tester.runAsync(() async {
+      handle.emitError('native playback failed');
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+    expect(session.kernelKind, PlaybackKernel.mpv);
+    expect(find.text('${zh('播放内核')}：mpv'), findsOneWidget);
+    expect(session.routeNotice, zh('已自动切换到 mpv'));
+    debugDefaultTargetPlatformOverride = null;
   });
 }

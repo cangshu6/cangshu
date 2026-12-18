@@ -27,6 +27,7 @@ import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_lock.dart';
+import 'player_overlays.dart';
 import 'player_status.dart';
 import 'player_tap.dart';
 import 'player_video.dart';
@@ -531,6 +532,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               ),
             _hint(),
             if (_session.saveWarning case final warning?) _saveWarning(warning),
+            if (_session.routeNotice case final notice?)
+              PlayerRouteNoticeBadge(text: notice, bottom: 96),
             FadePresence(
               duration: Motion.medium,
               child: _session.loading
@@ -813,8 +816,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showSeek = fits(_iconSlot * 2);
     final showSettings = fits(_iconSlot);
     final showRoute =
-        _session.hasRoutes &&
-        fits(_textSlot('线路 ${_session.routeIndex + 1}'));
+        _session.hasRoutes && fits(_textSlot('线路 ${_session.routeIndex + 1}'));
     final showSpeed = fits(_textSlot(speed, bold: true));
     final showQuality = fits(_textSlot(_session.qualityLabel));
     final showWide = !widget.touch && !widget.fullscreen && fits(_iconSlot);
@@ -1497,7 +1499,8 @@ class PlaybackFailure extends StatelessWidget {
                             context,
                             source,
                           );
-                          loggedIn = status != null && status['loggedIn'] == true;
+                          loggedIn =
+                              status != null && status['loggedIn'] == true;
                         } else if (auth.isForm) {
                           loggedIn =
                               await showModuleFormLogin(context, source) !=
@@ -1517,7 +1520,9 @@ class PlaybackFailure extends StatelessWidget {
                     FilledButton(
                       focusNode: retryFocus,
                       onPressed: session.retry,
-                      child: Text(session.localFailure ? zh('重试本地播放') : zh('重试')),
+                      child: Text(
+                        session.localFailure ? zh('重试本地播放') : zh('重试'),
+                      ),
                     ),
                   if (!session.loginRequired && session.currentPosition > 0)
                     TextButton(

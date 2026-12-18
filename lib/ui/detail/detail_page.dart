@@ -318,9 +318,10 @@ class _DetailPageState extends State<DetailPage> {
   String _keyedDrama = '';
   bool _expanded = false;
   // 跨模組同名劇：查到嘅快照（撳 ⇄ icon 彈下拉嗰陣用）；
-  // 查詢唔喺入頁嗰陣即刻跑——等詳情本身載入完成＋首幀畫好先開始
-  // （見 _requestSameTitleLoad），集數唔喺入頁嗰陣補，等用戶開
-  // ⇄ 下拉先懶補（見 _ensureSameTitleCounts）。
+  // 懶載入：入詳情唔自動查全池（短劇源成池幾十個，一齊搜尋
+  // 拖慢詳情首屏，真機 A/B 證實），撳 ⇄ 先查、結果／集數撳完
+  // 先出（見 _showSameTitleMenu）。集數一樣等開下拉先懶補
+  // （見 _ensureSameTitleCounts）。
   SameTitleSnapshot? _sameTitle;
   bool _sameTitleFilling = false;
   String _sameTitleKey = '';
@@ -330,8 +331,6 @@ class _DetailPageState extends State<DetailPage> {
   final _sameTitleLive = ValueNotifier<_SameTitleLiveState>(
     const _SameTitleLiveState(),
   );
-  // 自動觸發嘅同名查詢係咪已排／跑緊（入頁嗰陣只排一次）。
-  bool _sameTitleLoadPending = false;
   // 自動觸發嘅同番號版本查詢係咪已排／跑緊（入頁嗰陣只排一次）。
   bool _relatedVersionsLoadPending = false;
   // ⇄ 下拉開緊嗰陣為 true：搜尋進度返到有新命中結果未補集數
@@ -371,10 +370,8 @@ class _DetailPageState extends State<DetailPage> {
       widget.store,
       widget.drama,
     )..addListener(_detailsChanged);
-    // 同名查詢同同番號版本查詢都唔好喺度即刻跑：等首幀畫好＋詳情本身
-    // 載入完成先開始，唔好同入頁搶網絡／CPU／Go 引擎（見
-    // _requestSameTitleLoad、_requestRelatedVersionsLoad）。
-    _requestSameTitleLoad();
+    // 同名查詢懶載入：入頁唔查，撳 ⇄ 先查（見 _showSameTitleMenu）。
+    // 同番號版本查詢（單一模組內）照舊延遲觸發，唔同入頁搶資源。
     _requestRelatedVersionsLoad();
   }
 
@@ -424,13 +421,19 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _refresh() async {
     final details = _details!;
     await details.load();
-    // 下拉刷新同時重查跨模組同名劇最新集數（跳過快取，背景跑）。
-    unawaited(_loadSameTitle(force: true));
+    // 下拉刷新：用戶之前撳過 ⇄ 查過呢套先重查最新集數（跳過
+    // 快取，背景跑）；未撳過唔好借刷新自動查全池，懶載入照舊。
+    if (_sameTitle != null &&
+        _sameTitleKey ==
+            '${details.drama.source}\n${details.drama.title.trim()}') {
+      unawaited(_loadSameTitle(force: true));
+    }
     // 同番號版本一樣跳過快取重查。
     unawaited(_loadRelatedVersions(force: true));
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(zh(details.error!))));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(zh(details.error!))));
   }
 
   double _startAt(int index, {required bool resume}) {
@@ -472,10 +475,15 @@ class _DetailPageState extends State<DetailPage> {
     final seasons = _details!.seasons;
     _handle?.session.syncSeasons(seasons);
     _watched?.session.syncSeasons(seasons);
-    // 換季／換劇（標題變咗）先重查同名劇；淨係集數更新唔重查。
-    // 同名查詢照樣延遲觸發，唔好同換劇嗰下搶資源。
+    // 換季／換劇（標題變咗）：同名快照作廢，唔自動重查——
+    // 懶載入，撳 ⇄ 先查新劇。淨係集數更新唔郁快照。
     final key = '${_details!.drama.source}\n${_details!.drama.title.trim()}';
-    if (key != _sameTitleKey) _requestSameTitleLoad();
+    if (key != _sameTitleKey && _sameTitle != null) {
+      _sameTitle = null;
+      _sameTitleKey = '';
+      _sameTitleGeneration++;
+      _sameTitleLive.value = const _SameTitleLiveState();
+    }
     // 換劇（drama id 變咗）先重查同番號版本；淨係集數更新唔重查。
     // 同名查詢一樣延遲觸發，唔好同換劇嗰下搶資源。
     if (_details!.drama.id != _relatedVersionsKey) {
@@ -924,8 +932,9 @@ class _DetailPageState extends State<DetailPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -2171,9 +2180,9 @@ class _DetailPageState extends State<DetailPage> {
   /// 跨模組同名劇候選源：已安裝＋已啟用嘅短劇模組（store.sources
   /// 已經按 allowsSource 過濾：已安裝、已啟用、綠色模式合規），
   /// 有搜尋能力先問。包括目前模組，等快取一次過覆蓋全部模組；
-  /// 目前模組由 SameTitleFinder 喺顯示嗰陣先濾走（excludeSourceId），
-  /// 唔喺度排除，否則唔同模組入去嘅快取 key／結果唔一致。
-  /// 來源一律由模組申報決定，唔寫死。
+  /// 目前模組包埋喺清單入面，SameTitleFinder 按 excludeSourceId
+  /// 查詢同顯示都排除佢（自己源唔查唔列）；清單包埋佢先知邊個
+  /// 係自己源、快取覆蓋點計。來源一律由模組申報決定，唔寫死。
   List<SourceSite> get _sameTitleSources {
     return widget.store.sources
         .where(
@@ -2198,9 +2207,10 @@ class _DetailPageState extends State<DetailPage> {
     return zh('搜寻模组现有');
   }
 
-  /// ⇄ icon 係咪顯示：短劇頁只喺同名查詢完成、而且確實有其他
-  /// 模組同名劇嗰陣先顯示（見 _showSwapIcon 下面短劇分支嘅
-  /// 原有邏輯）。非短劇頁申報咗 sameCodeVersions 嘅一樣：
+  /// ⇄ icon 係咪顯示：短劇頁懶載入——有其他短劇源可查就即刻
+  /// 顯示，唔等查詢、唔預先知有冇同名劇（數目／結果撳完先出，
+  /// 查完冇就下拉顯示未找到，唔係死掣）。非短劇頁申報咗
+  /// sameCodeVersions 嘅照舊：
   /// 只喺版本查詢完成、而且確實有版本嗰陣先顯示；查詢未完成
   /// （_relatedVersions 仲係 null，或者 _relatedVersionsKey
   /// 唔係而家呢套劇）一律唔顯示，唔好未查完就閃現／消失；
@@ -2210,11 +2220,8 @@ class _DetailPageState extends State<DetailPage> {
   /// icon——原本「撳 ⇄ 開搜尋頁」嘅功能已刪走，唔保留。
   bool _showSwapIcon(DramaDetails details) {
     if (_isShortDrama(details)) {
-      final drama = details.drama;
-      final key = '${drama.source}\n${drama.title.trim()}';
-      return _sameTitle != null &&
-          _sameTitleKey == key &&
-          _sameTitle!.matches.isNotEmpty;
+      return details.drama.title.trim().isNotEmpty &&
+          _sameTitleSources.any((site) => site.id != details.drama.source);
     }
     if (SourceSite.byId(details.drama.source).sameCodeVersions) {
       final key = details.drama.id;
@@ -2237,29 +2244,9 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 自動同名查詢：等首幀畫好＋詳情本身載入完成先開始，唔好喺
-  /// didChangeDependencies 即刻跑、唔好同入頁搶網絡／CPU／Go 引擎。
-  /// 詳情載入失敗都會將 loading 清走，唔會等死。換劇／換季嗰陣由
-  /// _detailsChanged 再排一次；排緊嗰陣唔重複排。
-  void _requestSameTitleLoad() {
-    if (_sameTitleLoadPending) return;
-    _sameTitleLoadPending = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future.delayed(const Duration(milliseconds: 300), () async {
-        while (mounted && _details!.loading) {
-          await Future.delayed(const Duration(milliseconds: 200));
-        }
-        if (!mounted) return;
-        _sameTitleLoadPending = false;
-        unawaited(_loadSameTitle());
-      });
-    });
-  }
-
   /// 自動同番號版本查詢：等首幀畫好＋詳情本身載入完成先開始，唔好喺
   /// didChangeDependencies 即刻跑、唔好同入頁搶網絡／CPU／Go 引擎。
-  /// 同 _requestSameTitleLoad 一樣嘅延遲觸發寫法。換劇嗰陣由
-  /// _detailsChanged 再排一次；排緊嗰陣唔重複排。
+  /// 換劇嗰陣由 _detailsChanged 再排一次；排緊嗰陣唔重複排。
   void _requestRelatedVersionsLoad() {
     if (_relatedVersionsLoadPending) return;
     _relatedVersionsLoadPending = true;
@@ -2334,8 +2321,8 @@ class _DetailPageState extends State<DetailPage> {
         sources: sources,
         search: (sourceId, query) =>
             repository.catalog(sourceId, query: query, page: 1),
-        // 目前模組唔列自己，但查詢同快取覆蓋全部模組，等唔同模組
-        // 入去見到同一批其餘結果。
+        // 目前模組唔查唔列自己；快取覆蓋記低查過邊啲源，唔同
+        // 模組入去只補查未覆蓋嗰源，見到同一批其餘結果。
         excludeSourceId: drama.source,
         onProgress: (progress) {
           if (!mounted || generation != _sameTitleGeneration) return;
@@ -2603,13 +2590,20 @@ class _DetailPageState extends State<DetailPage> {
   /// 唔閃爍。撳行跳去嗰模組詳情頁（replace，唔疊加）；最底強制
   /// 刷新（撳完選單唔關，繼續 live 更新）。
   /// 選單開住嗰陣快照過期會背景重查，舊數字繼續顯示住先。
+  /// 懶載入觸發點：未查過（入頁冇自動查）就而家先查全池，
+  /// 選單即刻開、顯示搜尋中，結果串流逐行入；查過就用快照，
+  /// 過期先背景重查。
   Future<void> _showSameTitleMenu(BuildContext buttonContext) async {
-    final snapshot = _sameTitle;
-    final matches = snapshot?.matches ?? const <SameTitleMatch>[];
-    if (matches.isEmpty && !_sameTitleLive.value.searching) {
-      return;
-    }
-    if (snapshot != null && snapshot.isStale) {
+    final details = _details;
+    final key = details == null
+        ? ''
+        : '${details.drama.source}\n${details.drama.title.trim()}';
+    final snapshot = _sameTitleKey == key ? _sameTitle : null;
+    if (snapshot == null) {
+      if (!_sameTitleLive.value.searching) {
+        unawaited(_loadSameTitle());
+      }
+    } else if (snapshot.isStale) {
       unawaited(_loadSameTitle(force: true));
     }
     _sameTitleMenuOpen = true;

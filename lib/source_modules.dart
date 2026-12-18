@@ -12,6 +12,7 @@ class SourceModule {
     this.adult = false,
     this.coverAlign = '',
     this.imageDecrypt,
+    this.imageDecrypts = const [],
     this.authUrl = '',
     this.libraryKinds = const [],
     this.auth,
@@ -51,6 +52,9 @@ class SourceModule {
     adult: json['adult'] == true,
     coverAlign: json['coverAlign'] as String? ?? '',
     imageDecrypt: ImageDecrypt.fromJsonOrNull(json['imageDecrypt']),
+    imageDecrypts: ImageDecrypt.listFromJson(
+      json['imageDecrypts'] ?? json['imageDecrypt'],
+    ),
     authUrl: json['authUrl'] as String? ?? '',
     libraryKinds: LibraryKind.listFromJson(json['libraryKinds']),
     auth: ModuleAuth.fromJsonOrNull(json['auth']),
@@ -89,6 +93,7 @@ class SourceModule {
   final bool adult;
   final String coverAlign;
   final ImageDecrypt? imageDecrypt;
+  final List<ImageDecrypt> imageDecrypts;
   final String authUrl;
   final List<LibraryKind> libraryKinds;
   final ModuleAuth? auth;

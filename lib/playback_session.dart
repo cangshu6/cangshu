@@ -90,6 +90,7 @@ class PlaybackSession extends ChangeNotifier {
     required int index,
     double position = 0,
     bool autoplay = true,
+    @visibleForTesting Map<PlaybackKernel, PlaybackKernelHandle>? nativeHandles,
   }) : _engaged = autoplay,
        _index = index,
        _epoch = store.profileEpoch {
@@ -114,11 +115,13 @@ class PlaybackSession extends ChangeNotifier {
     // ExoPlayer），訂閱跟 session 一世，_bind（mpv standby swap）
     // 唔可以掂佢哋，dispose 先一齊釋放。
     for (final kernel in availablePlaybackKernels()) {
-      final PlaybackKernelHandle? handle = switch (kernel) {
-        PlaybackKernel.avplayer => AvPlayerKernelHandle(),
-        PlaybackKernel.exoplayer => ExoPlayerKernelHandle(),
-        PlaybackKernel.mpv => null,
-      };
+      final PlaybackKernelHandle? handle =
+          nativeHandles?[kernel] ??
+          switch (kernel) {
+            PlaybackKernel.avplayer => AvPlayerKernelHandle(),
+            PlaybackKernel.exoplayer => ExoPlayerKernelHandle(),
+            PlaybackKernel.mpv => null,
+          };
       if (handle == null) continue;
       _nativeHandles[kernel] = handle;
       _nativeSubscriptions.addAll([
@@ -371,8 +374,10 @@ class PlaybackSession extends ChangeNotifier {
   /// 唔再逐處寫二元判斷，加內核唔使改派發。
   PlaybackKernelHandle? get _nativeHandle => _nativeHandles[_kernelKind];
 
-  AvPlayerKernelHandle? get _av =>
-      _nativeHandles[PlaybackKernel.avplayer] as AvPlayerKernelHandle?;
+  AvPlayerKernelHandle? get _av {
+    final handle = _nativeHandles[PlaybackKernel.avplayer];
+    return handle is AvPlayerKernelHandle ? handle : null;
+  }
 
   /// 統一播放狀態，UI/session 只讀呢個，唔直接讀 media_kit state。
   KernelState get kernelState => _nativeHandle?.state ?? _mpvState(player);
@@ -455,11 +460,28 @@ class PlaybackSession extends ChangeNotifier {
 
   void _nativeStateChanged(PlaybackKernel kernel, KernelState state) {
     if (_closed || _kernelKind != kernel || !_nativeOpen) return;
+    // 尺寸／純音頻變化要通知 listener：豎橫分流（PlaybackPage
+    // _measure）、PiP 比例、詳情等尺寸都靠 session listener，
+    // _sync 只派 kernel stream 唔 notify，唔通知就永遠停喺
+    // 未知尺寸嗰邊（橫屏片入豎屏頁、打橫唔轉）。只喺首次已知
+    // 尺寸、比例跨越 1（豎⇄橫分界）、audioOnly 變化嗰陣通知
+    // 一次，唔好每個 ticker（250/500ms）都 notify 重畫成頁。
+    // AVPlayer／ExoPlayer 共用呢條路徑，一齊生效。
+    final previousSize = _videoSize;
+    final previousAudio = _audioDetected;
     if (state.audioOnly) _audioDetected = true;
     if (state.videoSize != null) {
       _videoSize = state.videoSize;
       // 有畫面即唔係純音頻；清走開播初期誤判嘅 audioOnly 殘留。
       _audioDetected = false;
+    }
+    final size = _videoSize;
+    final sizeNotify =
+        size != null &&
+        (previousSize == null ||
+            (previousSize.aspectRatio >= 1) != (size.aspectRatio >= 1));
+    if (sizeNotify || _audioDetected != previousAudio) {
+      _notify();
     }
     // 原生 ticker 每 250/500ms 重複報同一狀態；buffering/endBoost
     // 只跟轉變行，唔好每次都重 arm stall timer/取消長按倍速。
@@ -529,6 +551,8 @@ class PlaybackSession extends ChangeNotifier {
         await _setRate(_rate);
         _loading = false;
         _notify();
+        // 回退成功先提示，唔好未切成先講已切換。
+        _setRouteNotice(zh('已自动切换到 ${next.label}'));
         danmaku.setPlan(plan);
         _syncDanmaku();
       } catch (_) {
@@ -611,6 +635,7 @@ class PlaybackSession extends ChangeNotifier {
         ),
       );
       await _openKernel(plan, positionSeconds, force: next);
+      _setRouteNotice(zh('已自动切换到 ${next.label}'));
       return;
     }
     _armNoPictureWatchdog();
@@ -1023,8 +1048,9 @@ class PlaybackSession extends ChangeNotifier {
       await saveProgress();
       final next = await repository.detail(season.drama);
       if (!_current(ticket) || !_foreground) return false;
-      if (next.episodes.isEmpty)
+      if (next.episodes.isEmpty) {
         throw AppFailure(zh('${season.label}暂时没有可播放的分集'));
+      }
       final watch = resume ? store.watched(season.drama.id) : null;
       final index = resumeEpisodeIndex(next.episodes, watch);
       final position =

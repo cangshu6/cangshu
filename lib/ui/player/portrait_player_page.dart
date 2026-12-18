@@ -77,6 +77,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   Timer? _idleTimer;
   bool _idle = false;
   bool _quietSwitch = false;
+
   /// 新手引導（+217）：高亮頂欄齒輪設定掣。
   final _coachGearKey = GlobalKey();
   late bool _lastPaused = _session.paused;
@@ -887,7 +888,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                         color: Colors.white,
                       ),
                       Text(
-                        zh('${_lockArmed ? '' : '下滑'}松手${locked ? '取消' : '锁定'} ${session.store.playbackPreferences.boostLabel}'),
+                        zh(
+                          '${_lockArmed ? '' : '下滑'}松手${locked ? '取消' : '锁定'} ${session.store.playbackPreferences.boostLabel}',
+                        ),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 15,
@@ -1004,6 +1007,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ],
           ),
         ),
+        if (session.airPlayAvailable)
+          IconButton(
+            onPressed: () => unawaited(session.showAirPlayPicker()),
+            icon: const Icon(Icons.airplay_rounded),
+            color: Colors.white,
+            tooltip: 'AirPlay',
+            style: IconButton.styleFrom(fixedSize: const Size.square(48)),
+          ),
         IconButton(
           key: _coachGearKey,
           onPressed: () => unawaited(_openSettings()),
@@ -1073,10 +1084,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         child: Stack(
           alignment: Alignment.center,
           children: [
-            if (forward)
-              Transform.flip(flipX: true, child: arrow)
-            else
-              arrow,
+            if (forward) Transform.flip(flipX: true, child: arrow) else arrow,
             Text(
               '$seconds',
               style: const TextStyle(
@@ -1413,42 +1421,42 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
           borderRadius: BorderRadius.circular(12),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-          onTap: () {
-            Navigator.pop(context);
-            widget.onSeasons();
-          },
-          child: SizedBox(
-            height: 44,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
-              child: Row(
-                spacing: 8,
-                children: [
-                  Icon(Icons.layers_rounded, size: 18, color: colors.primary),
-                  Text(
-                    current?.label ?? zh('系列多季'),
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '共 ${seasons.length} 季',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: colors.onSurfaceVariant,
+            onTap: () {
+              Navigator.pop(context);
+              widget.onSeasons();
+            },
+            child: SizedBox(
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Icon(Icons.layers_rounded, size: 18, color: colors.primary),
+                    Text(
+                      current?.label ?? zh('系列多季'),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ],
+                    Expanded(
+                      child: Text(
+                        '共 ${seasons.length} 季',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
           ),
         ),
       ),
@@ -1507,26 +1515,26 @@ class SeasonSheet extends StatelessWidget {
                     borderRadius: BorderRadius.circular(14),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                    onTap: current
-                        ? null
-                        : () {
-                            onSeason(season);
-                            Navigator.pop(context);
-                          },
-                    child: Center(
-                      child: Text(
-                        season.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: current
-                              ? colors.onPrimaryContainer
-                              : colors.onSurface,
+                      onTap: current
+                          ? null
+                          : () {
+                              onSeason(season);
+                              Navigator.pop(context);
+                            },
+                      child: Center(
+                        child: Text(
+                          season.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: current
+                                ? colors.onPrimaryContainer
+                                : colors.onSurface,
+                          ),
                         ),
                       ),
-                    ),
                     ),
                   ),
                 );

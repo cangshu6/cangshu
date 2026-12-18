@@ -67,7 +67,7 @@ func (transport failingTransport) RoundTrip(request *http.Request) (*http.Respon
 	return nil, &url.Error{Op: "Get", URL: request.URL.String(), Err: transport.err}
 }
 
-// 更新檢查已改經同步伺服器，核心退役入口唔上網、錯誤唔出地址。
+// 更新檢查傳輸錯誤唔出帳號 repo URL，淨分類文案。
 func TestCheckUpdateTransportErrorMasked(t *testing.T) {
 	engine := &nativeEngine{downloader: &Downloader{client: &http.Client{
 		Transport: failingTransport{err: errors.New("dial tcp: connection refused")},
@@ -81,7 +81,7 @@ func TestCheckUpdateTransportErrorMasked(t *testing.T) {
 			t.Fatalf("update error leaks %q: %q", leak, err)
 		}
 	}
-	if !strings.Contains(err.Error(), "检查更新失败") {
+	if !strings.Contains(err.Error(), "连接中断") {
 		t.Fatalf("update error = %q", err)
 	}
 }

@@ -14,7 +14,6 @@ import '../core_bridge.dart';
 import '../local_store.dart';
 import '../module_errors.dart';
 import '../store_gate.dart';
-import '../sync_models.dart';
 import '../zh_script.dart';
 import 'app_scope.dart';
 import 'modules/module_update_prompt.dart';
@@ -25,18 +24,6 @@ var _checked = false;
 const _manualCooldown = Duration(seconds: 30);
 DateTime? _lastManualCheck;
 AppUpdate? _lastManualUpdate;
-
-/// Widget test 注入點：換走真查更新（唔上網）；生產永遠 null。
-@visibleForTesting
-Future<AppUpdate?> Function(String currentVersion)? debugUpdateCheckerOverride;
-
-@visibleForTesting
-void debugResetUpdatePromptState() {
-  _checked = false;
-  _lastManualCheck = null;
-  _lastManualUpdate = null;
-  debugUpdateCheckerOverride = null;
-}
 
 enum _UpdateChoice { mute, skip, dismiss, download }
 
@@ -63,10 +50,7 @@ Future<void> _checkAppUpdateAtStartup(
   try {
     current = await currentAppVersion();
     if (!store.checkUpdates) return;
-    final checker = debugUpdateCheckerOverride;
-    final latest = checker != null
-        ? await checker(current)
-        : await StoreGate(store, repository).checkUpdate(current);
+    final latest = await StoreGate(store, repository).checkUpdate(current);
     if (latest == null) return;
     update = latest;
   } catch (_) {
@@ -89,7 +73,7 @@ Future<void> _checkAppUpdateAtStartup(
 Future<void> checkUpdateManually(BuildContext context) async {
   final scope = AppScope.of(context);
   final repository = scope.repository;
-  final syncStore = scope.store ?? scope.syncEngine?.store;
+  final syncStore = scope.syncEngine?.store;
   final messenger = ScaffoldMessenger.of(context);
   final String current;
   final AppUpdate? update;
@@ -99,17 +83,9 @@ Future<void> checkUpdateManually(BuildContext context) async {
     if (last != null && DateTime.now().difference(last) < _manualCooldown) {
       update = _lastManualUpdate;
     } else {
-      final checker = debugUpdateCheckerOverride;
-      // syncStore 為 null 都行伺服器路（預設地址、未登入查），
-      // 唔再跌返核心公開檢查（repo 私有必 404）。
-      update = checker != null
-          ? await checker(current)
-          : syncStore != null
+      update = syncStore != null
           ? await StoreGate(syncStore, repository).checkUpdate(current)
-          : await StoreGate.checkUpdateOnServer(
-              serverUrl: defaultSyncServerUrl,
-              currentVersion: current,
-            );
+          : await repository.checkUpdate(current);
       _lastManualCheck = DateTime.now();
       _lastManualUpdate = update;
     }
@@ -179,15 +155,17 @@ Future<_UpdateChoice?> _askUpdate(
 }
 
 AppUpdateAsset? _platformAsset(AppUpdate update) {
-  // StoreGate 已揀好平台資產（assets 通常得一個）；呢度用同一份
-  // 選擇邏輯再確認，唔好兩邊各寫一份揀錯 ABI。
-  final chosen = selectPlatformAsset(
-    update.assets,
-    platform: currentUpdatePlatform(),
-    androidAbis: currentAndroidAbis(),
-  );
-  if (chosen != null) return chosen;
-  return update.assets.length == 1 ? update.assets.first : null;
+  for (final asset in update.assets) {
+    if (Platform.isWindows && asset.name.endsWith('-setup.exe')) return asset;
+    if (Platform.isAndroid &&
+        asset.name.contains('arm64-v8a') &&
+        asset.name.endsWith('.apk')) {
+      return asset;
+    }
+    if (Platform.isIOS && asset.name.endsWith('.ipa')) return asset;
+    if (Platform.isMacOS && asset.name.endsWith('.dmg')) return asset;
+  }
+  return null;
 }
 
 Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {

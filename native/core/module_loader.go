@@ -77,8 +77,8 @@ type ModuleManifest struct {
 	ContinuousFeed     bool                 `json:"continuousFeed"`
 	BrowserFingerprint bool                 `json:"browserFingerprint"`
 	CoverAlign         string               `json:"coverAlign"`
-	ImageDecrypt       *ImageDecrypt        `json:"imageDecrypt"`
-	CoverDecrypt       *coverDecryptDecl    `json:"coverDecrypt"`
+	ImageDecrypt       imageDecryptDecls    `json:"imageDecrypt"`
+	CoverDecrypt       coverDecryptDecls    `json:"coverDecrypt"`
 	Media              *manifestMedia       `json:"media"`
 	AuthURL            string               `json:"authUrl"`
 	LibraryKinds       []LibraryKind        `json:"libraryKinds"`
@@ -234,6 +234,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		BrowserFingerprint: module.manifest.BrowserFingerprint,
 		CoverAlign:         module.manifest.CoverAlign,
 		ImageDecrypt:       module.manifest.effectiveImageDecrypt(),
+		ImageDecrypts:      module.manifest.effectiveImageDecrypts(),
 		AuthURL:            module.manifest.AuthURL,
 		LibraryKinds:       normalizeLibraryKinds(module.manifest.LibraryKinds),
 		Auth:               normalizeModuleAuth(module.manifest.Auth),

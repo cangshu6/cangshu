@@ -15,12 +15,17 @@ import '../../library_login.dart';
 import '../../local_store.dart';
 import '../../webview_bridge.dart';
 import '../../models.dart';
+import '../../playback_kernel.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../detail/detail_page.dart';
 import '../modules/browser_auth_view.dart';
+import '../player/avplayer_view.dart';
+import '../player/exoplayer_view.dart';
+import '../player/playback_sheets.dart';
 import '../player/player_glass_controls.dart';
+import '../player/player_lock.dart';
 import '../player/player_surface.dart' show formatClock;
 import '../player/player_tap.dart';
 import '../player/window_fullscreen.dart';
@@ -1556,7 +1561,10 @@ class _JavbusDetailPageState extends State<JavbusDetailPage> {
                       FilledButton.icon(
                         onPressed: () => openPage<void>(
                           context,
-                          (_) => _JavbusTrailerPage(drama: drama),
+                          (_) => _JavbusTrailerPage(
+                            store: widget.store,
+                            drama: drama,
+                          ),
                         ),
                         icon: const Icon(Icons.play_arrow_rounded),
                         label: Text(zh('预告片')),
@@ -1806,20 +1814,24 @@ String _trailerReferer(String url) {
   return 'https://javdb.com/';
 }
 
-/// 預告片播放頁（fix26 重寫）：控制列係 Stack overlay 蓋喺
-/// 影片上面（舊版 Column 排喺影片下面，橫屏溢出跌出畫面，
-/// 全屏退出掣跟住跌走），排版跟橫屏播放器：時間條獨立全闊
-/// 一行、工具列第二行（ContainedSlider／playerTapAction／
-/// formatClock／PlayerGlassPill 共用零件，唔用 PlaybackSession，
-/// 唔入播放歷史）。點按跟 playerTapAction：控制隱藏時只顯示、
-/// 顯示時切換播放，3 秒自動隱藏（暫停／拖動時唔隱藏）。
-/// 方向行 AppDevice（setPlayerOrientation／releaseOrientation），
-/// 唔再直接 SystemChrome 四方向洩漏；返回先退全屏，dispose
-/// 必還原方向同系統 UI。FC2 官方 embed 用同一外框（黑底／
-/// 標題列／全屏掣），官方播放器控制換唔走，onLoadStop 注入
-/// JS 自動 click 官方播放掣，減少一次點擊；唔抽簽名串流。
+/// 預告片播放頁：控制層同主播放統一——頂欄返回／標題／
+/// AirPlay（AVPlayer 先出）／鎖／設定，底部進度條全闊一行＋
+/// 工具列（播放、快退快進、時間、全屏），點按跟
+/// playerTapAction，3 秒自動隱藏（暫停／拖動時唔隱藏）。
+/// 內核跟主播放同一套：chooseKernel 按用戶優先＋資格判定揀
+/// AVPlayer／ExoPlayer／mpv，失敗經 KernelFallback 自動回退
+/// 一次並提示「已自动切换到 X」。預告帶 Referer header，
+/// AVPlayer 資格判定唔合資格（header 傳播無保證）會行 mpv、
+/// 唔出 AirPlay，同主播放口徑一致；Android ExoPlayer 帶到
+/// header，照行原生核。唔入播放歷史、唔經 PlaybackSession
+/// （嗰邊有追劇／彈幕／預載，預告唔需要）。
+/// 方向行 AppDevice，返回先退全屏，dispose 必還原方向同
+/// 系統 UI。FC2 官方 embed 除外保持原樣：官方播放器控制
+/// 換唔走，onLoadStop 注入 JS 自動 click 官方播放掣，
+/// 唔抽簽名串流。
 class _JavbusTrailerPage extends StatefulWidget {
-  const _JavbusTrailerPage({required this.drama});
+  const _JavbusTrailerPage({required this.store, required this.drama});
+  final LocalStore store;
   final Drama drama;
 
   @override
@@ -1829,9 +1841,18 @@ class _JavbusTrailerPage extends StatefulWidget {
 class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   Player? _player;
   VideoController? _controller;
+  PlaybackKernelHandle? _native;
+  PlaybackKernel _kernel = PlaybackKernel.mpv;
+  final _fallback = KernelFallback();
+  final _nativeState = ValueNotifier<KernelState>(const KernelState());
+  final List<StreamSubscription<dynamic>> _nativeSubscriptions = [];
+  bool _switching = false;
   String _error = '';
+  String? _notice;
+  Timer? _noticeTimer;
   var _fullscreen = false;
   var _visible = true;
+  var _locked = false;
   var _dragging = false;
   double? _seekValue;
   var _rate = 1.0;
@@ -1840,45 +1861,177 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   bool get _isEmbed =>
       widget.drama.trailerUrl.contains('adult.contents.fc2.com/embed/');
 
-  bool get _pinned =>
-      _dragging || _error.isNotEmpty || !(_player?.state.playing ?? false);
+  PlaybackPlan get _plan => PlaybackPlan(
+    url: widget.drama.trailerUrl,
+    headers: {'Referer': _trailerReferer(widget.drama.trailerUrl)},
+  );
+
+  bool get _playing => _kernel == PlaybackKernel.mpv
+      ? (_player?.state.playing ?? false)
+      : _nativeState.value.playing;
+
+  Duration get _position => _kernel == PlaybackKernel.mpv
+      ? (_player?.state.position ?? Duration.zero)
+      : _nativeState.value.position;
+
+  Duration get _duration => _kernel == PlaybackKernel.mpv
+      ? (_player?.state.duration ?? Duration.zero)
+      : _nativeState.value.duration;
+
+  Duration get _buffer => _kernel == PlaybackKernel.mpv
+      ? (_player?.state.buffer ?? Duration.zero)
+      : _nativeState.value.buffer;
+
+  bool get _pinned => _dragging || _error.isNotEmpty || !_playing;
 
   @override
   void initState() {
     super.initState();
     if (_isEmbed) return;
-    final player = Player();
-    _player = player;
-    _controller = VideoController(player);
-    player.stream.error.listen((error) {
-      if (mounted && error.isNotEmpty) {
-        setState(() => _error = error);
-        _show();
-      }
-    });
-    player.stream.playing.listen((playing) {
-      if (!mounted) return;
-      if (playing) {
-        _scheduleHide();
-      } else {
-        _hideTimer?.cancel();
-        if (!_visible) setState(() => _visible = true);
-      }
-    });
-    unawaited(
-      player.open(
-        Media(
-          widget.drama.trailerUrl,
-          httpHeaders: {'Referer': _trailerReferer(widget.drama.trailerUrl)},
-        ),
-      ),
+    final kind = chooseKernel(
+      priority: widget.store.playbackPreferences.kernelPriority,
+      available: availablePlaybackKernels(),
+      plan: _plan,
     );
+    unawaited(_openKernel(kind));
     _scheduleHide();
+  }
+
+  Future<void> _openKernel(
+    PlaybackKernel kind, {
+    double positionSeconds = 0,
+    bool isFallback = false,
+  }) async {
+    if (mounted) {
+      setState(() {
+        _kernel = kind;
+        _error = '';
+      });
+    } else {
+      _kernel = kind;
+    }
+    try {
+      if (kind == PlaybackKernel.mpv) {
+        var player = _player;
+        if (player == null) {
+          player = Player();
+          _player = player;
+          _controller = VideoController(player);
+          player.stream.error.listen((error) {
+            if (!mounted || _kernel != PlaybackKernel.mpv) return;
+            if (error.isNotEmpty) {
+              unawaited(_handleFailure(error, _position.inMilliseconds / 1000));
+            }
+          });
+          player.stream.playing.listen((playing) {
+            if (!mounted || _kernel != PlaybackKernel.mpv) return;
+            if (playing) {
+              _scheduleHide();
+            } else {
+              _hideTimer?.cancel();
+              if (!_visible) setState(() => _visible = true);
+            }
+          });
+        }
+        await player.open(
+          Media(_plan.url, httpHeaders: _plan.headers),
+          play: true,
+        );
+        if (positionSeconds > 0) {
+          await player.seek(
+            Duration(milliseconds: (positionSeconds * 1000).round()),
+          );
+        }
+        await player.setRate(_rate);
+      } else {
+        final handle = switch (kind) {
+          PlaybackKernel.avplayer => AvPlayerKernelHandle(),
+          PlaybackKernel.exoplayer => ExoPlayerKernelHandle(),
+          PlaybackKernel.mpv => throw StateError('unreachable'),
+        };
+        _native = handle;
+        _nativeSubscriptions.addAll([
+          handle.stream.listen((state) {
+            if (!mounted || _kernel != kind) return;
+            final wasPlaying = _nativeState.value.playing;
+            _nativeState.value = state;
+            if (state.playing && !wasPlaying) {
+              _scheduleHide();
+            } else if (!state.playing && wasPlaying) {
+              _hideTimer?.cancel();
+              if (!_visible) setState(() => _visible = true);
+            }
+          }),
+          handle.errors.listen((error) {
+            if (!mounted || _kernel != kind || error.isEmpty) return;
+            unawaited(_handleFailure(error, _position.inMilliseconds / 1000));
+          }),
+        ]);
+        await handle.open(
+          _plan,
+          positionSeconds: positionSeconds,
+          play: true,
+          volume: widget.store.playerVolume.clamp(0, 100),
+          rate: _rate,
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      if (isFallback) {
+        setState(() => _error = '$error');
+        _show();
+      } else {
+        await _handleFailure(error, positionSeconds);
+      }
+    }
+  }
+
+  /// 內核失敗自動回退一次（同主播放 KernelFallback 口徑），
+  /// 保留進度／倍速；無得回退先顯示播放失敗。
+  Future<void> _handleFailure(Object error, double positionSeconds) async {
+    if (_switching || !mounted) return;
+    final next = _fallback.next(
+      current: _kernel,
+      available: availablePlaybackKernels(),
+      plan: _plan,
+    );
+    if (next == null) {
+      setState(() => _error = '$error');
+      _show();
+      return;
+    }
+    _switching = true;
+    try {
+      await _stopCurrent();
+      if (!mounted) return;
+      _say(zh('已自动切换到 ${next.label}'));
+      await _openKernel(
+        next,
+        positionSeconds: positionSeconds,
+        isFallback: true,
+      );
+    } finally {
+      _switching = false;
+    }
+  }
+
+  Future<void> _stopCurrent() async {
+    await _native?.stop().catchError((Object _) {});
+    await _player?.stop().catchError((Object _) {});
+  }
+
+  void _say(String text) {
+    _noticeTimer?.cancel();
+    if (mounted) setState(() => _notice = text);
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _notice = null);
+    });
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _noticeTimer?.cancel();
     // 必還原：方向交返 AppDevice（跟手機模式／自動），
     // 系統 UI 還原 edgeToEdge，桌面視窗退出全屏。
     if (desktopPlatform) {
@@ -1891,8 +2044,14 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
         ).catchError((Object _) {}),
       );
     }
+    for (final subscription in _nativeSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    final native = _native;
+    if (native != null) unawaited(native.dispose());
     final player = _player;
     if (player != null) unawaited(player.dispose());
+    _nativeState.dispose();
     super.dispose();
   }
 
@@ -1920,7 +2079,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted || _pinned || !_visible) return;
+      if (!mounted || _pinned || _locked) return;
       setState(() => _visible = false);
     });
   }
@@ -1930,27 +2089,117 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     _scheduleHide();
   }
 
-  /// 點按畫面（非按鈕位置）跟模組播放器同一規則。
-  void _singleTap() {
-    final player = _player;
-    if (player == null) return;
-    final action = playerTapAction(controlsVisible: _visible || _pinned);
-    _show();
-    if (action == PlayerTapAction.togglePlayback) {
-      unawaited(player.playOrPause());
+  void _togglePlay() {
+    if (_kernel == PlaybackKernel.mpv) {
+      unawaited(_player?.playOrPause() ?? Future<void>.value());
+    } else if (_playing) {
+      unawaited(_native?.pause() ?? Future<void>.value());
+    } else {
+      unawaited(_native?.play() ?? Future<void>.value());
     }
+    _show();
   }
 
-  void _seekBy(Duration offset) {
-    final player = _player;
-    if (player == null) return;
-    final duration = player.state.duration;
-    if (duration <= Duration.zero) return;
-    var target = player.state.position + offset;
-    if (target < Duration.zero) target = Duration.zero;
-    if (target > duration) target = duration;
-    unawaited(player.seek(target));
+  /// 點按畫面（非按鈕位置）跟模組播放器同一規則。
+  void _singleTap() {
+    if (_locked) return;
+    final action = playerTapAction(controlsVisible: _visible || _pinned);
     _show();
+    if (action == PlayerTapAction.togglePlayback) _togglePlay();
+  }
+
+  void _seekTo(Duration target) {
+    final duration = _duration;
+    if (duration <= Duration.zero) return;
+    var clamped = target;
+    if (clamped < Duration.zero) clamped = Duration.zero;
+    if (clamped > duration) clamped = duration;
+    if (_kernel == PlaybackKernel.mpv) {
+      unawaited(_player?.seek(clamped) ?? Future<void>.value());
+    } else {
+      unawaited(_native?.seek(clamped) ?? Future<void>.value());
+    }
+    _show();
+  }
+
+  void _seekBy(Duration offset) => _seekTo(_position + offset);
+
+  void _setRate(double rate) {
+    setState(() => _rate = rate);
+    if (_kernel == PlaybackKernel.mpv) {
+      unawaited(_player?.setRate(rate) ?? Future<void>.value());
+    } else {
+      unawaited(_native?.setRate(rate) ?? Future<void>.value());
+    }
+    _show();
+  }
+
+  void _lock() {
+    setState(() {
+      _locked = true;
+      _visible = false;
+    });
+    _hideTimer?.cancel();
+  }
+
+  void _unlock() {
+    setState(() => _locked = false);
+    _show();
+  }
+
+  /// 設定彈窗同主播放同一外框（showPlayerSheet）：實際內核＋倍速。
+  Future<void> _openSettings() {
+    _hideTimer?.cancel();
+    return showPlayerSheet(
+      context,
+      (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          final colors = Theme.of(sheetContext).colorScheme;
+          final label = TextStyle(fontSize: 14, color: colors.onSurfaceVariant);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetHeader(
+                children: [
+                  Expanded(child: Text(zh('播放设置'), style: sheetTitle)),
+                  IconButton(
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: zh('关闭'),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  children: [
+                    Text('${zh('播放内核')}：${_kernel.label}', style: label),
+                    const SizedBox(height: 18),
+                    Text(zh('倍速'), style: label),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+                          ChoiceChip(
+                            label: Text('${rate}x'),
+                            selected: rate == _rate,
+                            onSelected: (_) {
+                              _setRate(rate);
+                              setSheetState(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(_scheduleHide);
   }
 
   Widget _iconButton(
@@ -1968,90 +2217,179 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     ),
   );
 
-  Widget _progress(Player player) {
-    return StreamBuilder<Duration>(
-      stream: player.stream.position,
-      initialData: player.state.position,
-      builder: (context, snapshot) {
-        final duration = player.state.duration;
-        final max = duration.inMilliseconds > 0
-            ? duration.inMilliseconds.toDouble()
-            : 1.0;
-        final position =
-            (_seekValue ??
-                    (snapshot.data ?? Duration.zero).inMilliseconds.toDouble())
-                .clamp(0.0, max);
-        final colors = Theme.of(context).colorScheme;
-        return SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 3,
-            padding: EdgeInsets.zero,
-            activeTrackColor: colors.primary,
-            thumbColor: colors.primary,
-            inactiveTrackColor: Colors.white.withValues(alpha: .25),
-            secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-            overlayShape: SliderComponentShape.noOverlay,
-            trackShape: const RoundedRectSliderTrackShape(),
-          ),
-          child: ContainedSlider(
-            slider: Slider(
-              value: position,
-              max: max,
-              secondaryTrackValue: player.state.buffer.inMilliseconds
-                  .toDouble()
-                  .clamp(0.0, max),
-              semanticFormatterCallback: (value) =>
-                  formatClock(Duration(milliseconds: value.round())),
-              onChangeStart: duration <= Duration.zero
-                  ? null
-                  : (value) {
-                      _hideTimer?.cancel();
-                      setState(() {
-                        _dragging = true;
-                        _seekValue = value;
-                      });
-                    },
-              onChanged: duration <= Duration.zero
-                  ? null
-                  : (value) => setState(() => _seekValue = value),
-              onChangeEnd: (value) {
-                setState(() {
-                  _dragging = false;
-                  _seekValue = null;
-                });
-                if (duration > Duration.zero) {
-                  unawaited(player.seek(Duration(milliseconds: value.round())));
-                }
-                _scheduleHide();
-              },
+  /// 頂欄同主播放一致：返回／標題／AirPlay（AVPlayer 先出）／
+  /// 鎖／設定。控制隱藏或鎖定時一齊收起。
+  Widget _topBar() {
+    final shown = (_visible || _pinned) && !_locked;
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      child: IgnorePointer(
+        ignoring: !shown,
+        child: AnimatedOpacity(
+          opacity: shown ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xB3000000), Colors.transparent],
+              ),
+            ),
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
+                child: Row(
+                  children: [
+                    _iconButton(Icons.arrow_back_rounded, '返回', () {
+                      if (_fullscreen) {
+                        unawaited(_toggleFullscreen());
+                      } else {
+                        unawaited(Navigator.maybePop(context));
+                      }
+                    }),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            zh('预告片'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            zhContent(widget.drama.title),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: .78),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_kernel == PlaybackKernel.avplayer)
+                      _iconButton(Icons.airplay_rounded, 'AirPlay', () {
+                        final native = _native;
+                        if (native is AvPlayerKernelHandle) {
+                          unawaited(native.showRoutePicker());
+                        }
+                      }),
+                    if (!desktopPlatform)
+                      PlayerLockButton(locked: false, onPressed: _lock),
+                    _iconButton(
+                      Icons.settings_rounded,
+                      '播放设置',
+                      () => unawaited(_openSettings()),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
-  Widget _toolbar(Player player) {
-    return PlayerGlassPill(
+  Widget _progress() {
+    // mpv 靠 position stream 重畫，原生核靠 _nativeState notifier，
+    // 兩邊都只重畫進度條，唔重畫成頁／platform view。
+    if (_kernel == PlaybackKernel.mpv) {
+      final player = _player;
+      if (player == null) return const SizedBox.shrink();
+      return StreamBuilder<Duration>(
+        stream: player.stream.position,
+        initialData: player.state.position,
+        builder: (context, _) => _progressBar(),
+      );
+    }
+    return ValueListenableBuilder<KernelState>(
+      valueListenable: _nativeState,
+      builder: (context, _, _) => _progressBar(),
+    );
+  }
+
+  Widget _progressBar() {
+    final duration = _duration;
+    final max = duration.inMilliseconds > 0
+        ? duration.inMilliseconds.toDouble()
+        : 1.0;
+    final position = (_seekValue ?? _position.inMilliseconds.toDouble()).clamp(
+      0.0,
+      max,
+    );
+    final colors = Theme.of(context).colorScheme;
+    return SliderTheme(
+      data: SliderTheme.of(context).copyWith(
+        trackHeight: 3,
+        padding: EdgeInsets.zero,
+        activeTrackColor: colors.primary,
+        thumbColor: colors.primary,
+        inactiveTrackColor: Colors.white.withValues(alpha: .25),
+        secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+        overlayShape: SliderComponentShape.noOverlay,
+        trackShape: const RoundedRectSliderTrackShape(),
+      ),
+      child: ContainedSlider(
+        slider: Slider(
+          value: position,
+          max: max,
+          secondaryTrackValue: _buffer.inMilliseconds.toDouble().clamp(
+            0.0,
+            max,
+          ),
+          semanticFormatterCallback: (value) =>
+              formatClock(Duration(milliseconds: value.round())),
+          onChangeStart: duration <= Duration.zero
+              ? null
+              : (value) {
+                  _hideTimer?.cancel();
+                  setState(() {
+                    _dragging = true;
+                    _seekValue = value;
+                  });
+                },
+          onChanged: duration <= Duration.zero
+              ? null
+              : (value) => setState(() => _seekValue = value),
+          onChangeEnd: (value) {
+            setState(() {
+              _dragging = false;
+              _seekValue = null;
+            });
+            if (duration > Duration.zero) {
+              _seekTo(Duration(milliseconds: value.round()));
+            }
+            _scheduleHide();
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _toolbar() {
+    Widget bar() => PlayerGlassPill(
       radius: 18,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
         children: [
-          StreamBuilder<bool>(
-            stream: player.stream.playing,
-            initialData: player.state.playing,
-            builder: (context, playing) => _iconButton(
-              playing.data == true
-                  ? Icons.pause_rounded
-                  : Icons.play_arrow_rounded,
-              playing.data == true ? '暂停' : '播放',
-              () {
-                unawaited(player.playOrPause());
-                _show();
-              },
-              iconSize: 30,
-            ),
+          _iconButton(
+            _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            _playing ? '暂停' : '播放',
+            _togglePlay,
+            iconSize: 30,
           ),
           _iconButton(
             Icons.replay_10_rounded,
@@ -2064,52 +2402,17 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
             () => _seekBy(const Duration(seconds: 10)),
           ),
           const SizedBox(width: 4),
-          StreamBuilder<Duration>(
-            stream: player.stream.position,
-            initialData: player.state.position,
-            builder: (context, snapshot) {
-              final position = _seekValue != null
-                  ? Duration(milliseconds: _seekValue!.round())
-                  : snapshot.data ?? Duration.zero;
-              return Text(
-                '${formatClock(position)} / '
-                '${formatClock(player.state.duration)}',
-                maxLines: 1,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: .86),
-                  fontSize: 13,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              );
-            },
-          ),
-          const Spacer(),
-          PopupMenuButton<double>(
-            tooltip: zh('倍速'),
-            initialValue: _rate,
-            onOpened: () => _hideTimer?.cancel(),
-            onCanceled: _scheduleHide,
-            onSelected: (rate) {
-              setState(() => _rate = rate);
-              unawaited(player.setRate(rate));
-              _show();
-            },
-            itemBuilder: (_) => [
-              for (final rate in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
-                PopupMenuItem(value: rate, child: Text('${rate}x')),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Text(
-                '${_rate}x',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+          Text(
+            '${formatClock(_seekValue != null ? Duration(milliseconds: _seekValue!.round()) : _position)} / '
+            '${formatClock(_duration)}',
+            maxLines: 1,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: .86),
+              fontSize: 13,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+          const Spacer(),
           _iconButton(
             _fullscreen
                 ? Icons.fullscreen_exit_rounded
@@ -2120,10 +2423,27 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
         ],
       ),
     );
+    if (_kernel == PlaybackKernel.mpv) {
+      final player = _player;
+      if (player == null) return bar();
+      return StreamBuilder<bool>(
+        stream: player.stream.playing,
+        initialData: player.state.playing,
+        builder: (context, _) => StreamBuilder<Duration>(
+          stream: player.stream.position,
+          initialData: player.state.position,
+          builder: (context, _) => bar(),
+        ),
+      );
+    }
+    return ValueListenableBuilder<KernelState>(
+      valueListenable: _nativeState,
+      builder: (context, _, _) => bar(),
+    );
   }
 
-  Widget _controlsOverlay(Player player) {
-    final shown = _visible || _pinned;
+  Widget _controlsOverlay() {
+    final shown = (_visible || _pinned) && !_locked;
     return Positioned(
       left: 0,
       right: 0,
@@ -2150,8 +2470,8 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
                   children: [
                     // 時間條獨立全闊一行，工具列第二行，
                     // 同橫屏播放器排版一致，唔再擠同一行。
-                    SizedBox(height: 28, child: _progress(player)),
-                    _toolbar(player),
+                    SizedBox(height: 28, child: _progress()),
+                    _toolbar(),
                   ],
                 ),
               ),
@@ -2162,22 +2482,21 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     );
   }
 
-  Widget _fullscreenBack() {
-    final shown = _visible || _pinned || _isEmbed;
+  Widget _noticeBadge() {
+    final notice = _notice;
+    if (notice == null) return const SizedBox.shrink();
     return Positioned(
-      left: 4,
-      top: 0,
-      child: SafeArea(
-        bottom: false,
-        child: IgnorePointer(
-          ignoring: !shown,
-          child: AnimatedOpacity(
-            opacity: shown ? 1 : 0,
-            duration: const Duration(milliseconds: 180),
-            child: _iconButton(
-              Icons.arrow_back_rounded,
-              '返回',
-              () => unawaited(_toggleFullscreen()),
+      left: 0,
+      right: 0,
+      bottom: 104,
+      child: IgnorePointer(
+        child: Center(
+          child: PlayerGlassPill(
+            radius: 14,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Text(
+              notice,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
             ),
           ),
         ),
@@ -2231,7 +2550,19 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
             onLoadStop: (controller, url) =>
                 unawaited(_autoplayEmbed(controller)),
           ),
-          if (_fullscreen) _fullscreenBack(),
+          if (_fullscreen)
+            Positioned(
+              left: 4,
+              top: 0,
+              child: SafeArea(
+                bottom: false,
+                child: _iconButton(
+                  Icons.arrow_back_rounded,
+                  '返回',
+                  () => unawaited(_toggleFullscreen()),
+                ),
+              ),
+            ),
           if (_fullscreen)
             Positioned(
               right: 4,
@@ -2247,19 +2578,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
             ),
         ],
       );
-    } else if (_error.isNotEmpty) {
-      body = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            zh('预告片播放失败'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white),
-          ),
-        ),
-      );
     } else {
-      final player = _player!;
       body = LayoutBuilder(
         builder: (context, constraints) {
           // 影片按可用空間 fit（16:9 contain），控制列
@@ -2278,15 +2597,41 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
                   child: SizedBox(
                     width: videoWidth,
                     height: videoHeight,
-                    child: Video(
-                      controller: _controller!,
-                      controls: NoVideoControls,
-                    ),
+                    child: switch (_kernel) {
+                      PlaybackKernel.avplayer => const AvPlayerView(),
+                      PlaybackKernel.exoplayer => const ExoPlayerView(),
+                      PlaybackKernel.mpv =>
+                        _controller == null
+                            ? const ColoredBox(color: Colors.black)
+                            : Video(
+                                controller: _controller!,
+                                controls: NoVideoControls,
+                              ),
+                    },
                   ),
                 ),
               ),
-              if (_fullscreen) _fullscreenBack(),
-              _controlsOverlay(player),
+              if (_error.isNotEmpty)
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      zh('预告片播放失败'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                ),
+              _topBar(),
+              if (_error.isEmpty) _controlsOverlay(),
+              _noticeBadge(),
+              PlayerLockOverlay(
+                locked: _locked,
+                alignments: const [Alignment.centerLeft, Alignment.centerRight],
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                onUnlock: _unlock,
+                onBlocked: () => _say(zh('已锁定，点击锁图标解锁')),
+              ),
             ],
           );
         },
@@ -2299,21 +2644,20 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
         if (!didPop && _fullscreen) unawaited(_toggleFullscreen());
       },
       child: Scaffold(
-        appBar: _fullscreen
-            ? null
-            : AppBar(
+        appBar: _isEmbed && !_fullscreen
+            ? AppBar(
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
                 title: Text(zh('预告片')),
                 actions: [
-                  if (_isEmbed)
-                    _iconButton(
-                      Icons.fullscreen_rounded,
-                      '全屏',
-                      () => unawaited(_toggleFullscreen()),
-                    ),
+                  _iconButton(
+                    Icons.fullscreen_rounded,
+                    '全屏',
+                    () => unawaited(_toggleFullscreen()),
+                  ),
                 ],
-              ),
+              )
+            : null,
         backgroundColor: Colors.black,
         body: body,
       ),

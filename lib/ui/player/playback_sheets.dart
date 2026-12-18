@@ -159,6 +159,10 @@ class PlaybackSettingsList extends StatelessWidget {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
+          // 實際用緊邊個內核（唔係設定優先）：回退切換後即時跟住變，
+          // ListenableBuilder 聽 session，_openKernel 完成有 notify。
+          Text('${zh('播放内核')}：${session.kernelKind.label}', style: label),
+          const SizedBox(height: 18),
           Text(zh('倍速'), style: label),
           const SizedBox(height: 10),
           Wrap(

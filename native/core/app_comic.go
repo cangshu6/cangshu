@@ -175,7 +175,7 @@ func (cache *nativeComicCache) load(ctx context.Context, input nativeInput) (str
 	if comicSource == "" {
 		comicSource = SourceFromDramaID(input.Drama.ID)
 	}
-	digest := sha256.Sum256([]byte(input.URL + "\x00" + strconv.Itoa(input.Bands) + "\x00" + input.Referer + imageDecryptCacheTag(imageDecryptForSource(comicSource))))
+	digest := sha256.Sum256([]byte(input.URL + "\x00" + strconv.Itoa(input.Bands) + "\x00" + input.Referer + imageDecryptCacheTagForRules(imageDecryptsForSource(comicSource))))
 	key := hex.EncodeToString(digest[:])
 	path := filepath.Join(cache.directory, key+".jpg")
 	cache.mu.Lock()
@@ -249,7 +249,7 @@ func (cache *nativeComicCache) fetch(key string, input nativeInput, call *native
 	var err error
 	select {
 	case cache.slots <- struct{}{}:
-		data, err = cache.downloadWithRetry(ctx, input.URL, input.Referer, imageDecryptForSource(source))
+		data, err = cache.downloadWithRetry(ctx, input.URL, input.Referer, imageDecryptForSourceURL(source, input.URL))
 		<-cache.slots
 	case <-ctx.Done():
 		err = ctx.Err()

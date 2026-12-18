@@ -7,42 +7,21 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   group('normalizeDramaTitle', () {
     test('strips punctuation, spaces and full-width forms', () {
-      expect(
-        normalizeDramaTitle('总裁的替身娇妻'),
-        normalizeDramaTitle('《总裁的替身娇妻》'),
-      );
-      expect(
-        normalizeDramaTitle('总裁的替身娇妻'),
-        normalizeDramaTitle('总裁 的 替身 娇妻'),
-      );
-      expect(
-        normalizeDramaTitle('总裁的替身娇妻'),
-        normalizeDramaTitle('總裁的替身嬌妻'),
-      );
-      expect(
-        normalizeDramaTitle('ABC 123'),
-        normalizeDramaTitle('ＡＢＣ１２３'),
-      );
+      expect(normalizeDramaTitle('总裁的替身娇妻'), normalizeDramaTitle('《总裁的替身娇妻》'));
+      expect(normalizeDramaTitle('总裁的替身娇妻'), normalizeDramaTitle('总裁 的 替身 娇妻'));
+      expect(normalizeDramaTitle('总裁的替身娇妻'), normalizeDramaTitle('總裁的替身嬌妻'));
+      expect(normalizeDramaTitle('ABC 123'), normalizeDramaTitle('ＡＢＣ１２３'));
     });
 
     test('simplified and traditional spellings share one key', () {
-      expect(
-        normalizeDramaTitle('霸总的替身娇妻'),
-        normalizeDramaTitle('霸總的替身嬌妻'),
-      );
+      expect(normalizeDramaTitle('霸总的替身娇妻'), normalizeDramaTitle('霸總的替身嬌妻'));
     });
   });
 
   group('searchQueryForTitle', () {
     test('strips generic bracketed suffixes, keeps spaces', () {
-      expect(
-        searchQueryForTitle('总裁的替身娇妻（全集）'),
-        '总裁的替身娇妻',
-      );
-      expect(
-        searchQueryForTitle('总裁 的 替身娇妻 [短剧]'),
-        '总裁 的 替身娇妻',
-      );
+      expect(searchQueryForTitle('总裁的替身娇妻（全集）'), '总裁的替身娇妻');
+      expect(searchQueryForTitle('总裁 的 替身娇妻 [短剧]'), '总裁 的 替身娇妻');
     });
 
     test('simplified and traditional spellings give one query', () {
@@ -55,55 +34,31 @@ void main() {
 
     test('strips outer book-title brackets and nested suffixes', () {
       expect(searchQueryForTitle('《总裁的替身娇妻》'), '总裁的替身娇妻');
-      expect(
-        searchQueryForTitle('《总裁的替身娇妻（全集）》'),
-        '总裁的替身娇妻',
-      );
+      expect(searchQueryForTitle('《总裁的替身娇妻（全集）》'), '总裁的替身娇妻');
     });
 
     test('does not strip season suffixes', () {
-      expect(
-        searchQueryForTitle('总裁的替身娇妻第二季'),
-        '总裁的替身娇妻第二季',
-      );
-      expect(
-        searchQueryForTitle('总裁的替身娇妻（重制版）'),
-        '总裁的替身娇妻（重制版）',
-      );
+      expect(searchQueryForTitle('总裁的替身娇妻第二季'), '总裁的替身娇妻第二季');
+      expect(searchQueryForTitle('总裁的替身娇妻（重制版）'), '总裁的替身娇妻（重制版）');
     });
   });
 
   group('matchConfidence', () {
     test('exact normalized match is 1.0', () {
-      expect(
-        matchConfidence('总裁的替身娇妻', '總裁的替身嬌妻'),
-        1.0,
-      );
+      expect(matchConfidence('总裁的替身娇妻', '總裁的替身嬌妻'), 1.0);
     });
 
     test('generic bracketed suffix still matches at 0.85', () {
-      expect(
-        matchConfidence('总裁的替身娇妻', '总裁的替身娇妻（全集）'),
-        0.85,
-      );
-      expect(
-        matchConfidence('总裁的替身娇妻（短剧）', '总裁的替身娇妻'),
-        0.85,
-      );
+      expect(matchConfidence('总裁的替身娇妻', '总裁的替身娇妻（全集）'), 0.85);
+      expect(matchConfidence('总裁的替身娇妻（短剧）', '总裁的替身娇妻'), 0.85);
     });
 
     test('season suffix does not match', () {
-      expect(
-        matchConfidence('总裁的替身娇妻', '总裁的替身娇妻第二季'),
-        0,
-      );
+      expect(matchConfidence('总裁的替身娇妻', '总裁的替身娇妻第二季'), 0);
     });
 
     test('non-generic bracketed suffix does not match', () {
-      expect(
-        matchConfidence('总裁的替身娇妻', '总裁的替身娇妻（重制版）'),
-        0,
-      );
+      expect(matchConfidence('总裁的替身娇妻', '总裁的替身娇妻（重制版）'), 0);
     });
 
     test('different drama does not match', () {
@@ -131,23 +86,20 @@ void main() {
 
     test('age text counts minutes', () {
       expect(
-        sameTitleAgeText(
-          DateTime.now().subtract(const Duration(minutes: 5)),
-        ),
+        sameTitleAgeText(DateTime.now().subtract(const Duration(minutes: 5))),
         '更新于 5 分钟前',
       );
     });
   });
 
   group('isShortDramaWork trigger', () {
-    Drama work({String category = '', List<String> tags = const []}) =>
-        Drama(
-          id: 'mod:1',
-          source: 'mod',
-          title: '全族托举农门状元郎第六季',
-          category: category,
-          tags: tags,
-        );
+    Drama work({String category = '', List<String> tags = const []}) => Drama(
+      id: 'mod:1',
+      source: 'mod',
+      title: '全族托举农门状元郎第六季',
+      category: category,
+      tags: tags,
+    );
 
     test('shortDrama module: every work triggers', () {
       const site = SourceSite('mod', '短劇站', '', shortDrama: true);
@@ -173,10 +125,7 @@ void main() {
       );
       expect(local.isShortDramaWork(work(tags: const ['短剧'])), isTrue);
       expect(store.isShortDramaWork(work(tags: const ['短劇'])), isTrue);
-      expect(
-        local.isShortDramaWork(work(category: '短剧')),
-        isTrue,
-      );
+      expect(local.isShortDramaWork(work(category: '短剧')), isTrue);
     });
 
     test('hasShortDrama module: non-short work does not trigger', () {
@@ -212,16 +161,8 @@ void main() {
     Future<CatalogPage> searchFake(String sourceId, String query) async {
       if (sourceId == 'mod-a') {
         return CatalogPage([
-          const Drama(
-            id: 'mod-a:1',
-            source: 'mod-a',
-            title: '总裁的替身娇妻',
-          ),
-          const Drama(
-            id: 'mod-a:2',
-            source: 'mod-a',
-            title: '总裁的替身娇妻第二季',
-          ),
+          const Drama(id: 'mod-a:1', source: 'mod-a', title: '总裁的替身娇妻'),
+          const Drama(id: 'mod-a:2', source: 'mod-a', title: '总裁的替身娇妻第二季'),
         ]);
       }
       throw StateError('boom');
@@ -385,8 +326,7 @@ void main() {
       expect(result.matches.single.hasEpisodeCount, isFalse);
     });
 
-    test('cache is shared across entry modules, current excluded',
-        () async {
+    test('cache is shared across entry modules, current excluded', () async {
       const sourceC = SourceSite(
         'mod-c',
         'C 站',
@@ -404,22 +344,19 @@ void main() {
         ]);
       }
 
-      // 由 A 模組入去：唔列 A，見到 B、C，只查一次。
+      // 由 A 模組入去：唔查唔列 A，只查 B、C。
       final fromA = await SameTitleFinder().find(
         title: '总裁的替身娇妻（全集）',
         sources: [sourceA, sourceB, sourceC],
         search: search,
         excludeSourceId: 'mod-a',
       );
-      expect(searches, 3);
-      expect(
-        fromA.matches.map((match) => match.source.id),
-        ['mod-b', 'mod-c'],
-      );
+      expect(searches, 2);
+      expect(fromA.matches.map((match) => match.source.id), ['mod-b', 'mod-c']);
       expect(fromA.fromCache, isFalse);
 
-      // 由 B 模組入去同一套劇：命中同一個快取，唔再查；唔列 B，
-      // 其餘同 A 頁一致（A、C）。
+      // 由 B 模組入去同一套劇：命中同一個快取，之前排除嘅 A
+      // 未覆蓋，只補查 A 一源；唔查唔列 B，其餘同 A 頁一致（A、C）。
       final fromB = await SameTitleFinder().find(
         title: '总裁的替身娇妻（短剧）',
         sources: [sourceA, sourceB, sourceC],
@@ -428,15 +365,12 @@ void main() {
       );
       expect(searches, 3);
       expect(fromB.fromCache, isTrue);
-      expect(
-        fromB.matches.map((match) => match.source.id),
-        ['mod-a', 'mod-c'],
-      );
+      expect(fromB.matches.map((match) => match.source.id), ['mod-a', 'mod-c']);
       // 兩次查詢字串相同：唔同寫法嘅原始標題唔會查出唔同結果。
       expect(seenQueries, {'总裁的替身娇妻'});
     });
 
-    test('newly installed source triggers a refetch', () async {
+    test('newly installed source is topped up, not a full refetch', () async {
       var searches = 0;
       Future<CatalogPage> search(String sourceId, String query) async {
         searches++;
@@ -458,11 +392,12 @@ void main() {
         sources: [sourceA, sourceB],
         search: search,
       );
-      expect(searches, 3);
-      expect(
-        second.matches.map((match) => match.source.id),
-        ['mod-a', 'mod-b'],
-      );
+      // 只補查新源 B，A 用快取。
+      expect(searches, 2);
+      expect(second.matches.map((match) => match.source.id), [
+        'mod-a',
+        'mod-b',
+      ]);
     });
 
     test('removed source is filtered out of a cached result', () async {
@@ -488,69 +423,58 @@ void main() {
       );
       expect(searches, 2);
       expect(afterRemoval.fromCache, isTrue);
-      expect(
-        afterRemoval.matches.map((match) => match.source.id),
-        ['mod-a'],
-      );
+      expect(afterRemoval.matches.map((match) => match.source.id), ['mod-a']);
     });
 
-    test('search streams per source in source order, not finish order',
-        () async {
-      const sourceC = SourceSite(
-        'mod-c',
-        'C 站',
-        '',
-        shortDrama: true,
-        pagedSearch: true,
-      );
-      Future<CatalogPage> search(String sourceId, String query) async {
-        final delay = sourceId == 'mod-a'
-            ? 10
-            : sourceId == 'mod-b'
-            ? 120
-            : 50;
-        await Future.delayed(Duration(milliseconds: delay));
-        return CatalogPage([
-          Drama(
-            id: '$sourceId:1',
-            source: sourceId,
-            title: '总裁的替身娇妻',
-          ),
+    test(
+      'search streams per source in source order, not finish order',
+      () async {
+        const sourceC = SourceSite(
+          'mod-c',
+          'C 站',
+          '',
+          shortDrama: true,
+          pagedSearch: true,
+        );
+        Future<CatalogPage> search(String sourceId, String query) async {
+          final delay = sourceId == 'mod-a'
+              ? 10
+              : sourceId == 'mod-b'
+              ? 120
+              : 50;
+          await Future.delayed(Duration(milliseconds: delay));
+          return CatalogPage([
+            Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
+          ]);
+        }
+
+        final seen = <List<String>>[];
+        final result = await SameTitleFinder().find(
+          title: '总裁的替身娇妻',
+          sources: [sourceA, sourceB, sourceC],
+          search: search,
+          onProgress: (snapshot) =>
+              seen.add([for (final match in snapshot.matches) match.source.id]),
+        );
+        // B 最慢先返，但行位照源次序：先出 A，再加 C，最後先有齊 A、B、C。
+        expect(seen, [
+          ['mod-a'],
+          ['mod-a', 'mod-c'],
+          ['mod-a', 'mod-b', 'mod-c'],
         ]);
-      }
-
-      final seen = <List<String>>[];
-      final result = await SameTitleFinder().find(
-        title: '总裁的替身娇妻',
-        sources: [sourceA, sourceB, sourceC],
-        search: search,
-        onProgress: (snapshot) => seen.add([
-          for (final match in snapshot.matches) match.source.id,
-        ]),
-      );
-      // B 最慢先返，但行位照源次序：先出 A，再加 C，最後先有齊 A、B、C。
-      expect(seen, [
-        ['mod-a'],
-        ['mod-a', 'mod-c'],
-        ['mod-a', 'mod-b', 'mod-c'],
-      ]);
-      expect(
-        result.matches.map((match) => match.source.id),
-        ['mod-a', 'mod-b', 'mod-c'],
-      );
-      expect(result.complete, isTrue);
-    });
+        expect(result.matches.map((match) => match.source.id), [
+          'mod-a',
+          'mod-b',
+          'mod-c',
+        ]);
+        expect(result.complete, isTrue);
+      },
+    );
 
     test('search caps concurrent sources at five', () async {
       final sources = [
         for (var i = 0; i < 6; i++)
-          SourceSite(
-            'mod-$i',
-            '站 $i',
-            '',
-            shortDrama: true,
-            pagedSearch: true,
-          ),
+          SourceSite('mod-$i', '站 $i', '', shortDrama: true, pagedSearch: true),
       ];
       var running = 0;
       var maxRunning = 0;
@@ -562,11 +486,7 @@ void main() {
         await Future.delayed(const Duration(milliseconds: 100));
         running--;
         return CatalogPage([
-          Drama(
-            id: '$sourceId:1',
-            source: sourceId,
-            title: '总裁的替身娇妻',
-          ),
+          Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
         ]);
       }
 
@@ -580,8 +500,7 @@ void main() {
       expect(maxRunning, 5);
     });
 
-    test('timed-out source stays pending and is topped up next time',
-        () async {
+    test('timed-out source stays pending and is topped up next time', () async {
       var callsA = 0;
       var callsB = 0;
       var bSlow = true;
@@ -589,11 +508,7 @@ void main() {
         if (sourceId == 'mod-a') {
           callsA++;
           return CatalogPage([
-            const Drama(
-              id: 'mod-a:1',
-              source: 'mod-a',
-              title: '总裁的替身娇妻',
-            ),
+            const Drama(id: 'mod-a:1', source: 'mod-a', title: '总裁的替身娇妻'),
           ]);
         }
         callsB++;
@@ -602,11 +517,7 @@ void main() {
           await Completer<void>().future;
         }
         return CatalogPage([
-          const Drama(
-            id: 'mod-b:1',
-            source: 'mod-b',
-            title: '总裁的替身娇妻',
-          ),
+          const Drama(id: 'mod-b:1', source: 'mod-b', title: '总裁的替身娇妻'),
         ]);
       }
 
@@ -618,10 +529,7 @@ void main() {
       );
       expect(callsA, 1);
       expect(callsB, 1);
-      expect(
-        first.matches.map((match) => match.source.id),
-        ['mod-a'],
-      );
+      expect(first.matches.map((match) => match.source.id), ['mod-a']);
       // 慢源逾時唔係查完：結果係 partial，唔係完整。
       expect(first.complete, isFalse);
       expect(first.pendingSourceIds, ['mod-b']);
@@ -638,18 +546,16 @@ void main() {
       );
       expect(callsA, 1);
       expect(callsB, 2);
-      expect(
-        second.matches.map((match) => match.source.id),
-        ['mod-a', 'mod-b'],
-      );
+      expect(second.matches.map((match) => match.source.id), [
+        'mod-a',
+        'mod-b',
+      ]);
       expect(second.complete, isTrue);
       expect(second.pendingSourceIds, isEmpty);
       // 先回舊結果（得 A），補查返 B 先再回一次。
       expect(
         seen.map(
-          (snapshot) => [
-            for (final match in snapshot.matches) match.source.id,
-          ],
+          (snapshot) => [for (final match in snapshot.matches) match.source.id],
         ),
         [
           ['mod-a'],
@@ -658,8 +564,7 @@ void main() {
       );
     });
 
-    test('partial snapshots use the short TTL, complete ones use 7 days',
-        () {
+    test('partial snapshots use the short TTL, complete ones use 7 days', () {
       final partial = SameTitleSnapshot(
         matches: const [],
         fetchedAt: DateTime.now().subtract(const Duration(minutes: 3)),
@@ -682,94 +587,87 @@ void main() {
       expect(old.isStale, isTrue);
     });
 
-    test('fillCounts streams counts progressively and caps concurrency',
-        () async {
-      final sources = [
-        for (var i = 0; i < 5; i++)
-          SourceSite(
-            'mod-$i',
-            '站 $i',
-            '',
-            shortDrama: true,
-            pagedSearch: true,
-          ),
-      ];
-      Future<CatalogPage> search(String sourceId, String query) async {
-        return CatalogPage([
-          Drama(
-            id: '$sourceId:1',
-            source: sourceId,
-            title: '总裁的替身娇妻',
-          ),
+    test(
+      'fillCounts streams counts progressively and caps concurrency',
+      () async {
+        final sources = [
+          for (var i = 0; i < 5; i++)
+            SourceSite(
+              'mod-$i',
+              '站 $i',
+              '',
+              shortDrama: true,
+              pagedSearch: true,
+            ),
+        ];
+        Future<CatalogPage> search(String sourceId, String query) async {
+          return CatalogPage([
+            Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
+          ]);
+        }
+
+        await SameTitleFinder().find(
+          title: '总裁的替身娇妻',
+          sources: sources,
+          search: search,
+        );
+
+        var running = 0;
+        var maxRunning = 0;
+        var details = 0;
+        Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
+          running++;
+          maxRunning = running > maxRunning ? running : maxRunning;
+          details++;
+          // 唔同源唔同快慢，逐個返。
+          final index = int.parse(drama.source.split('-').last);
+          await Future.delayed(Duration(milliseconds: 10 + index * 20));
+          running--;
+          return DramaDetail(drama, [
+            for (var i = 0; i < 10 + index; i++) Episode({}, i + 1),
+          ]);
+        }
+
+        final seen = <List<int?>>[];
+        final result = await SameTitleFinder().fillCounts(
+          title: '总裁的替身娇妻',
+          sources: sources,
+          detail: detail,
+          onProgress: (snapshot) => seen.add([
+            for (final match in snapshot.matches) match.knownEpisodes,
+          ]),
+        );
+        expect(details, 5);
+        expect(maxRunning, 4);
+        expect(result.matches.map((match) => match.knownEpisodes), [
+          10,
+          11,
+          12,
+          13,
+          14,
         ]);
-      }
-
-      await SameTitleFinder().find(
-        title: '总裁的替身娇妻',
-        sources: sources,
-        search: search,
-      );
-
-      var running = 0;
-      var maxRunning = 0;
-      var details = 0;
-      Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
-        running++;
-        maxRunning = running > maxRunning ? running : maxRunning;
-        details++;
-        // 唔同源唔同快慢，逐個返。
-        final index = int.parse(drama.source.split('-').last);
-        await Future.delayed(Duration(milliseconds: 10 + index * 20));
-        running--;
-        return DramaDetail(drama, [
-          for (var i = 0; i < 10 + index; i++) Episode({}, i + 1),
-        ]);
-      }
-
-      final seen = <List<int?>>[];
-      final result = await SameTitleFinder().fillCounts(
-        title: '总裁的替身娇妻',
-        sources: sources,
-        detail: detail,
-        onProgress: (snapshot) => seen.add([
-          for (final match in snapshot.matches) match.knownEpisodes,
-        ]),
-      );
-      expect(details, 5);
-      expect(maxRunning, 4);
-      expect(
-        result.matches.map((match) => match.knownEpisodes),
-        [10, 11, 12, 13, 14],
-      );
-      // 逐個補到：最後一次先齊晒，之前每次只多一個有數。
-      expect(seen.last, [10, 11, 12, 13, 14]);
-      expect(seen.length, 5);
-      for (var i = 0; i < seen.length; i++) {
-        expect(seen[i].whereType<int>().length, i + 1);
-      }
-    });
+        // 逐個補到：最後一次先齊晒，之前每次只多一個有數。
+        expect(seen.last, [10, 11, 12, 13, 14]);
+        expect(seen.length, 5);
+        for (var i = 0; i < seen.length; i++) {
+          expect(seen[i].whereType<int>().length, i + 1);
+        }
+      },
+    );
 
     test('counts filled before a top-up survive it', () async {
       var bSlow = true;
       Future<CatalogPage> search(String sourceId, String query) async {
         if (sourceId == 'mod-a') {
           return CatalogPage([
-            const Drama(
-              id: 'mod-a:1',
-              source: 'mod-a',
-              title: '总裁的替身娇妻',
-            ),
+            const Drama(id: 'mod-a:1', source: 'mod-a', title: '总裁的替身娇妻'),
           ]);
         }
         if (bSlow) {
           await Completer<void>().future;
         }
         return CatalogPage([
-          const Drama(
-            id: 'mod-b:1',
-            source: 'mod-b',
-            title: '总裁的替身娇妻',
-          ),
+          const Drama(id: 'mod-b:1', source: 'mod-b', title: '总裁的替身娇妻'),
         ]);
       }
 
@@ -800,10 +698,10 @@ void main() {
         search: search,
         searchTimeout: const Duration(milliseconds: 100),
       );
-      expect(
-        second.matches.map((match) => match.source.id),
-        ['mod-a', 'mod-b'],
-      );
+      expect(second.matches.map((match) => match.source.id), [
+        'mod-a',
+        'mod-b',
+      ]);
       expect(
         second.matches
             .firstWhere((match) => match.source.id == 'mod-a')
@@ -832,9 +730,7 @@ void main() {
         fromCache: false,
         sourceIds: const ['mod-a'],
       );
-      final restored = SameTitleSnapshot.fromCacheJson(
-        snapshot.toCacheJson(),
-      )!;
+      final restored = SameTitleSnapshot.fromCacheJson(snapshot.toCacheJson())!;
       expect(restored.isStale, isFalse);
       expect(restored.matches.single.drama.id, 'mod-a:1');
       expect(restored.matches.single.episodeCount, 88);
