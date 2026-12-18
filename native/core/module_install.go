@@ -339,11 +339,11 @@ func (engine *nativeEngine) downloadModulePackage(ctx context.Context, address s
 func (engine *nativeEngine) fetchLimited(ctx context.Context, address string, limit int) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("地址无效")
 	}
 	response, err := engine.downloader.client.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, transportError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -351,7 +351,7 @@ func (engine *nativeEngine) fetchLimited(ctx context.Context, address string, li
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
 	if err != nil {
-		return nil, err
+		return nil, transportError(err)
 	}
 	if len(raw) > limit {
 		if limit >= 1<<20 {
@@ -454,10 +454,9 @@ func (engine *nativeEngine) moduleFiltersAllowed(ctx context.Context, id string)
 	engine.storeIDsMu.Lock()
 	defer engine.storeIDsMu.Unlock()
 	if engine.storeIDs == nil || time.Since(engine.storeIDsAt) > 30*time.Minute {
-		entries, _, err := engine.moduleIndex(ctx)
-		if err != nil {
-			return engine.storeIDs[id]
-		}
+		// 線上索引只經同步伺服器派，核心攞唔到：推斷淨認內置
+		// 清單（公開鏡像已刪，舊行為實際都係 404 跌返呢度）。
+		entries := bundledIndexEntries()
 		ids := make(map[string]bool, len(entries))
 		for _, entry := range entries {
 			ids[entry.ID] = true

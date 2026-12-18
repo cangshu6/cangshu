@@ -10,6 +10,7 @@ import 'app_update.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
 import 'local_store.dart';
+import 'module_errors.dart';
 import 'maccms_sources.dart';
 import 'source_modules.dart';
 import 'store_gate.dart';
@@ -597,28 +598,25 @@ class SyncEngine extends ChangeNotifier {
         }
       }
       // 同步自動安裝行商店閘門（伺服器優先）：鎖定模組會失敗入
-      // 日誌，唔會繞過權益；索引攞唔到就逐個退回核心公開路徑。
+      // 日誌，唔會繞過權益。公開倉庫鏡像已刪，索引攞唔到
+      // 就跳過，唔退回任何公開路徑。
       Map<String, ModuleIndexEntry> gated = const {};
-      var indexFetched = false;
       try {
         gated = {
           for (final entry in (await _gate.fetchIndex()).entries)
             entry.id: entry,
         };
-        indexFetched = true;
       } catch (_) {}
       for (final item in installItems) {
         if (store.profileEpoch != epoch || store.locked) return failures;
         if (installed.contains(item.id)) continue;
         final entry = gated[item.id];
         // 同步只支援商店/內置模組：索引入面冇的模組（其他裝置
-        // 側載的）靜默跳過，唔嘗試安裝、唔寫錯誤日誌。索引
-        // 本身攞唔到時先退回核心公開路徑（舊行為）。
-        if (entry == null && indexFetched) continue;
+        // 側載的，或者伺服器索引今次攞唔到）靜默跳過，唔嘗試
+        // 安裝、唔寫錯誤日誌，下次同步再試。
+        if (entry == null) continue;
         try {
-          final prepared = entry != null
-              ? await _gate.prepareIndexed(entry)
-              : await repository.prepareModule(indexed: item.id);
+          final prepared = await _gate.prepareIndexed(entry);
           final payload = item.data is Map
               ? Map<String, dynamic>.from(item.data as Map)
               : const <String, dynamic>{};
@@ -627,7 +625,7 @@ class SyncEngine extends ChangeNotifier {
             store,
             prepared,
             enable: payload['enabled'] != false,
-            origin: entry?.bundled == true ? 'builtin' : 'store',
+            origin: entry.bundled ? 'builtin' : 'store',
           );
         } catch (error) {
           failures.add(item.id);
@@ -692,13 +690,23 @@ class SyncEngine extends ChangeNotifier {
         throw StateError(
           detail.isEmpty
               ? zh('服务器返回 ${response.statusCode}')
-              : zh('服务器返回 ${response.statusCode}：$detail'),
+              : zh('服务器返回 ${response.statusCode}：${maskErrorText(detail)}'),
         );
       }
       final decoded = jsonDecode(text);
       return decoded is Map
           ? Map<String, dynamic>.from(decoded)
           : <String, dynamic>{};
+    } on StateError {
+      rethrow;
+    } on TimeoutException {
+      throw StateError(zh('同步服务器响应超时，请稍后重试'));
+    } on SocketException {
+      throw StateError(zh('连不上同步服务器，请检查网络后重试'));
+    } on HttpException {
+      throw StateError(zh('连不上同步服务器，请检查网络后重试'));
+    } on HandshakeException {
+      throw StateError(zh('同步服务器安全连接失败，请检查网络后重试'));
     } finally {
       client.close(force: true);
     }

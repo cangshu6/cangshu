@@ -15,6 +15,7 @@ import 'danmaku_models.dart';
 import 'background_downloads.dart';
 import 'bridge_restore.dart';
 import 'local_store.dart';
+import 'module_errors.dart';
 import 'ranking_models.dart';
 import 'cover_decoder.dart';
 import 'catalog_updates.dart';
@@ -114,7 +115,10 @@ abstract final class _NativeWorkers {
 }
 
 class AppFailure implements Exception {
-  AppFailure(this.message, {this.code = ''});
+  // 統一遮蔽：核心錯誤原樣帶站源 URL／帳號路徑嗰陣，喺呢度
+  // 收窄做「[地址]」先出街（搜尋／詳情／更新／商店共用）。
+  AppFailure(String message, {this.code = ''})
+    : message = maskErrorText(message);
   final String message;
   final String code;
   @override
@@ -454,7 +458,7 @@ abstract class AppRepository {
   bool get supportsWebViewVerify => false;
 
   /// 打开应用内验证页，通过后把 Cookie / UA 交给核心。
-  Future<bool> verifySource(String source) async => false;
+  Future<bool> verifySource(String source, {bool manual = true}) async => false;
 
   /// [verifySource] 的詳細版（成功／無需驗證／跳過／逾時／取消／
   /// 不可用），供一鍵驗證排隊用；[timeout] 逾時自動收起、[progressLabel]
@@ -463,6 +467,7 @@ abstract class AppRepository {
     String source, {
     Duration? timeout,
     String? progressLabel,
+    bool manual = false,
   }) async => VerifyOutcome.unavailable;
 
   /// 按需驗證（+210 第 9 項）：開模組目錄／詳情攞頁之前叫一次。
@@ -1103,19 +1108,21 @@ class NativeRepository extends AppRepository {
   bool get supportsWebViewVerify => WebViewBridge.supported;
 
   @override
-  Future<bool> verifySource(String source) =>
-      WebViewBridge.verifySource(this, source);
+  Future<bool> verifySource(String source, {bool manual = true}) =>
+      WebViewBridge.verifySource(this, source, manual: manual);
 
   @override
   Future<VerifyOutcome> verifySourceDetailed(
     String source, {
     Duration? timeout,
     String? progressLabel,
+    bool manual = false,
   }) => WebViewBridge.verifySourceDetailed(
     this,
     source,
     timeout: timeout,
     progressLabel: progressLabel,
+    manual: manual,
   );
 
   /// 按需驗證（+210 第 9 項）：用戶開模組目錄／詳情攞頁嗰陣，先
@@ -1212,7 +1219,11 @@ class NativeRepository extends AppRepository {
         // 攞頁失敗自愈頁會再兜（手動驗證入口）。
         if (restoreOnly) return;
         try {
-          final result = await WebViewBridge.verifySourceDetailed(this, source);
+          final result = await WebViewBridge.verifySourceDetailed(
+            this,
+            source,
+            manual: false,
+          );
           if (result == VerifyOutcome.success ||
               result == VerifyOutcome.noChallenge) {
             await store.markVerified(source);
@@ -1493,7 +1504,7 @@ class NativeRepository extends AppRepository {
     return ModuleStore([
       for (final row in result['items'] as List? ?? const [])
         ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row as Map)),
-    ], warning: result['warning'] as String? ?? '');
+    ], warning: maskErrorText(result['warning'] as String? ?? ''));
   }
 
   @override

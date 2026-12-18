@@ -1,5 +1,42 @@
 import 'zh_script.dart';
 
+/// 用戶可見錯誤遮蔽：URL 一律收窄做「[地址]」（跟播放層
+/// _diagnostic 先例），裸寫嘅 GitHub 帳號路徑淨留 host，
+/// 再截長。搜尋／詳情／更新／商店／手動入 URL 裝模組嘅
+/// 錯誤經 AppFailure／StoreGateException 統一過呢度，
+/// 唔可以原樣拋站源 URL 或者帳號 repo 路徑出街。
+final _errorUrlPattern = RegExp(
+  r'[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\u3000-\u9fff\uff00-\uffef，。；：、）】」』]+',
+);
+final _errorBareGitHubPattern = RegExp(
+  r'(raw\.githubusercontent\.com|github\.com|cdn\.jsdelivr\.net/gh)/[^\s\u3000-\u9fff\uff00-\uffef，。；：、）】」』]+',
+);
+
+String maskErrorText(String text) {
+  var masked = text.replaceAll(_errorUrlPattern, '[地址]');
+  masked = masked.replaceAllMapped(
+    _errorBareGitHubPattern,
+    (match) => '${match.group(1)}/[地址]',
+  );
+  return masked.length > 300 ? masked.substring(0, 300) : masked;
+}
+
+/// 診斷日記遮蔽：日記會俾用戶匯出分享，詳細錯誤淨留
+/// scheme://host 同原文嘅 HTTP status，帳號／repo／檔案
+/// 路徑、query、userinfo 一律剝走。
+String maskDiaryText(String text) {
+  var masked = text.replaceAllMapped(_errorUrlPattern, (match) {
+    final uri = Uri.tryParse(match.group(0)!);
+    if (uri == null || uri.host.isEmpty) return '[地址]';
+    return '${uri.scheme}://${uri.host}';
+  });
+  masked = masked.replaceAllMapped(
+    _errorBareGitHubPattern,
+    (match) => '${match.group(1)}/[地址]',
+  );
+  return masked.length > 500 ? masked.substring(0, 500) : masked;
+}
+
 /// Go 核心 errModuleKeyMissing 的原文（native/core/module_crypto.go:22）。
 /// 模組錯誤只係字串由核心傳過嚟，Dart 側用字串對照認。
 const moduleKeyMissingError = '此模組需要登入帳號後才可使用';
@@ -19,7 +56,7 @@ String displayModuleError(
   if (error == moduleKeyMissingError && loggedIn && !adultUnlocked) {
     return zh('需要赞助才可以使用');
   }
-  return error;
+  return maskErrorText(error);
 }
 
 /// 「需要贊助才可以使用」標示判斷（fix26 第 12 樣）：未贊助

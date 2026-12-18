@@ -13,15 +13,17 @@ import 'core_bridge.dart';
 import 'diary_service.dart';
 import 'javbus.dart';
 import 'local_store.dart';
+import 'module_errors.dart';
 import 'source_modules.dart';
 import 'trial_status.dart';
 import 'zh_script.dart';
 
-/// 模組商店閘門（+159 起）：線上倉庫改經同步伺服器攞索引同檔案，
-/// Bearer 用同步 token。未登入只可瀏覽、下載會提示登入；限制級
-/// 模組要帳號權益（贊助碼兌換）先下載得。伺服器連唔到時退回舊
-/// 公開倉庫路徑（核心 jsDelivr/raw），倉庫轉私有後此 fallback
-/// 自然失效。手動加模組（本地檔案/自訂地址）唔經呢度，行為不變。
+/// 模組商店閘門（+159 起）：線上倉庫經同步伺服器攞索引同檔案，
+/// Bearer 用同步 token。未登入只可瀏覽內置清單、下載會提示
+/// 登入；限制級模組要帳號權益（贊助碼兌換）先下載得。舊公開
+/// 倉庫鏡像 fallback 已刪除（repo 轉私有後全數失效，錯誤仲會
+/// 洩露帳號路徑）：伺服器失敗淨出內置清單＋通用文案。手動加
+/// 模組（本地檔案/自訂地址）唔經呢度，行為不變。
 ///
 /// 伺服器契約（hopeapp-sync-server，Bearer = 同步 token）：
 ///   GET  /entitlements            -> {adult: bool, freeModuleIds: [id]}
@@ -60,7 +62,9 @@ enum StoreGateFailure {
 }
 
 class StoreGateException implements Exception {
-  StoreGateException(this.failure, this.message);
+  // 伺服器 detail 可能帶 URL／帳號路徑，出街前統一遮蔽。
+  StoreGateException(this.failure, String message)
+    : message = maskErrorText(message);
   final StoreGateFailure failure;
   final String message;
   @override
@@ -314,10 +318,10 @@ class StoreGate {
 
   // ---- 商店索引 ----
 
-  /// 伺服器優先攞索引：登入時行 /store/index（locked 由伺服器按
-  /// 權益計），內置清單由核心俾。伺服器 503/登入失效時退回公開
-  /// 倉庫俾瀏覽並帶 warning；連唔到就靜默 fallback（下載嗰陣
-  /// 再按閘門規則判斷）。
+  /// 伺服器攞索引：登入時行 /store/index（locked 由伺服器按
+  /// 權益計），內置清單由核心俾。伺服器任何失敗都淨出內置
+  /// 清單＋通用文案（登入失效出登入提示），唔再退回公開倉庫
+  /// 鏡像，唔將逐條鏡像錯誤串埋拋俾用戶。
   Future<ModuleStore> fetchIndex() async {
     if (loggedIn) {
       try {
@@ -330,45 +334,22 @@ class StoreGate {
         unawaited(refreshEntitlements());
         return ModuleStore([...bundled, ...entries]);
       } on StoreGateException catch (failure) {
-        switch (failure.failure) {
-          case StoreGateFailure.serverUnconfigured:
-            final fallback = await _publicIndex();
-            return ModuleStore(
-              fallback.entries,
-              warning: zh('伺服器未設定完成，暫時顯示公開倉庫；下載功能暫停，請稍後再試'),
-            );
-          case StoreGateFailure.authFailed:
-            final fallback = await _publicIndex();
-            return ModuleStore(
-              fallback.entries,
-              warning: zh('登入已失效，請到「設定 → 帳號同步」重新登入後再下載'),
-            );
-          default:
-            DiaryService.add(zh('[商店] 服务器索引失败，改用公开仓库：$failure'));
-            return _publicIndex();
+        if (failure.failure == StoreGateFailure.authFailed) {
+          return _bundledOnly(zh('登入已失效，請到「設定 → 帳號同步」重新登入後再下載'));
         }
+        DiaryService.add(zh('[商店] 服务器索引失败：$failure'));
+        return _bundledOnly(zh('讀取模組索引失敗，請檢查網絡後重試'));
       }
     }
-    // 未登入：公開倉庫 fallback 自倉庫轉私有（2026-12-03）起已全數
-    // 404，唔再逐條試（每條 10 秒 timeout，最多等 80 秒）；直接俾
-    // 內置清單＋登入提示，唔好將一串 HTTP 404 拋俾用戶。
+    return _bundledOnly(zh('登入同步帳號後才可瀏覽線上倉庫'));
+  }
+
+  Future<ModuleStore> _bundledOnly(String warning) async {
     var bundled = const <ModuleIndexEntry>[];
     try {
       bundled = await repository.bundledIndex();
     } catch (_) {}
-    return ModuleStore(bundled, warning: zh('登入同步帳號後才可瀏覽線上倉庫'));
-  }
-
-  Future<ModuleStore> _publicIndex() async {
-    final index = await repository.moduleIndex();
-    return ModuleStore([
-      for (final entry in index.entries)
-        entry.bundled
-            ? entry
-            // fix26 第 12 樣：locked 按免費名單判斷，唔淨
-            // 限制級——非限制級非免費模組一樣要贊助。
-            : entry.copyWith(locked: needsRedeem(entry)),
-    ], warning: index.warning);
+    return ModuleStore(bundled, warning: warning);
   }
 
   List<ModuleIndexEntry> _parseServerIndex(Map<String, dynamic> json) {
@@ -399,8 +380,8 @@ class StoreGate {
   /// 下載並準備一個索引模組（回 SourceModule，之後照舊行
   /// applyModuleInstall）。內置模組直行核心；線上模組先過閘門，
   /// 再經伺服器 /store/file 逐檔下載＋SHA256 驗證，打包成 zip
-  /// 交核心 prepareModule(file:) 解析。伺服器連唔到先退回公開
-  /// 倉庫；503/403/401 直接報錯，唔靜默繞過閘門。
+  /// 交核心 prepareModule(file:) 解析。伺服器連唔到直接出通用
+  /// 文案，唔退回公開倉庫鏡像，唔靜默繞過閘門。
   Future<SourceModule> prepareIndexed(ModuleIndexEntry entry) async {
     if (entry.bundled) {
       return repository.prepareModule(indexed: entry.id, bundled: true);
@@ -415,8 +396,11 @@ class StoreGate {
       return await _prepareViaServer(entry);
     } on StoreGateException catch (failure) {
       if (failure.failure == StoreGateFailure.unreachable) {
-        DiaryService.add(zh('[商店] 服务器下载失败，改用公开仓库：${entry.id}'));
-        return repository.prepareModule(indexed: entry.id);
+        DiaryService.add(zh('[商店] 服务器下载失败：${entry.id}'));
+        throw StoreGateException(
+          StoreGateFailure.unreachable,
+          zh('下載模組失敗，請檢查網絡後重試'),
+        );
       }
       rethrow;
     }
@@ -497,8 +481,11 @@ class StoreGate {
   // ---- 應用更新 ----
 
   /// 登入時經伺服器查更新（/store/release/latest + asset 直鏈）；
-  /// 未登入或伺服器任何失敗都退回核心公開路徑。唔會因為
-  /// 401/503 拋錯俾呼叫方（公開路徑本身失敗先拋）。
+  /// 未登入或伺服器任何失敗都退回核心公開路徑。注意 repo 已轉
+  /// 私有：公開路徑未登入查 Releases 會 404，實際等於查唔到
+  /// 更新（錯誤文案已遮蔽，唔出帳號 URL）。更新架構改唔改
+  /// 等用戶決定，呢度唔擅自改。唔會因為 401/503 拋錯俾
+  /// 呼叫方（公開路徑本身失敗先拋）。
   Future<AppUpdate?> checkUpdate(String currentVersion) async {
     if (!loggedIn) return repository.checkUpdate(currentVersion);
     try {
@@ -525,7 +512,7 @@ class StoreGate {
       }
       return AppUpdate(version: version, url: page, assets: assets);
     } catch (failure) {
-      DiaryService.add(zh('[更新] 服务器查更新失败，改用公开路径：$failure'));
+      DiaryService.add(zh('[更新] 服务器查更新失败：$failure'));
       return repository.checkUpdate(currentVersion);
     }
   }

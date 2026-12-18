@@ -107,9 +107,9 @@ class _AuthHubPageState extends State<AuthHubPage> {
     }).toList();
     if (queue.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(zh('全部模組已在 24 小時內驗證過'))),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(zh('全部模組已在 24 小時內驗證過'))));
       }
       return;
     }
@@ -127,8 +127,11 @@ class _AuthHubPageState extends State<AuthHubPage> {
         try {
           outcome = await repository.verifySourceDetailed(
             module.id,
+            manual: false,
             timeout: _verifyTimeout,
-            progressLabel: zh('正在验证 ${i + 1}/${queue.length} · ${module.displayName}'),
+            progressLabel: zh(
+              '正在验证 ${i + 1}/${queue.length} · ${module.displayName}',
+            ),
           );
         } catch (_) {
           outcome = VerifyOutcome.unavailable;
@@ -202,19 +205,14 @@ class _AuthHubPageState extends State<AuthHubPage> {
                 child: SkeletonList(avatar: true, metaLines: 1),
               )
             else ...[
-              _section(
-                context,
-                zh('模块登录'),
-                zh('${logins.length} 个支援登录的模块'),
-                [
-                  for (final module in logins)
-                    _LoginCard(
-                      module: module,
-                      store: widget.store,
-                      onSaved: () => setState(() {}),
-                    ),
-                ],
-              ),
+              _section(context, zh('模块登录'), zh('${logins.length} 个支援登录的模块'), [
+                for (final module in logins)
+                  _LoginCard(
+                    module: module,
+                    store: widget.store,
+                    onSaved: () => setState(() {}),
+                  ),
+              ]),
               if (verifies.isNotEmpty)
                 _section(
                   context,
@@ -463,9 +461,7 @@ class _BackgroundVerifyStatus extends StatelessWidget {
           text = zh('背景驗證緊 ${verifier.currentName}…');
           color = colors.primary;
         } else if (verifier.needsInteraction.isNotEmpty) {
-          text = zh(
-            '${verifier.needsInteraction.length} 個要手動完成驗證（下面已標示）',
-          );
+          text = zh('${verifier.needsInteraction.length} 個要手動完成驗證（下面已標示）');
           color = colors.error;
         } else if (verifier.silentVerified.isNotEmpty) {
           text = zh('背景已靜默通過 ${verifier.silentVerified.length} 個');
@@ -567,30 +563,30 @@ class _VerifyCard extends StatelessWidget {
               onPressed: !enabled
                   ? null
                   : () async {
-                final repository = AppScope.of(context).repository;
-                try {
-                  final ok = await repository.verifySource(module.id);
-                  if (ok) {
-                    store.markVerified(module.id);
-                    BackgroundVerifier.instance?.clearNeedsInteraction(
-                      module.id,
-                    );
-                  }
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(zh(ok ? '瀏覽器驗證完成' : '驗證未完成')),
-                      ),
-                    );
-                  }
-                } catch (failure) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
-                  }
-                }
-              },
+                      final repository = AppScope.of(context).repository;
+                      try {
+                        final ok = await repository.verifySource(module.id);
+                        if (ok) {
+                          store.markVerified(module.id);
+                          BackgroundVerifier.instance?.clearNeedsInteraction(
+                            module.id,
+                          );
+                        }
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(zh(ok ? '瀏覽器驗證完成' : '驗證未完成')),
+                            ),
+                          );
+                        }
+                      } catch (failure) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(zh('$failure'))),
+                          );
+                        }
+                      }
+                    },
               icon: const Icon(Icons.public_rounded),
               label: Text(
                 zh(

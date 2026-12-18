@@ -132,14 +132,14 @@ func (engine *nativeEngine) fetchGitHubLatest(ctx context.Context) (nativeUpdate
 	endpoint := "https://api.github.com/repos/" + nativeUpdateRepo + "/releases/latest"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nativeUpdate{}, err
+		return nativeUpdate{}, errors.New("检查更新失败，请稍后再试")
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	request.Header.Set("User-Agent", UserAgent)
 	response, err := engine.downloader.client.Do(request)
 	if err != nil {
-		return nativeUpdate{}, err
+		return nativeUpdate{}, transportError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -147,7 +147,7 @@ func (engine *nativeEngine) fetchGitHubLatest(ctx context.Context) (nativeUpdate
 	}
 	var release githubRelease
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&release); err != nil {
-		return nativeUpdate{}, err
+		return nativeUpdate{}, errors.New("检查更新失败，请稍后再试")
 	}
 	latest := nativeUpdate{
 		Version: strings.TrimPrefix(strings.TrimSpace(release.TagName), "v"),
@@ -167,11 +167,11 @@ func (engine *nativeEngine) fetchGitHubLatest(ctx context.Context) (nativeUpdate
 func (engine *nativeEngine) fetchLatest(ctx context.Context, server string) (nativeUpdate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v1/latest", nil)
 	if err != nil {
-		return nativeUpdate{}, err
+		return nativeUpdate{}, errors.New("检查更新失败，请稍后再试")
 	}
 	response, err := engine.downloader.client.Do(request)
 	if err != nil {
-		return nativeUpdate{}, err
+		return nativeUpdate{}, transportError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

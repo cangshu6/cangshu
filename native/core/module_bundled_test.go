@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,15 +33,7 @@ func TestBundledModulesInstallRespectRemovalAndVersions(t *testing.T) {
 	}
 	t.Cleanup(func() { bundledModules = previous })
 
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		http.Error(writer, "down", http.StatusBadGateway)
-	}))
-	t.Cleanup(server.Close)
-	addresses := moduleIndexAddresses
-	moduleIndexAddresses = []string{server.URL + "/index.json"}
-	t.Cleanup(func() { moduleIndexAddresses = addresses })
-
-	engine := &nativeEngine{downloader: &Downloader{cfg: Config{dataDir: t.TempDir()}, client: server.Client()}, cacheDirectory: t.TempDir()}
+	engine := &nativeEngine{downloader: &Downloader{cfg: Config{dataDir: t.TempDir()}, client: http.DefaultClient}, cacheDirectory: t.TempDir()}
 	d := engine.downloader
 	t.Cleanup(func() {
 		// 内置模块唔可以經 uninstallModule 卸載，清場直接刪目錄。

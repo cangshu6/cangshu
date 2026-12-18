@@ -437,8 +437,12 @@ try {
   /// 返回 false 表示当前平台不支持、没有可用验证地址，或用户取消了验证。
   /// 页面载入后发现根本没有挑战（无 clearance 也无挑战迹象）同样
   /// 返回 true：该站无需验证，调用方应记下已验证，不用再排队。
-  static Future<bool> verifySource(AppRepository repo, String source) async {
-    final outcome = await verifySourceDetailed(repo, source);
+  static Future<bool> verifySource(
+    AppRepository repo,
+    String source, {
+    bool manual = true,
+  }) async {
+    final outcome = await verifySourceDetailed(repo, source, manual: manual);
     return outcome == VerifyOutcome.success ||
         outcome == VerifyOutcome.noChallenge;
   }
@@ -452,24 +456,33 @@ try {
   /// 取消／系統返回回 [VerifyOutcome.cancelled]（排隊方應停隊）。
   /// 無挑戰回 [VerifyOutcome.noChallenge]：唔會登記橋接（冇
   /// clearance Cookie 可登記），排隊方應記低已驗證、唔計失敗。
+  ///
+  /// [manual] true＝用戶手動撳入嘅驗證頁（模組卡「瀏覽器驗證」、
+  /// 自愈「完成人機驗證」等）：唔自動 noChallenge 收起——有啲
+  /// 模組（紅果）verifyUrl 係普通搜尋頁冇挑戰標記，用戶要喺
+  /// 頁面操作完自己撳「完成验证」先登記橋接，自動收起會令
+  /// 簽名未建立就閂頁。排隊／背景自動驗證傳 false，保留自動
+  /// 探測收起。
   static Future<VerifyOutcome> verifySourceDetailed(
     AppRepository repo,
     String source, {
     Duration? timeout,
     String? progressLabel,
+    bool manual = false,
   }) async {
     if (!supported) return VerifyOutcome.unavailable;
     final url = await repo.sourceChallengeUrl(source);
     if (url.isEmpty) return VerifyOutcome.unavailable;
     final navigator = navigatorKey?.currentState;
     if (navigator == null) return VerifyOutcome.unavailable;
-    final result = await navigator.push<_ChallengeResult>(
-      MaterialPageRoute<_ChallengeResult>(
-        builder: (_) => _ChallengePage(
+    final result = await navigator.push<ChallengeResult>(
+      MaterialPageRoute<ChallengeResult>(
+        builder: (_) => ChallengePage(
           url: url,
           source: source,
           timeout: timeout,
           progressLabel: progressLabel,
+          manual: manual,
         ),
       ),
     );
@@ -1064,8 +1077,8 @@ enum VerifyOutcome {
   unavailable,
 }
 
-class _ChallengeResult {
-  const _ChallengeResult(
+class ChallengeResult {
+  const ChallengeResult(
     this.cookies,
     this.userAgent, {
     this.outcome = VerifyOutcome.success,
@@ -1083,12 +1096,17 @@ class _ChallengeResult {
 /// （不计失败）；页面同时受 VerifyPageGuard 保护，
 /// 站方反侦测脚本的弹窗与外跳不会把验证劫走。
 /// 与 modules 的浏览器验证页同一套做法，只是地址由站源决定、结果交给核心桥接。
-class _ChallengePage extends StatefulWidget {
-  const _ChallengePage({
+class ChallengePage extends StatefulWidget {
+  const ChallengePage({
+    super.key,
     required this.url,
     required this.source,
     this.timeout,
     this.progressLabel,
+    this.manual = false,
+    this.webViewBuilder,
+    this.captureCookies,
+    this.probeChallenge,
   });
 
   final String url;
@@ -1101,11 +1119,22 @@ class _ChallengePage extends StatefulWidget {
   /// null 時同單次驗證完全一樣。
   final String? progressLabel;
 
+  /// 用戶手動撳入：唔自動 noChallenge 收起，等用戶操作完
+  /// 自己撳「完成验证」登記（clearance 出現照自動保存）。
+  final bool manual;
+
+  /// 測試 seam：俾 widget test 注入假 WebView／Cookie 擷取／
+  /// 挑戰探測，唔使真平台 WebView。生產一律 null 行真路徑。
+  final Widget Function(BuildContext context, VoidCallback onLoadStop)?
+  webViewBuilder;
+  final Future<String> Function()? captureCookies;
+  final Future<String> Function()? probeChallenge;
+
   @override
-  State<_ChallengePage> createState() => _ChallengePageState();
+  State<ChallengePage> createState() => _ChallengePageState();
 }
 
-class _ChallengePageState extends State<_ChallengePage> {
+class _ChallengePageState extends State<ChallengePage> {
   InAppWebViewController? _controller;
   Timer? _poll;
   Timer? _timeoutTimer;
@@ -1130,11 +1159,14 @@ class _ChallengePageState extends State<_ChallengePage> {
   @override
   void initState() {
     super.initState();
-    _status = zh('请在下方页面完成人机验证；通过后会自动保存并继续。');
+    _status = widget.manual
+        ? zh('请在下方页面完成操作，完成后点「完成验证」保存。')
+        : zh('请在下方页面完成人机验证；通过后会自动保存并继续。');
     final timeout = widget.timeout;
     if (timeout != null) {
       _timeoutTimer = Timer(timeout, () => _finish(VerifyOutcome.timedOut));
     }
+    _startPolling();
   }
 
   @override
@@ -1150,7 +1182,7 @@ class _ChallengePageState extends State<_ChallengePage> {
     _done = true;
     _poll?.cancel();
     _timeoutTimer?.cancel();
-    Navigator.of(context).pop(_ChallengeResult('', '', outcome: outcome));
+    Navigator.of(context).pop(ChallengeResult('', '', outcome: outcome));
   }
 
   void _setStatus(String text) {
@@ -1189,13 +1221,16 @@ class _ChallengePageState extends State<_ChallengePage> {
 
   Future<void> _capture({required bool auto}) async {
     final controller = _controller;
-    if (controller == null || _busy || _done) return;
+    if ((controller == null && widget.captureCookies == null) ||
+        _busy ||
+        _done) {
+      return;
+    }
     setState(() => _busy = true);
     try {
-      final cookieHeader = await VerifyPageGuard.captureCookieHeader(
-        controller,
-        widget.url,
-      );
+      final cookieHeader = widget.captureCookies != null
+          ? await widget.captureCookies!()
+          : await VerifyPageGuard.captureCookieHeader(controller!, widget.url);
       if (auto && !VerifyPageGuard.hasClearance(cookieHeader)) {
         await _checkNoChallenge(cookieHeader);
         return;
@@ -1204,11 +1239,11 @@ class _ChallengePageState extends State<_ChallengePage> {
         if (!auto) _setStatus(zh('还没有拿到验证 Cookie，请先过完验证再点完成。'));
         return;
       }
-      final ua = await _readUserAgent(controller);
+      final ua = controller == null ? '' : await _readUserAgent(controller);
       _poll?.cancel();
       _done = true;
       if (mounted) {
-        Navigator.of(context).pop(_ChallengeResult(cookieHeader, ua));
+        Navigator.of(context).pop(ChallengeResult(cookieHeader, ua));
       }
     } catch (error) {
       if (!auto) _setStatus(zh('保存失败：$error'));
@@ -1224,25 +1259,37 @@ class _ChallengePageState extends State<_ChallengePage> {
   /// 挑戰跡象：主機係驗證基建域名、頁面有驗證 iframe、標題／
   /// 內文出現挑戰字眼（Cloudflare「Just a moment」等）。
   Future<void> _checkNoChallenge(String cookieHeader) async {
-    if (!_pageLoaded || _done) return;
+    // 手動頁唔自動收：verifyUrl 可能係普通頁冇挑戰標記，
+    // 用戶未操作完（例如紅果簽名未建立）唔可以閂頁。
+    if (widget.manual || !_pageLoaded || _done) return;
     _calmPolls++;
     if (_calmPolls < 3) return;
     _calmPolls = 0;
     final controller = _controller;
-    if (controller == null) return;
+    if (controller == null && widget.probeChallenge == null) return;
     // 探測邏輯同無頭背景驗證共用（VerifyPageGuard.probeChallenge）：
     // 'ok' 先當無需驗證收起，'challenge'／'unknown' 一律唔收，照舊等。
-    final verdict = await VerifyPageGuard.probeChallenge(controller);
+    final verdict = widget.probeChallenge != null
+        ? await widget.probeChallenge!()
+        : await VerifyPageGuard.probeChallenge(controller!);
     if (verdict != 'ok') return;
-    final ua = await _readUserAgent(controller);
+    final ua = controller == null ? '' : await _readUserAgent(controller);
     _poll?.cancel();
     _timeoutTimer?.cancel();
     _done = true;
     if (mounted) {
       Navigator.of(context).pop(
-        _ChallengeResult(cookieHeader, ua, outcome: VerifyOutcome.noChallenge),
+        ChallengeResult(cookieHeader, ua, outcome: VerifyOutcome.noChallenge),
       );
     }
+  }
+
+  void _onLoadStop() {
+    // 主框架載入完成：由呢刻起先計「無挑戰」靜默期；
+    // 每次重新載入（例如挑戰頁跳轉）都重新計。
+    _pageLoaded = true;
+    _calmPolls = 0;
+    _capture(auto: true);
   }
 
   @override
@@ -1271,46 +1318,41 @@ class _ChallengePageState extends State<_ChallengePage> {
               ),
             ),
             Expanded(
-              child: InAppWebView(
-                initialUrlRequest: URLRequest(url: WebUri(widget.url)),
-                initialUserScripts: UnmodifiableListView(
-                  VerifyPageGuard.dialogBlockerScripts,
-                ),
-                initialSettings: InAppWebViewSettings(
-                  userAgent: WebViewBridge.webViewUserAgent,
-                  javaScriptEnabled: true,
-                  domStorageEnabled: true,
-                  thirdPartyCookiesEnabled: true,
-                  supportZoom: true,
-                  useShouldOverrideUrlLoading: true,
-                ),
-                onWebViewCreated: (controller) {
-                  _controller = controller;
-                  _startPolling();
-                },
-                onLoadStop: (controller, url) {
-                  // 主框架載入完成：由呢刻起先計「無挑戰」靜默期；
-                  // 每次重新載入（例如挑戰頁跳轉）都重新計。
-                  _pageLoaded = true;
-                  _calmPolls = 0;
-                  _capture(auto: true);
-                },
-                // 站方反侦测脚本弹窗/外跳防护（见 VerifyPageGuard）：
-                // 对话框即时自动关，主框架跳去申报名单外域名取消。
-                shouldOverrideUrlLoading: (controller, action) async {
-                  final policy = VerifyPageGuard.navigationPolicy(
-                    action,
-                    _allowedHosts,
-                  );
-                  if (policy == NavigationActionPolicy.CANCEL) {
-                    _setStatus(zh('已阻止页面跳到外部网站，验证页面保持不变；通过后会自动保存。'));
-                  }
-                  return policy;
-                },
-                onJsAlert: VerifyPageGuard.dismissAlert,
-                onJsConfirm: VerifyPageGuard.dismissConfirm,
-                onJsPrompt: VerifyPageGuard.dismissPrompt,
-              ),
+              child: widget.webViewBuilder != null
+                  ? widget.webViewBuilder!(context, _onLoadStop)
+                  : InAppWebView(
+                      initialUrlRequest: URLRequest(url: WebUri(widget.url)),
+                      initialUserScripts: UnmodifiableListView(
+                        VerifyPageGuard.dialogBlockerScripts,
+                      ),
+                      initialSettings: InAppWebViewSettings(
+                        userAgent: WebViewBridge.webViewUserAgent,
+                        javaScriptEnabled: true,
+                        domStorageEnabled: true,
+                        thirdPartyCookiesEnabled: true,
+                        supportZoom: true,
+                        useShouldOverrideUrlLoading: true,
+                      ),
+                      onWebViewCreated: (controller) {
+                        _controller = controller;
+                      },
+                      onLoadStop: (controller, url) => _onLoadStop(),
+                      // 站方反侦测脚本弹窗/外跳防护（见 VerifyPageGuard）：
+                      // 对话框即时自动关，主框架跳去申报名单外域名取消。
+                      shouldOverrideUrlLoading: (controller, action) async {
+                        final policy = VerifyPageGuard.navigationPolicy(
+                          action,
+                          _allowedHosts,
+                        );
+                        if (policy == NavigationActionPolicy.CANCEL) {
+                          _setStatus(zh('已阻止页面跳到外部网站，验证页面保持不变；通过后会自动保存。'));
+                        }
+                        return policy;
+                      },
+                      onJsAlert: VerifyPageGuard.dismissAlert,
+                      onJsConfirm: VerifyPageGuard.dismissConfirm,
+                      onJsPrompt: VerifyPageGuard.dismissPrompt,
+                    ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

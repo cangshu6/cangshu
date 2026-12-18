@@ -12,6 +12,7 @@ import '../app_http.dart';
 import '../app_update.dart';
 import '../core_bridge.dart';
 import '../local_store.dart';
+import '../module_errors.dart';
 import '../store_gate.dart';
 import '../zh_script.dart';
 import 'app_scope.dart';
@@ -172,9 +173,9 @@ Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
   if (asset == null) {
     // The release page lives in a private repo and 404s for users, so
     // without a downloadable asset there is nowhere useful to send them.
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(zh('此平台暂无可下载的安装包，请稍后再试'))),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(zh('此平台暂无可下载的安装包，请稍后再试'))));
     return;
   }
   final messenger = ScaffoldMessenger.of(context);
@@ -189,7 +190,7 @@ Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
   }
   if (result is _DownloadFailure) {
     messenger.showSnackBar(
-      SnackBar(content: Text(zh('更新失败：${result.failure}'))),
+      SnackBar(content: Text(zh('更新失败：${maskErrorText('${result.failure}')}'))),
     );
     return;
   }
@@ -211,7 +212,9 @@ Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
       );
     }
   } catch (failure) {
-    messenger.showSnackBar(SnackBar(content: Text(zh('更新失败：$failure'))));
+    messenger.showSnackBar(
+      SnackBar(content: Text(zh('更新失败：${maskErrorText('$failure')}'))),
+    );
   }
 }
 
@@ -285,9 +288,7 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
             sink.add(chunk);
             received += chunk.length;
             if (mounted) {
-              setState(
-                () => _progress = total > 0 ? received / total : null,
-              );
+              setState(() => _progress = total > 0 ? received / total : null);
             }
           }
           await sink.flush();

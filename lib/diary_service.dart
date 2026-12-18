@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'module_errors.dart';
+
 class DiaryService {
   static final List<String> _entries = <String>[];
   static const int maxEntries = 500;
@@ -12,6 +14,8 @@ class DiaryService {
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   static void add(String message) {
+    // 日記會匯出分享：入庫前先遮帳號路徑，淨留 host/status。
+    message = maskDiaryText(message);
     final entry = '[${_clock(DateTime.now())}] $message';
     _entries.add(entry);
     if (_entries.length > maxEntries) {
