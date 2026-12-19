@@ -14,12 +14,11 @@ import 'zh_script.dart';
 ///    統一轉簡體、保留空格標點先至送得去各站搜尋。正規化 key
 ///    （[normalizeDramaTitle]）去晒標點空格，只用嚟做比對，唔做查詢。
 /// 2. 快取全域共用：key 只用正規化劇名，唔混入來源清單，唔同模組
-///    入去命中同一個快取。查詢排除目前模組（excludeSourceId）——
-///    自己嗰源唔使查、唔列，慳返一次搜尋；快取 sourceIds 記低
-///    查過邊啲源，之後由另一模組入去，之前排除嗰源未覆蓋就只
-///    補查嗰源（topUp），唔成池重查，所以 A 頁見 {B..K}、B 頁
-///    補查 A 後見 {A,C..K}，其餘一致。新裝模組一樣只補查新源；
-///    停用／卸載咗嘅模組會由顯示嗰陣濾走。
+///    入去命中同一個快取。快取存齊全部模組嘅結果（唔預先排除目前
+///    模組），顯示嗰陣先按 [SameTitleFinder.find] 嘅 excludeSourceId
+///    濾走目前模組，所以 A 頁見 {B..K}、B 頁見 {A,C..K}，其餘一致。
+///    新裝模組會令快取視為未覆蓋而重查；停用／卸載咗嘅模組會由
+///    顯示嗰陣濾走。
 ///
 /// 配對門檻：正規化後完全相同先算同名（可信度 1.0）；只差一個通用
 /// 後綴（例如「（全集）」「（短剧）」）算 0.85。低過 0.85 唔列，
@@ -38,16 +37,10 @@ import 'zh_script.dart';
 /// 增量快照，唔等齊晒先出；集數唔喺搜尋嗰陣補，只喺用戶開 ⇄
 /// 下拉嗰陣先經 [SameTitleFinder.fillCounts] 懶補，補到邊顯示邊。
 
-const sameTitleCacheTtl = Duration(days: 7); // fix25：用戶定 7 日
+const sameTitleCacheTtl = Duration(minutes: 30);
 
 /// 單一模組搜尋逾時：個別模組慢／出錯唔阻住其他模組同詳情頁本身。
-/// 多頁查詢共用呢個總預算，唔係每頁各計一次。
 const _perSourceTimeout = Duration(seconds: 8);
-
-/// 每個源最多查幾多頁搜尋結果：同名劇可能唔喺第一頁（站方排序
-/// 將熱門／新劇排前），淨查第一頁會漏。查到完全同名（1.0）即停；
-/// 上限 3 頁，唔無限翻落去拖慢成輪 ⇄ 查詢。
-const sameTitleMaxSearchPages = 3;
 
 /// 單一命中結果開詳情頁數集數嘅逾時（背景補集數用）。要長過模組
 /// 嘅重試預算先至數到：例如黃瓜短劇詳情拉頁 3 次重試 × 22 秒，
@@ -247,55 +240,6 @@ class SameTitleSnapshot {
   }
 
   Duration get age => DateTime.now().difference(fetchedAt);
-
-  Map<String, Object?> toCacheJson() => {
-    'at': fetchedAt.millisecondsSinceEpoch,
-    'sourceIds': sourceIds,
-    'pendingSourceIds': pendingSourceIds,
-    'matches': [
-      for (final match in matches)
-        {
-          'source': match.source.id,
-          'drama': match.drama.toJson(),
-          'confidence': match.confidence,
-          if (match.episodeCount != null) 'episodeCount': match.episodeCount,
-        },
-    ],
-  };
-
-  static SameTitleSnapshot? fromCacheJson(Object? raw) {
-    if (raw is! Map) return null;
-    final at = raw['at'];
-    if (at is! num) return null;
-    final matches = <SameTitleMatch>[];
-    final rows = raw['matches'];
-    if (rows is List) {
-      for (final row in rows) {
-        if (row is! Map) continue;
-        final dramaRaw = row['drama'];
-        if (dramaRaw is! Map) continue;
-        matches.add(
-          SameTitleMatch(
-            source: SourceSite.byId('${row['source'] ?? ''}'),
-            drama: Drama.fromJson(Map<String, dynamic>.from(dramaRaw)),
-            confidence: (row['confidence'] as num?)?.toDouble() ?? 1,
-            episodeCount: (row['episodeCount'] as num?)?.toInt(),
-          ),
-        );
-      }
-    }
-    List<String> ids(Object? value) => [
-      if (value is List)
-        for (final id in value) '$id',
-    ];
-    return SameTitleSnapshot(
-      matches: matches,
-      fetchedAt: DateTime.fromMillisecondsSinceEpoch(at.toInt()),
-      fromCache: true,
-      sourceIds: ids(raw['sourceIds']),
-      pendingSourceIds: ids(raw['pendingSourceIds']),
-    );
-  }
 }
 
 /// 「X 分鐘前更新」之類嘅新鮮度文字（簡體原文，呼叫方用 zh() 跟繁簡）。
@@ -307,50 +251,11 @@ String sameTitleAgeText(DateTime fetchedAt) {
   return '更新于 ${age.inDays} 天前';
 }
 
-/// 單一模組搜尋：回該模組搜尋劇名嘅第 [page] 頁（由 1 起）。
-/// Finder 會按 hasMore 翻頁，上限 [sameTitleMaxSearchPages]。
-typedef SameTitleSearch =
-    Future<CatalogPage> Function(String sourceId, String query, int page);
-
-/// ⇄ 同名搜尋逐頁搵命中（TMDB ⇄ 用；短劇 ⇄ 行 SameTitleFinder
-/// 自己嘅 best-match 版）：第一頁冇命中就翻落去，上限
-/// [sameTitleMaxSearchPages] 頁、共用 [timeout] 總預算。任何一頁
-/// 有命中就停（唔為咗搵齊所有版本翻晒成個搜尋結果）；模組唔
-/// 支援分頁、冇下一頁、或者回重複頁都停。complete=false 表示
-/// 中途出錯／逾時，結果可能唔齊，呼叫方唔好入長快取。
-Future<({List<Drama> hits, bool complete})> collectSameTitleHits({
-  required Future<CatalogPage> Function(int page) fetch,
-  required bool Function(Drama drama) matches,
-  required bool pagedSearch,
-  Duration timeout = const Duration(seconds: 12),
-}) async {
-  final hits = <Drama>[];
-  final seenIds = <String>{};
-  final deadline = DateTime.now().add(timeout);
-  try {
-    for (var pageNumber = 1;
-        pageNumber <= sameTitleMaxSearchPages;
-        pageNumber++) {
-      final remaining = deadline.difference(DateTime.now());
-      if (remaining <= Duration.zero) {
-        throw TimeoutException('same-title search', timeout);
-      }
-      final page = await fetch(pageNumber).timeout(remaining);
-      var freshItems = 0;
-      for (final item in page.items) {
-        if (!seenIds.add(item.id)) continue;
-        freshItems++;
-        if (matches(item)) hits.add(item);
-      }
-      if (hits.isNotEmpty) break;
-      if (!page.hasMore || !pagedSearch) break;
-      if (page.items.isNotEmpty && freshItems == 0) break;
-    }
-    return (hits: hits, complete: true);
-  } catch (_) {
-    return (hits: hits, complete: false);
-  }
-}
+/// 單一模組搜尋：回該模組搜尋劇名嘅第一頁。
+typedef SameTitleSearch = Future<CatalogPage> Function(
+  String sourceId,
+  String query,
+);
 
 /// 單一命中結果開詳情頁攞集數：回詳情，集清單長度即最新集數；
 /// 清單為空即係集數未知，唔用任何自帶 episodes 數字頂替。
@@ -359,18 +264,7 @@ typedef SameTitleDetail = Future<DramaDetail> Function(Drama drama);
 class SameTitleFinder {
   static final _cache = <String, SameTitleSnapshot>{};
 
-  /// 持久化回調（fix25）：完整結果寫入本機 7 日快取，
-  /// 由 UI 層注入 LocalStore，finder 本身唔依賴 store。
-  static void Function(String key, SameTitleSnapshot snapshot)? onPersist;
-
   static void clearCache() => _cache.clear();
-
-  /// 開機／入頁時將本機快取灌入記憶體，命中即顯示唔重搜。
-  static void hydrate(String key, Object? raw) {
-    if (_cache.containsKey(key)) return;
-    final snapshot = SameTitleSnapshot.fromCacheJson(raw);
-    if (snapshot != null && !snapshot.isStale) _cache[key] = snapshot;
-  }
 
   /// 全域快取 key：只用正規化劇名。唔混入來源清單，等唔同模組
   /// 入去命中同一個快取、見到同一批結果。注意 key 唔可以直接由
@@ -416,9 +310,8 @@ class SameTitleFinder {
   /// 逐源串流問各模組；[force] 跳過快取即查。個別模組出錯／逾時
   /// 只跳過該模組，記入 [SameTitleSnapshot.pendingSourceIds]。
   ///
-  /// [sources] 係全部候選模組（包括目前模組）；
-  /// [excludeSourceId] 係目前模組，查詢同顯示都排除佢——自己嗰源
-  /// 唔查唔列。快取未覆蓋嘅源（之前排除過／新裝）只補查嗰啲。
+  /// [sources] 係全部候選模組（包括目前模組，等快取一次過覆蓋晒）；
+  /// [excludeSourceId] 係目前模組，只影響顯示，唔影響查詢同快取。
   ///
   /// 串流：每查完一個源就經 [onProgress] 回一次增量快照（按源次序
   /// 排列），唔等齊晒先出；快取隨住增量更新。集數唔喺度補——
@@ -435,15 +328,9 @@ class SameTitleFinder {
   }) async {
     final key = cacheKey(title);
     final query = searchQueryForTitle(title);
-    // 自己嗰源唔查：查詢清單先排除，顯示再濾一次兜底（快取可能
-    // 有之前由其他模組入去查到嘅自己源結果）。
-    final searchable = [
-      for (final source in sources)
-        if (source.id != excludeSourceId) source,
-    ];
     if (!force) {
       final hit = _cache[key];
-      if (hit != null && !hit.isStale) {
+      if (hit != null && !hit.isStale && !_hasNewSource(hit, sources)) {
         final cached = SameTitleSnapshot(
           matches: hit.matches,
           fetchedAt: hit.fetchedAt,
@@ -452,18 +339,15 @@ class SameTitleFinder {
           pendingSourceIds: hit.pendingSourceIds,
         );
         final visible = _visible(cached, excludeSourceId, sources);
-        if (hit.complete && !_hasNewSource(hit, searchable)) {
-          return visible;
-        }
-        // Partial（有源上次失敗）或者有源未覆蓋（之前排除過嘅
-        // 自己源／新裝模組）：先回舊結果，再只補查漏咗嗰啲源，
+        if (hit.complete) return visible;
+        // Partial 但未過短 TTL：先回舊結果，再只補查漏咗嘅源，
         // 唔使全部源由頭查過。
         onProgress?.call(visible);
         final topped = await _topUp(
           key: key,
           cached: cached,
           query: query,
-          sources: searchable,
+          sources: sources,
           search: search,
           searchTimeout: searchTimeout,
           onProgress: (full) =>
@@ -475,7 +359,7 @@ class SameTitleFinder {
     final searched = await _fetch(
       key: key,
       query: query,
-      sources: searchable,
+      sources: sources,
       search: search,
       searchTimeout: searchTimeout,
       // 強制重查係要最新集數：唔好將舊快取嘅集數合併返入新結果，
@@ -488,7 +372,6 @@ class SameTitleFinder {
       },
     );
     _cache[key] = searched;
-    if (searched.complete) onPersist?.call(key, searched);
     return _visible(searched, excludeSourceId, sources);
   }
 
@@ -514,8 +397,7 @@ class SameTitleFinder {
     }
     final pending = <String>[
       for (final match in cached.matches)
-        if (!match.hasEpisodeCount && match.source.id != excludeSourceId)
-          match.source.id,
+        if (!match.hasEpisodeCount) match.source.id,
     ];
     if (pending.isEmpty) {
       return _visible(cached, excludeSourceId, sources);
@@ -544,7 +426,9 @@ class SameTitleFinder {
           );
           if (index < 0 || latest.matches[index].hasEpisodeCount) continue;
           final nextMatches = [...latest.matches]
-            ..[index] = latest.matches[index].copyWith(episodeCount: count);
+            ..[index] = latest.matches[index].copyWith(
+              episodeCount: count,
+            );
           final merged = SameTitleSnapshot(
             matches: nextMatches,
             fetchedAt: latest.fetchedAt,
@@ -553,9 +437,6 @@ class SameTitleFinder {
             pendingSourceIds: latest.pendingSourceIds,
           );
           _cache[key] = merged;
-          // 集數持久化：補到即寫 7 日快取，重開唔使逐個再補；
-          // 閂 sheet 中途都已寫低補到嗰啲。
-          if (merged.complete) onPersist?.call(key, merged);
           onProgress?.call(_visible(merged, excludeSourceId, sources));
         } catch (_) {}
       }
@@ -574,12 +455,16 @@ class SameTitleFinder {
   /// 可能已經有另一路（懶補集數）寫入咗嘅集數，唔好因為新一輪
   /// 搜尋出咗只有劇名嘅快照就洗走佢哋。只合併新鮮快取嘅集數，
   /// 過期快取嘅舊集數唔合併（等開下拉嗰陣重新補）。
-  SameTitleSnapshot _withCachedCounts(SameTitleSnapshot snapshot, String key) {
+  SameTitleSnapshot _withCachedCounts(
+    SameTitleSnapshot snapshot,
+    String key,
+  ) {
     final prev = _cache[key];
     if (prev == null || prev.isStale) return snapshot;
     final counts = <String, int>{
       for (final match in prev.matches)
-        if (match.episodeCount != null) match.source.id: match.episodeCount!,
+        if (match.episodeCount != null)
+          match.source.id: match.episodeCount!,
     };
     if (counts.isEmpty) return snapshot;
     var changed = false;
@@ -628,49 +513,26 @@ class SameTitleFinder {
         SameTitleMatch? best;
         var searched = false;
         try {
-          final deadline = DateTime.now().add(timeout);
-          final seenIds = <String>{};
-          for (var pageNumber = 1;
-              pageNumber <= sameTitleMaxSearchPages;
-              pageNumber++) {
-            final remaining = deadline.difference(DateTime.now());
-            if (remaining <= Duration.zero) {
-              throw TimeoutException('same-title search', timeout);
-            }
-            final page = await search(source.id, query, pageNumber)
-                .timeout(remaining);
-            var freshItems = 0;
-            for (final item in page.items) {
-              if (item.source != source.id) continue;
-              if (!seenIds.add(item.id)) continue;
-              freshItems++;
-              // 用標準搜尋名做比對，唔用各模組唔同寫法嘅原始標題。
-              final confidence = matchConfidence(query, item.title);
-              if (confidence < _minConfidence) continue;
-              if (best == null ||
-                  confidence > best.confidence ||
-                  (confidence == best.confidence &&
-                      item.episodes > best.drama.episodes)) {
-                best = SameTitleMatch(
-                  source: source,
-                  drama: item,
-                  confidence: confidence,
-                );
-              }
-            }
-            // 查完嘅條件：搵到完全同名、冇下一頁、模組唔支援
-            // 分頁搜尋、或者呢頁全部係重複項目（模組忽略 page
-            // 參數回返第一頁，翻落去都係同一批）。
-            if (best != null && best.confidence >= 1.0) break;
-            if (!page.hasMore || !source.pagedSearch) break;
-            if (page.items.isNotEmpty && freshItems == 0) break;
-          }
+          final page = await search(source.id, query).timeout(timeout);
           searched = true;
+          for (final item in page.items) {
+            if (item.source != source.id) continue;
+            // 用標準搜尋名做比對，唔用各模組唔同寫法嘅原始標題。
+            final confidence = matchConfidence(query, item.title);
+            if (confidence < _minConfidence) continue;
+            if (best == null ||
+                confidence > best.confidence ||
+                (confidence == best.confidence &&
+                    item.episodes > best.drama.episodes)) {
+              best = SameTitleMatch(
+                source: source,
+                drama: item,
+                confidence: confidence,
+              );
+            }
+          }
         } catch (_) {
-          // 第一頁都失敗：best 係 null、searched false，記入
-          // pending 等補查。後面頁先失敗：保留已搵到嘅 best，
-          // 但 searched 維持 false，成輪當 partial、短 TTL 後
-          // 補查，唔好用未查完嘅結果鎖死 7 日快取。
+          best = null;
         }
         onEach(source, best, searched);
       }
@@ -721,7 +583,9 @@ class SameTitleFinder {
             if (!searchedIds.contains(source.id)) source.id,
         ],
       );
-      final merged = mergeCachedCounts ? _withCachedCounts(raw, key) : raw;
+      final merged = mergeCachedCounts
+          ? _withCachedCounts(raw, key)
+          : raw;
       final signature = [
         for (final match in merged.matches)
           '${match.source.id}:${match.episodeCount}',
@@ -776,12 +640,7 @@ class SameTitleFinder {
   }) async {
     final todo = [
       for (final source in sources)
-        if (cached.pendingSourceIds.contains(source.id) ||
-            // sourceIds 為空係舊快取未知覆蓋，視為已覆蓋，
-            // 唔好成池補查；有記錄先知邊啲源未覆蓋。
-            (cached.sourceIds.isNotEmpty &&
-                !cached.sourceIds.contains(source.id)))
-          source,
+        if (cached.pendingSourceIds.contains(source.id)) source,
     ];
     if (todo.isEmpty) return cached;
     final order = <String, int>{
@@ -792,16 +651,8 @@ class SameTitleFinder {
     };
     final searchedIds = <String>{
       for (final source in sources)
-        if ((cached.sourceIds.isEmpty ||
-                cached.sourceIds.contains(source.id)) &&
-            !cached.pendingSourceIds.contains(source.id))
-          source.id,
+        if (!cached.pendingSourceIds.contains(source.id)) source.id,
     };
-    // 補查完覆蓋範圍擴大：舊覆蓋＋今次查嘅源，下次唔再當未覆蓋。
-    final coveredIds = <String>{
-      ...cached.sourceIds,
-      for (final source in sources) source.id,
-    }.toList();
     String? lastEmitted;
     void emit() {
       final raw = SameTitleSnapshot(
@@ -815,7 +666,7 @@ class SameTitleFinder {
         ],
         fetchedAt: cached.fetchedAt,
         fromCache: cached.fromCache,
-        sourceIds: coveredIds,
+        sourceIds: cached.sourceIds,
         pendingSourceIds: [
           for (final source in sources)
             if (!searchedIds.contains(source.id)) source.id,
