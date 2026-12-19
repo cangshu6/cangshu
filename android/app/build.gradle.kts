@@ -5,7 +5,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.hopeapp.app"
+val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.cangshu.app"
 
 val releaseKey = rootProject.file("key.properties")
 val releaseProperties = Properties()
@@ -22,7 +22,7 @@ if (releaseKey.exists()) {
 val hasReleaseKey = releaseProperties.getProperty("storeFile") != null
 
 android {
-    namespace = "com.hopeapp"
+    namespace = "com.guoapp"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.2.13676358"
 
@@ -37,7 +37,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["appLabel"] = "Hope"
+        manifestPlaceholders["appLabel"] = "仓鼠"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
 
@@ -79,17 +79,6 @@ kotlin {
 }
 
 flutter { source = "../.." }
-
-dependencies {
-    // Media3 ExoPlayer 內核（Android）。1.11.1 係 2026-09 穩定版，
-    // minSdk 23（<= 本 app 24），Kotlin metadata 2.2 可由 Kotlin 2.4
-    // 消費；三個模組必須同版本。唔加 dash/smoothstreaming/cast/session：
-    // DASH 源行 mpv、投屏行 Go core、MediaSession 用現有框架版。
-    val media3Version = "1.11.1"
-    implementation("androidx.media3:media3-exoplayer:$media3Version")
-    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
-    implementation("androidx.media3:media3-ui:$media3Version")
-}
 
 tasks.withType<JavaCompile>().configureEach {
     if (name.contains("Release")) {
