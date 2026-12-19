@@ -18,6 +18,7 @@ import '../zh_script.dart';
 import 'app_scope.dart';
 import 'cover_blur.dart';
 import 'device_registration.dart';
+import 'comic/comic_app.dart';
 import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
 import 'shell/window_title_bar.dart';
@@ -454,8 +455,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         // 仓鼠：已移除新手引导，条款/解锁之后直接进大厅。
         // 四合一大厅：打开软件先到大厅，点「影视」才推入影视
         // 子软件（原 AppShell，底部页签与导航栈原样保留），
-        // 返回大厅即弹出该路由。漫画 / 音乐 / 小说在大厅内
-        // 各自推入占位页。
+        // 返回大厅即弹出该路由。漫画推入仓鼠漫画子软件；
+        // 音乐 / 小说 / 直播在大厅内各自推入占位页。
         _ => LobbyPage(
           onOpenVideo: () => _navigator.currentState?.push(
             MaterialPageRoute<void>(
@@ -467,6 +468,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                   onBackToLobby: () => _navigator.currentState?.pop(),
                 ),
               ),
+            ),
+          ),
+          onOpenComic: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => ComicAppPage(store: store),
             ),
           ),
         ),
