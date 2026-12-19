@@ -4,9 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart';
 
 import '../../playback_preferences.dart';
+import '../../playback_kernel.dart';
 import '../../playback_session.dart';
 import '../../zh_script.dart';
 import '../../models.dart';
@@ -27,6 +27,7 @@ import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_lock.dart';
+import 'player_overlays.dart';
 import 'player_status.dart';
 import 'player_tap.dart';
 import 'player_video.dart';
@@ -90,7 +91,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   double? _seekValue;
   double? _seekTarget;
   Timer? _seekTimer;
-  Player? _bound;
+  Object? _bound;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -108,14 +109,14 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _bind() {
-    final player = _session.player;
+    final player = _session.kernelBinding;
     if (identical(player, _bound)) return;
     _bound = player;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = player.stream;
+    final stream = _session.kernelStreams;
     _subscriptions.add(
       stream.position.listen((position) {
         final target = _seekTarget;
@@ -190,7 +191,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _hideTimer = Timer(
       delay ?? Duration(milliseconds: widget.touch ? 3000 : 500),
       () {
-        final state = _session.player.state;
+        final state = _session.kernelState;
         if (!mounted ||
             _overBar ||
             _popup != null ||
@@ -308,7 +309,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _startStreak(int side) {
-    final duration = _session.player.state.duration;
+    final duration = _session.kernelState.duration;
     if (!_session.ready || duration <= Duration.zero) return;
     _streak = side;
     _streakTaps = 0;
@@ -337,7 +338,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _streakTimer?.cancel();
     final steps = _streak;
     _streak = 0;
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (steps == 0 || !_session.ready || state.duration <= Duration.zero) {
       return;
     }
@@ -378,7 +379,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   void _seekBy(Duration offset) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     if (!_session.ready || state.duration <= Duration.zero) return;
     final target = (state.position.inMilliseconds + offset.inMilliseconds)
         .clamp(0, state.duration.inMilliseconds);
@@ -408,7 +409,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _session,
     builder: (context, _) {
-      final state = _session.player.state;
+      final state = _session.kernelState;
       final locked = _session.locked;
       final visible = _controlsVisible;
       final popup = visible ? _popup : null;
@@ -421,7 +422,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           fit: StackFit.expand,
           children: [
             PlayerVideo(
-              key: ValueKey(_session.player),
+              key: ValueKey(_session.kernelBinding),
               handle: widget.handle,
               player: _session.player,
               fit: _session.videoFit,
@@ -531,6 +532,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               ),
             _hint(),
             if (_session.saveWarning case final warning?) _saveWarning(warning),
+            if (_session.routeNotice case final notice?)
+              PlayerRouteNoticeBadge(text: notice, bottom: 96),
             FadePresence(
               duration: Motion.medium,
               child: _session.loading
@@ -629,7 +632,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   Widget _controls(BuildContext context) {
-    final state = _session.player.state;
+    final state = _session.kernelState;
     final duration = state.duration;
     final max = duration.inMilliseconds > 0
         ? duration.inMilliseconds.toDouble()
@@ -788,7 +791,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   Widget _toolbar(BuildContext context, double position, double width) {
     final colors = Theme.of(context).colorScheme;
-    final state = _session.player.state;
+    final state = _session.kernelState;
     final playing = state.playing;
     final ready = _session.ready;
     final sleeping = _session.sleepAt != null || _session.sleepAtEpisodeEnd;
@@ -813,8 +816,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showSeek = fits(_iconSlot * 2);
     final showSettings = fits(_iconSlot);
     final showRoute =
-        _session.hasRoutes &&
-        fits(_textSlot('线路 ${_session.routeIndex + 1}'));
+        _session.hasRoutes && fits(_textSlot('线路 ${_session.routeIndex + 1}'));
     final showSpeed = fits(_textSlot(speed, bold: true));
     final showQuality = fits(_textSlot(_session.qualityLabel));
     final showWide = !widget.touch && !widget.fullscreen && fits(_iconSlot);
@@ -917,6 +919,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               state.volume == 0 ? zh('取消静音') : zh('静音'),
               () => _session.toggleMute(),
             ),
+          ),
+        if (_session.airPlayAvailable)
+          _icon(
+            Icons.airplay_rounded,
+            'AirPlay',
+            () => unawaited(_session.showAirPlayPicker()),
           ),
         if (showMiniWindow)
           _icon(
@@ -1182,7 +1190,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   }
 
   Widget _volume(BuildContext context) {
-    final volume = _session.player.state.volume.clamp(0.0, 100.0);
+    final volume = _session.kernelState.volume.clamp(0.0, 100.0);
     return SizedBox(
       width: 44,
       height: 156,
@@ -1308,11 +1316,11 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 class PlaybackProgressBuilder extends StatefulWidget {
   const PlaybackProgressBuilder({
     super.key,
-    required this.player,
+    required this.streams,
     required this.builder,
     this.active = true,
   });
-  final Player player;
+  final KernelStreams streams;
   final WidgetBuilder builder;
   final bool active;
 
@@ -1333,7 +1341,7 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   @override
   void didUpdateWidget(PlaybackProgressBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.player, widget.player) ||
+    if (!identical(oldWidget.streams, widget.streams) ||
         oldWidget.active != widget.active) {
       _listen();
     }
@@ -1348,7 +1356,7 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   void _listen() {
     _cancel();
     if (!widget.active) return;
-    final stream = widget.player.stream;
+    final stream = widget.streams;
     for (final changes in [stream.position, stream.buffer]) {
       _subscriptions.add(
         changes.listen((_) {
@@ -1491,7 +1499,8 @@ class PlaybackFailure extends StatelessWidget {
                             context,
                             source,
                           );
-                          loggedIn = status != null && status['loggedIn'] == true;
+                          loggedIn =
+                              status != null && status['loggedIn'] == true;
                         } else if (auth.isForm) {
                           loggedIn =
                               await showModuleFormLogin(context, source) !=
@@ -1511,7 +1520,9 @@ class PlaybackFailure extends StatelessWidget {
                     FilledButton(
                       focusNode: retryFocus,
                       onPressed: session.retry,
-                      child: Text(session.localFailure ? zh('重试本地播放') : zh('重试')),
+                      child: Text(
+                        session.localFailure ? zh('重试本地播放') : zh('重试'),
+                      ),
                     ),
                   if (!session.loginRequired && session.currentPosition > 0)
                     TextButton(

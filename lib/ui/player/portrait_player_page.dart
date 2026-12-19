@@ -1069,7 +1069,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   }
 
   Widget _progress(BuildContext context) => PlaybackProgressBuilder(
-    player: _session.player,
+    streams: _session.kernelStreams,
     active: _chromeShown,
     builder: _progressBar,
   );
