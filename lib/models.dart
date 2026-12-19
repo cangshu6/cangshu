@@ -280,81 +280,6 @@ class ModuleDetailAction {
   }
 }
 
-/// 模組 manifest 申報的圖片解密（imageDecrypt／coverDecrypt
-/// 映射）：核心封面下載後按 algorithm 解密（xor 頭 limit bytes；
-/// aes-128-ecb／aes-ecb／aes-cbc 全圖或頭 limit bytes，limit
-/// 須為 16 倍數）；未申報 null 照舊。同義詞 aes128ecb 正規化為
-/// aes-128-ecb、aes-128-cbc 併入 aes-cbc，type 是 algorithm 別名。
-/// 多條規則時每條帶 hosts，核心按封面 host 分流（見 Go
-/// image_decrypt.go）；Dart 只保存申報，解密喺核心做。
-class ImageDecrypt {
-  const ImageDecrypt({
-    required this.algorithm,
-    required this.key,
-    this.keyEncoding = 'utf8',
-    this.limit = 0,
-    this.iv = '',
-    this.ivEncoding = '',
-    this.padding = '',
-    this.hosts = const [],
-  });
-  final String algorithm;
-  final String key;
-  final String keyEncoding;
-  final int limit;
-  final String iv;
-  final String ivEncoding;
-  final String padding;
-
-  /// 呢條規則適用嘅封面 host；空 = 兜底規則。
-  final List<String> hosts;
-
-  static ImageDecrypt? fromJsonOrNull(Object? value) {
-    if (value is! Map) return null;
-    final json = Map<String, dynamic>.from(value);
-    final raw = '${json['algorithm'] ?? json['type'] ?? ''}'
-        .trim()
-        .toLowerCase()
-        .replaceAll(RegExp(r'[-_ ]'), '');
-    final algorithm = switch (raw) {
-      'xor' => 'xor',
-      'aes128ecb' => 'aes-128-ecb',
-      'aesecb' => 'aes-ecb',
-      'aescbc' || 'aes128cbc' => 'aes-cbc',
-      _ => '',
-    };
-    final key = '${json['key'] ?? ''}';
-    final iv = '${json['iv'] ?? ''}';
-    if (algorithm.isEmpty || key.isEmpty) return null;
-    if (algorithm == 'aes-cbc' && iv.isEmpty) return null;
-    final keyEncoding = '${json['keyEncoding'] ?? 'utf8'}';
-    return ImageDecrypt(
-      algorithm: algorithm,
-      key: key,
-      keyEncoding: keyEncoding,
-      limit: json['limit'] is num ? (json['limit'] as num).toInt() : 0,
-      iv: iv,
-      ivEncoding: '${json['ivEncoding'] ?? keyEncoding}',
-      padding: '${json['padding'] ?? ''}',
-      hosts: [
-        ...(json['hosts'] as List? ?? const []).whereType<String>(),
-        if (json['host'] is String && (json['host'] as String).isNotEmpty)
-          json['host'] as String,
-      ],
-    );
-  }
-
-  /// 多條規則申報：接受陣列（每條物件）或單條物件，唔合法
-  /// 嘅規則逐條跳過。核心 imageDecrypts 欄位行呢條路。
-  static List<ImageDecrypt> listFromJson(Object? value) {
-    if (value is List) {
-      return [for (final row in value) ?fromJsonOrNull(row)];
-    }
-    final single = fromJsonOrNull(value);
-    return single == null ? const [] : [single];
-  }
-}
-
 class SourceSite {
   const SourceSite(
     this.id,
@@ -375,8 +300,6 @@ class SourceSite {
     this.adult = false,
     this.vipPrompt = true,
     this.coverAlign = '',
-    this.imageDecrypt,
-    this.imageDecrypts = const [],
     this.authUrl = '',
     this.libraryKinds = const [],
     this.baseUrl = '',
@@ -393,13 +316,11 @@ class SourceSite {
     this.image = false,
     this.novel = false,
     this.shortDrama = false,
-    this.hasShortDrama = false,
     this.shortVideo = false,
     this.sameCodeVersions = false,
     this.download = true,
     this.origin = '',
     this.macCms = false,
-    this.tabOnly = false,
   });
   factory SourceSite.fromJson(Map<String, dynamic> json) => SourceSite(
     stringValue(json['id']),
@@ -420,10 +341,6 @@ class SourceSite {
     adult: json['adult'] == true,
     vipPrompt: json['vipPrompt'] != false,
     coverAlign: stringValue(json['coverAlign']),
-    imageDecrypt: ImageDecrypt.fromJsonOrNull(json['imageDecrypt']),
-    imageDecrypts: ImageDecrypt.listFromJson(
-      json['imageDecrypts'] ?? json['imageDecrypt'],
-    ),
     authUrl: stringValue(json['authUrl']),
     libraryKinds: LibraryKind.listFromJson(json['libraryKinds']),
     baseUrl: stringValue(json['baseUrl']),
@@ -444,7 +361,6 @@ class SourceSite {
     image: json['image'] == true,
     novel: json['novel'] == true,
     shortDrama: json['shortDrama'] == true,
-    hasShortDrama: json['hasShortDrama'] == true,
     shortVideo: json['shortVideo'] == true,
     sameCodeVersions: json['sameCodeVersions'] == true,
     // 模組 manifest 申報 download=false 先唔准下載（例如 Emby
@@ -452,7 +368,6 @@ class SourceSite {
     download: json['download'] != false,
     origin: stringValue(json['origin']),
     macCms: json['maccms'] == true,
-    tabOnly: json['tabOnly'] == true,
   );
   final String id;
   final String name;
@@ -476,8 +391,6 @@ class SourceSite {
   // 模組 manifest 申報的封面裁切方向（'right'/'left'/''），供封面組件決定
   // 橫幅封面在直身卡片的裁切位置；未申報時為空字串。
   final String coverAlign;
-  final ImageDecrypt? imageDecrypt;
-  final List<ImageDecrypt> imageDecrypts;
   // 模組 manifest 申報的瀏覽器登入/驗證頁地址；有此欄位且有 account
   // 能力時，模組頁顯示瀏覽器登入入口。未申報時為空字串。
   final String authUrl;
@@ -519,7 +432,7 @@ class SourceSite {
   final bool comic;
   // 模組申報自己係圖片圖集源（image）：來源分組歸入「圖片」組
   // （優先於漫畫/限制級分組，adult 仍控制權益把關）；內容仍經
-  // comicPages 攞圖、開圖片檢視器。未申報為 false。
+  // comicPages 攞圖、開漫畫閱讀器。未申報為 false。
   final bool image;
   // 模組申報自己係小說源（novel）：來源分組歸入「小說」組
   // （優先於圖片/漫畫/限制級分組，adult 仍控制權益把關）；
@@ -529,9 +442,6 @@ class SourceSite {
   // 模組申報自己係短劇源（shortDrama）：來源分組歸入「短劇」組
   // （優先於限制級組，adult 仍控制權益把關）。未申報為 false。
   final bool shortDrama;
-  // 模組申報自己有短劇分類（hasShortDrama）：正常影視模組唔歸入
-  // 短劇組，但入短劇同名搜尋候選池。未申報為 false。
-  final bool hasShortDrama;
   // 模組申報同一番號有多個版本（sameCodeVersions）：詳情頁經
   // relatedVersions 問同一模組攞同一番號嘅唔同版本（中文字幕、
   // 無碼破解等）。未申報為 false，詳情頁保留原有行為。
@@ -551,9 +461,6 @@ class SourceSite {
   // 核心標記嘅 MacCMS 通用源（影視庫，伺服器管理、唔係模組）：
   // 影視庫範圍用嚟同伺服器清單快取取聯集。
   final bool macCms;
-  // 核心標記嘅 tab 專用源（例如日本AV JavBus）：只喺自己嘅
-  // 底部 tab 出現，唔入探索／多模組搜尋源清單。
-  final bool tabOnly;
 
   /// 實際生效的收藏種類：有申報用申報；有 library 能力但冇申報
   /// 時預設只有 favorites（向後相容舊模組）；冇 library 能力回空。
@@ -593,23 +500,6 @@ class SourceSite {
   }
 
   bool get onlineSearch => pagedSearch;
-
-  /// 呢部作品係咪行短劇同名搜：成個模組係短劇源（shortDrama）
-  /// 全部作品都行；正常影視模組申報有短劇分類（hasShortDrama）
-  /// 就淨係短劇分類作品行，靠作品 category／tags 嘅分類名認
-  /// （模組詳情 tags 慣例帶分類名，例如 PandFlix「短剧」）。
-  /// 本地定商店安裝一樣，唔睇 origin。
-  bool isShortDramaWork(Drama drama) {
-    if (shortDrama) return true;
-    if (!hasShortDrama) return false;
-    bool isShortLabel(String label) {
-      final text = label.trim();
-      return text.contains('短剧') || text.contains('短劇');
-    }
-
-    return isShortLabel(drama.category) || drama.tags.any(isShortLabel);
-  }
-
   String get groupId => group.isEmpty ? id : group;
   String get groupName => groupLabel.isEmpty ? name : groupLabel;
   String get entryName => entryLabel.isEmpty ? name : entryLabel;
@@ -678,31 +568,16 @@ class SourceGroup {
   }
 }
 
-/// 內容類型申報值：模組按分類（categories 回傳 kind）或逐件
-/// （item kind）申報，app 按類型路由播放器／漫畫閱讀器／小說
-/// 閱讀器。未申報為空，沿用站源級 comic/novel，舊模組唔使改。
-String contentKindOf(Object? value) => switch (stringValue(value).trim()) {
-  'video' || 'comic' || 'image' || 'novel' => stringValue(value).trim(),
-  _ => '',
-};
-
 class CatalogCategory {
-  const CatalogCategory(
-    this.id,
-    this.name, {
-    this.local = false,
-    this.kind = '',
-  });
+  const CatalogCategory(this.id, this.name, {this.local = false});
   static const all = CatalogCategory('', '全部');
   final String id;
   final String name;
   final bool local;
-  final String kind;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
       CatalogCategory(
         stringValue(json['id']),
         stringOr(json['name'], '全部'),
-        kind: contentKindOf(json['kind']),
       );
 }
 
@@ -711,7 +586,10 @@ class CatalogFilterOption {
   final String id;
   final String name;
   factory CatalogFilterOption.fromJson(Map<String, dynamic> json) =>
-      CatalogFilterOption(stringValue(json['id']), stringValue(json['name']));
+      CatalogFilterOption(
+        stringValue(json['id']),
+        stringValue(json['name']),
+      );
 }
 
 class CatalogFilterGroup {
@@ -720,10 +598,14 @@ class CatalogFilterGroup {
   final String name;
   final List<CatalogFilterOption> options;
   factory CatalogFilterGroup.fromJson(Map<String, dynamic> json) =>
-      CatalogFilterGroup(stringValue(json['id']), stringValue(json['name']), [
-        for (final row in listValue(json['options']))
-          if (row is Map) CatalogFilterOption.fromJson(mapValue(row)),
-      ]);
+      CatalogFilterGroup(
+        stringValue(json['id']),
+        stringValue(json['name']),
+        [
+          for (final row in listValue(json['options']))
+            if (row is Map) CatalogFilterOption.fromJson(mapValue(row)),
+        ],
+      );
 }
 
 int intValue(Object? value) =>
@@ -747,6 +629,11 @@ List<dynamic> listValue(Object? value) => value is List ? value : const [];
 
 Map<String, dynamic> mapValue(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : const {};
+
+/// 这部是不是漫画：项目自己申報 comic，或所属站源申報 comic。
+/// 仓鼠漫画与影视分开显示（书架/历史/追剧/搜索）统一用这个判定。
+bool isComicDrama(Drama drama) =>
+    drama.comic || SourceSite.byId(drama.source).comic;
 
 class Drama {
   const Drama({
@@ -772,14 +659,10 @@ class Drama {
     this.folder = false,
     this.comic = false,
     this.novel = false,
-    this.kind = '',
     this.seriesId = '',
     this.seriesTitle = '',
     this.seriesSeasons = 0,
     this.peers = const [],
-    this.images = const [],
-    this.trailerUrl = '',
-    this.diagnostic = '',
   }) : vipStatus = vip;
   final String id;
   final String source;
@@ -821,34 +704,6 @@ class Drama {
   // 播放器）。同一模組可以同時有影片同小說項目；未申報時為
   // false，沿用站源級 novel 設定。
   final bool novel;
-  // 逐件內容類型（video/comic/image/novel）：分類申報或 item
-  // 申報蓋章入嚟。video 明示時蓋過站源級 comic/novel。
-  final String kind;
-  bool get isComicKind =>
-      kind == 'comic' || kind == 'image' || (kind.isEmpty && comic);
-  bool get isImageKind => kind == 'image';
-  bool get isNovelKind => kind == 'novel' || (kind.isEmpty && novel);
-
-  /// 圖片圖集路由：逐件 kind=image 明示優先；冇逐件 kind 時跟
-  /// 站源 manifest 嘅 image 申報。explicit comic/video 唔會俾
-  /// image 站源蓋過，混合模組逐件類型仍然準確。
-  bool get usesImageViewer {
-    if (isImageKind) return true;
-    if (kind.isNotEmpty) return false;
-    return SourceSite.byId(source).image;
-  }
-
-  /// 集數單位：逐件 kind 優先，冇申報先跟站源級 comic／novel／
-  /// image 申報。圖片「组」、漫畫「话」、小說「章」、影片「集」
-  /// （簡體原文，顯示時經 zh()／zhContent() 轉繁簡）。
-  String get episodeUnit {
-    final site = SourceSite.byId(source);
-    if (isNovelKind || (kind.isEmpty && site.novel)) return '章';
-    if (usesImageViewer) return '组';
-    if (isComicKind || (kind.isEmpty && site.comic)) return '话';
-    return '集';
-  }
-
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
   // seriesTitle 係系列名（唔帶季數後綴），合併卡用佢做標題。
@@ -864,18 +719,6 @@ class Drama {
   /// 舊快照保留，界面會把帶 peers 的條目展開成獨立卡。
   /// 只存在于搜索会话的快照里，不写进 toJson（不进本机存储）。
   final List<Drama> peers;
-  // 模組在 detail() 回傳的劇照 URL 列表（可選）：詳情頁封面下
-  // 橫碌顯示、撳入全屏左右滑。未申報時為空。
-  final List<String> images;
-  // 模組在 detail() 回傳的公開預告片直鏈（可選）：詳情頁有
-  // 先出「預告片」掣。未申報/登入牆攞唔到時為空。
-  final String trailerUrl;
-  // 模組在 detail() 回傳的診斷分類 token（可選，fix18）：
-  // 日本AV詳情頁解析成人話顯示（來源域名／頁面登入狀態／
-  // 預告片直鏈來源／保存 Cookie 數目等），俾用戶截圖睇邊
-  // 一步斷。只含分類，唔含 Cookie 內容／帳號資料；唔寫入
-  // toJson（唔入本機存儲／同步，避免過時診斷殘留）。
-  final String diagnostic;
   String get releaseLabel => zh(switch (releaseStatus) {
     'finished' || 'completed' => '已完结',
     'ongoing' => '连载中',
@@ -917,19 +760,12 @@ class Drama {
     folder: json['folder'] == true,
     comic: json['comic'] == true,
     novel: json['novel'] == true,
-    kind: contentKindOf(json['kind']),
     seriesId: stringValue(json['seriesId']),
     seriesTitle: stringValue(json['seriesTitle']),
     peers: [
       for (final row in listValue(json['peers']))
         if (row is Map) Drama.fromJson(mapValue(row)),
     ],
-    images: [
-      for (final row in listValue(json['images']))
-        if (stringValue(row).isNotEmpty) stringValue(row),
-    ],
-    trailerUrl: stringValue(json['trailerUrl']),
-    diagnostic: stringValue(json['diagnostic']),
   );
   Map<String, dynamic> toJson() => {
     'metadataSchema': 1,
@@ -955,11 +791,8 @@ class Drama {
     if (folder) 'folder': true,
     if (comic) 'comic': true,
     if (novel) 'novel': true,
-    if (kind.isNotEmpty) 'kind': kind,
     if (seriesId.isNotEmpty) 'seriesId': seriesId,
     if (seriesTitle.isNotEmpty) 'seriesTitle': seriesTitle,
-    if (images.isNotEmpty) 'images': images,
-    if (trailerUrl.isNotEmpty) 'trailerUrl': trailerUrl,
   };
 
   Drama copyWith({
@@ -968,10 +801,10 @@ class Drama {
     bool? folder,
     bool? comic,
     bool? novel,
-    String? kind,
     int? seriesSeasons,
     List<Drama>? peers,
-  }) => Drama(
+  }) =>
+      Drama(
     id: id,
     source: source,
     sourceId: sourceId,
@@ -993,15 +826,11 @@ class Drama {
     openAsSearch: openAsSearch,
     folder: folder ?? this.folder,
     comic: comic ?? this.comic,
-    kind: kind ?? this.kind,
     novel: novel ?? this.novel,
     seriesId: seriesId,
     seriesTitle: seriesTitle,
     seriesSeasons: seriesSeasons ?? this.seriesSeasons,
     peers: peers ?? this.peers,
-    images: images,
-    trailerUrl: trailerUrl,
-    diagnostic: diagnostic,
   );
 
   Drama merge(Drama fresh) {
@@ -1049,13 +878,9 @@ class Drama {
       remark: fresh.remark.isEmpty ? remark : fresh.remark,
       openAsSearch: fresh.openAsSearch || openAsSearch,
       comic: fresh.comic || comic,
-      kind: fresh.kind.isNotEmpty ? fresh.kind : kind,
       novel: fresh.novel || novel,
       seriesId: fresh.seriesId.isEmpty ? seriesId : fresh.seriesId,
       seriesTitle: fresh.seriesTitle.isEmpty ? seriesTitle : fresh.seriesTitle,
-      images: fresh.images.isEmpty ? images : fresh.images,
-      trailerUrl: fresh.trailerUrl.isEmpty ? trailerUrl : fresh.trailerUrl,
-      diagnostic: fresh.diagnostic,
     );
   }
 }
@@ -1481,21 +1306,6 @@ class WatchEntry {
   );
 }
 
-/// 一批作品共用嘅集數單位：全部同一單位先用嗰個，混合類型
-/// （例如下載清單同時有影片同圖片）跌返通用「集」。
-String uniformEpisodeUnit(Iterable<Drama> dramas) {
-  String? unit;
-  for (final drama in dramas) {
-    final next = drama.episodeUnit;
-    if (unit == null) {
-      unit = next;
-    } else if (unit != next) {
-      return '集';
-    }
-  }
-  return unit ?? '集';
-}
-
 class DownloadJob {
   const DownloadJob({
     required this.id,
@@ -1522,14 +1332,6 @@ class DownloadJob {
   final int pagesDone;
   final int pagesTotal;
   bool get comic => kind == 'comic';
-
-  /// 下載單位跟作品類型（圖片「组」／漫畫「话」／影片「集」）；
-  /// 舊 job 嘅 drama 可能冇 kind，靠 job kind=comic 後備出「话」。
-  String get episodeUnit {
-    final unit = drama.episodeUnit;
-    return unit == '集' && comic ? '话' : unit;
-  }
-
   final String id;
   final Drama drama;
   final Episode episode;

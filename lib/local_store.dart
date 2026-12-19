@@ -9,7 +9,6 @@ import 'diary_service.dart';
 import 'download_preferences.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
-import 'javbus.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
@@ -33,12 +32,8 @@ const _userSettingsFile = 'userSettings.json';
 const _syncMetaFile = 'syncMeta.json';
 const _syncStateFile = 'syncState.json';
 const _moduleOriginsFile = 'moduleOrigins.json';
-const _moduleAdultFile = 'moduleAdult.json';
-const _searchCacheFile = 'searchCache.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
-const _themeStyles = {'classic', 'neon'};
-
 /// 設定選項顯示標籤：每次讀取都經 zh() 即時轉換，唔用 const 免鎖死語系。
 Map<String, String> get coverBlurLaunchModes => {
   'off': zh('关闭'),
@@ -86,16 +81,9 @@ const _backupFlags = {
   'blurCoversButton',
   'blurCoversOnLaunch',
   'blurAllCovers',
-  'tabBarMaccms',
-  'tabBarLive',
-  'tabBarFollow',
-  'tabBarTmdb',
-  'tabBarJavbus',
-  'showAdultContent',
 };
 String get _blocked => zh('本地用户配置损坏，已锁定访问。原始记录已保留，请重新读取或从备份恢复。');
-String get _unreadable =>
-    zh('读写本地记录时系统报错，已锁定访问，原有记录已保留。请稍后重新读取；反复出现时请查看日记里的报错内容。');
+String get _unreadable => zh('读写本地记录时系统报错，已锁定访问，原有记录已保留。请稍后重新读取；反复出现时请查看日记里的报错内容。');
 
 /// 舊多用戶佈局的 per-profile 檔案路徑（只供遷移/舊備份讀取）。
 String _legacyUserFile(String id, String name) => 'users/$id/$name.json';
@@ -155,7 +143,6 @@ class LocalStore extends ChangeNotifier {
   Map<String, List<Drama>> _librarySite = {};
   Map<String, Object?> _settings = {};
   Map<String, Object?> _userSettings = {};
-  Map<String, Object?> _searchCache = {};
   Future<void> _writes = Future<void>.value();
   bool _disposed = false;
   bool _erased = false;
@@ -176,14 +163,6 @@ class LocalStore extends ChangeNotifier {
   // 模組（本機 zip/URL 側載）一律排除。
   Map<String, String> _moduleOrigins = {};
 
-  // 模組成人旗標快照（moduleAdult.json，裝置本地、唔同步）：
-  // module id → adult（含未申報 livePublic 的直播模組）。模組
-  // 已安裝時由 sourcesChanged / 安裝流程寫入；卸載唔清，令
-  // 綠色模式下卸載模組的下載/缺源提示仍可判斷係咪成人源。
-  // 冇快照的舊記錄判斷唔到，顯示層 fail-closed（見
-  // recordSourceVisible 的 unknownVisible）。
-  Map<String, bool> _moduleAdultSnapshot = {};
-
   /// 同步引擎註冊的 dirty 回調：本地改動標 dirty 後通知引擎
   /// 做 debounce push。未配對時引擎會自行忽略。
   void Function()? onSyncDirty;
@@ -202,15 +181,9 @@ class LocalStore extends ChangeNotifier {
       if (!await files.exists()) await _migrate();
     } on FileSystemException {
       rethrow;
-    } catch (error) {
-      DiaryService.add(zh('[存储] 旧本地配置无法迁移：$error'));
-      // 首次安裝／卸載殘留：只有殘缺設定、冇任何追劇歷史等
-      // 實質資料時唔好鎖死，救返設定後按全新安裝建立。
-      // 有實質資料先鎖定保護，等備份還原。
-      if (!await _recoverFreshResidual()) {
-        _block(_blocked);
-        return;
-      }
+    } catch (_) {
+      _block(_blocked);
+      return;
     }
     _settings = await _readMap(_settingsFile);
     SourceSite.arrange(sourceOrder);
@@ -224,162 +197,12 @@ class LocalStore extends ChangeNotifier {
       }
     } on FileSystemException {
       rethrow;
-    } catch (error) {
-      DiaryService.add(zh('[存储] 用户配置无效：$error'));
-      if (!await _recoverFreshStore()) {
-        _block(_blocked);
-        return;
-      }
+    } catch (_) {
+      _block(_blocked);
+      return;
     }
     _configurationError = null;
     await _loadUser();
-  }
-
-  static bool _meaningfulRecord(Object? value) =>
-      value is String && !const {'', '[]', '{}', 'null'}.contains(value.trim());
-
-  static bool _isLibraryKey(String key) {
-    final base = key.split('.').last;
-    return const {
-          'history',
-          'favorites',
-          'followStates',
-          'seriesCandidates',
-          'mediaHistory',
-          'recentSearches',
-          'catalogView',
-        }.contains(base) ||
-        key.startsWith('followChecks.') ||
-        key.startsWith('seriesCandidates.');
-  }
-
-  /// 舊 SharedPreferences 殘留入面有冇實質資料（追劇／歷史等）。
-  /// 只有設定類殘留唔算，首次安裝可以自癒。
-  bool _legacyHasLibraryData() {
-    for (final key in preferences.getKeys()) {
-      if (_isLibraryKey(key) && _meaningfulRecord(preferences.get(key))) {
-        return true;
-      }
-    }
-    final raw = preferences.getString(LocalSnapshot.storageKey);
-    if (raw == null) return false;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map && decoded['values'] is Map) {
-        for (final entry in (decoded['values'] as Map).entries) {
-          if (entry.key is String &&
-              _isLibraryKey(entry.key as String) &&
-              _meaningfulRecord(entry.value)) {
-            return true;
-          }
-        }
-      }
-    } catch (_) {}
-    return false;
-  }
-
-  /// 殘缺舊配置自癒：救返可讀設定、清走殘缺 profile 記錄，
-  /// 再按全新安裝遷移。有實質資料回 false，交鎖定保護。
-  Future<bool> _recoverFreshResidual() async {
-    if (await files.exists()) return true;
-    if (_legacyHasLibraryData()) return false;
-    final salvaged = <String, Object>{};
-    final raw = preferences.getString(LocalSnapshot.storageKey);
-    if (raw != null) {
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map && decoded['values'] is Map) {
-          for (final entry in (decoded['values'] as Map).entries) {
-            final key = entry.key;
-            if (key is! String ||
-                key.startsWith('profile.') ||
-                const {'profiles', 'activeProfile'}.contains(key) ||
-                !LocalSnapshot.owns(key)) {
-              continue;
-            }
-            final value = entry.value;
-            if (value is String || value is bool) {
-              salvaged[key] = value as Object;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-    for (final key in preferences.getKeys().toList()) {
-      if (LocalSnapshot.legacy(key)) await preferences.remove(key);
-    }
-    for (final entry in salvaged.entries) {
-      final value = entry.value;
-      if (value is String) {
-        await preferences.setString(entry.key, value);
-      } else if (value is bool) {
-        await preferences.setBool(entry.key, value);
-      }
-    }
-    try {
-      await _migrate();
-    } on FileSystemException {
-      rethrow;
-    } catch (error) {
-      DiaryService.add(zh('[存储] 全新配置建立失败：$error'));
-      return false;
-    }
-    DiaryService.add(zh('[存储] 残缺旧配置无实质资料，已按首次安装建立'));
-    return true;
-  }
-
-  /// store 目錄入面有冇實質資料檔（根目錄或舊 profile 目錄）。
-  Future<bool> _storeHasLibraryData() async {
-    final contents = await files.dump();
-    for (final entry in contents.entries) {
-      final name = entry.key.split('/').last;
-      if (!const {
-        'history.json',
-        'favorites.json',
-        'librarySite.json',
-        'userSettings.json',
-      }.contains(name)) {
-        continue;
-      }
-      Object? decoded;
-      try {
-        decoded = jsonDecode(entry.value);
-      } catch (_) {
-        // 檔案存在但解唔開：當有資料，唔好自癒覆蓋。
-        if (_meaningfulRecord(entry.value)) return true;
-        continue;
-      }
-      if (name == 'userSettings.json') {
-        // 設定檔自癒後原地保留照讀，只有追蹤類資料先阻自癒。
-        if (decoded is Map &&
-            ((decoded['actressFollows'] is List &&
-                    (decoded['actressFollows'] as List).isNotEmpty) ||
-                (decoded['favoriteTags'] is List &&
-                    (decoded['favoriteTags'] as List).isNotEmpty))) {
-          return true;
-        }
-        continue;
-      }
-      if (decoded is List && decoded.isNotEmpty) return true;
-      if (decoded is Map && decoded.isNotEmpty) return true;
-    }
-    return false;
-  }
-
-  /// users.json 損壞但冇任何實質資料（首次安裝中途殘留）：
-  /// 隔離損壞 marker、寫全新單用戶 marker 繼續。有資料回
-  /// false，交鎖定保護同備份還原。
-  Future<bool> _recoverFreshStore() async {
-    if (await _storeHasLibraryData()) return false;
-    await files.quarantine(_usersFile).catchError((Object _) {});
-    await _write(_usersFile, {
-      'version': 2,
-      'singleUser': true,
-      'recoveredFresh': true,
-      'migratedAt': DateTime.now().millisecondsSinceEpoch,
-    });
-    DiaryService.add(zh('[存储] 用户配置损坏但无实质资料，已按首次安装建立'));
-    return true;
   }
 
   /// 舊多用戶 → 單用戶遷移（一次性、冪等）：users.json 改寫成
@@ -396,7 +219,10 @@ class LocalStore extends ChangeNotifier {
     var merged = await _readLegacyLibrary(active);
     for (final profile in profiles) {
       if (profile.id == active) continue;
-      merged = _mergeLibraries(merged, await _readLegacyLibrary(profile.id));
+      merged = _mergeLibraries(
+        merged,
+        await _readLegacyLibrary(profile.id),
+      );
     }
     await _writeLibraryFiles(merged);
     await _write(_usersFile, {
@@ -536,12 +362,14 @@ class LocalStore extends ChangeNotifier {
     for (final drama in other.favorites.values) {
       if (favorites.containsKey(drama.id)) continue;
       favorites[drama.id] = drama;
-      states[drama.id] = other.states[drama.id] ?? FollowState.initial(drama);
+      states[drama.id] =
+          other.states[drama.id] ?? FollowState.initial(drama);
     }
     final checks = Map.of(primary.checks);
     for (final entry in other.checks.entries) {
       final current = checks[entry.key];
-      if (current == null || entry.value.checkedAt.isAfter(current.checkedAt)) {
+      if (current == null ||
+          entry.value.checkedAt.isAfter(current.checkedAt)) {
         checks[entry.key] = entry.value;
       }
     }
@@ -575,9 +403,8 @@ class LocalStore extends ChangeNotifier {
     final searches = <String>[
       ..._list(userSettings['recentSearches']).whereType<String>(),
     ];
-    for (final value in _list(
-      other.userSettings['recentSearches'],
-    ).whereType<String>()) {
+    for (final value
+        in _list(other.userSettings['recentSearches']).whereType<String>()) {
       if (!searches.contains(value)) searches.add(value);
     }
     if (searches.isNotEmpty) {
@@ -753,7 +580,6 @@ class LocalStore extends ChangeNotifier {
     _librarySynced = data.librarySynced;
     _librarySite = data.librarySite;
     _userSettings = data.userSettings;
-    _searchCache = await _readMap(_searchCacheFile);
     await _loadSyncFiles();
   }
 
@@ -763,9 +589,8 @@ class LocalStore extends ChangeNotifier {
         ? SyncState.fromJson(Map<String, dynamic>.from(stateRaw))
         : SyncState();
     if (_syncState.deviceId.isEmpty) {
-      _syncState.deviceId = DateTime.now().microsecondsSinceEpoch.toRadixString(
-        16,
-      );
+      _syncState.deviceId =
+          DateTime.now().microsecondsSinceEpoch.toRadixString(16);
     }
     final originsRaw = await _readFile(_moduleOriginsFile);
     if (originsRaw is Map) {
@@ -777,18 +602,6 @@ class LocalStore extends ChangeNotifier {
             entry.key as String: entry.value as String,
       };
     }
-    final adultRaw = await _readFile(_moduleAdultFile);
-    if (adultRaw is Map) {
-      _moduleAdultSnapshot = {
-        for (final entry in adultRaw.entries)
-          if (entry.key is String && entry.value is bool)
-            entry.key as String: entry.value as bool,
-        // sourcesChanged 可能喺 load 完成前已寫入現行站源旗標，
-        // 現行值優先，唔好俾舊檔蓋返。
-        ..._moduleAdultSnapshot,
-      };
-    }
-    _recordAdultSnapshot();
     final metaRaw = await _readFile(_syncMetaFile);
     if (metaRaw is Map) {
       _syncMeta = SyncMeta.fromJson(Map<String, dynamic>.from(metaRaw));
@@ -867,45 +680,7 @@ class LocalStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  void sourcesChanged() {
-    _recordAdultSnapshot();
-    _notify();
-  }
-
-  /// 將現行已註冊站源同 MacCMS 伺服器清單的成人旗標寫入快照
-  /// （有變先寫檔）。卸載後快照保留，綠色模式判斷卸載模組的
-  /// 記錄靠佢；重新安裝/更新會覆寫成最新旗標。
-  void _recordAdultSnapshot() {
-    final next = {..._moduleAdultSnapshot};
-    var changed = false;
-    void put(String id, bool adult) {
-      if (id.isEmpty || next[id] == adult) return;
-      next[id] = adult;
-      changed = true;
-    }
-
-    for (final site in SourceSite.allValues) {
-      put(site.id, site.adult || (site.live && !site.livePublic));
-    }
-    for (final row in macCmsServerSources) {
-      final id = row['id'] as String? ?? '';
-      if (id.isNotEmpty) put(id, adultFlagOf(id) ?? row['adult'] == true);
-    }
-    if (!changed) return;
-    _moduleAdultSnapshot = next;
-    // 快照寫檔失敗唔阻站源刷新；下次 sourcesChanged 會再試。
-    _queue(() => _write(_moduleAdultFile, next)).catchError((Object _) {});
-  }
-
-  /// 安裝流程直接記錄單一模組的成人旗標（同快照同一份檔）。
-  Future<void> recordAdultSnapshot(String id, bool adult) => _queue(() async {
-    if (id.isEmpty || _moduleAdultSnapshot[id] == adult) return;
-    _moduleAdultSnapshot = {..._moduleAdultSnapshot, id: adult};
-    await _write(_moduleAdultFile, _moduleAdultSnapshot);
-  });
-
-  /// 已記錄的成人旗標快照；冇記錄回 null。
-  bool? adultSnapshotOf(String source) => _moduleAdultSnapshot[source];
+  void sourcesChanged() => _notify();
 
   ({Map<String, int> follows, Map<String, int> history})
   missingSourceRecords() {
@@ -920,17 +695,9 @@ class LocalStore extends ChangeNotifier {
     }
 
     if (locked) return (follows: const {}, history: const {});
-    // 綠色模式：成人源同判斷唔到（冇快照）的缺源記錄唔入提示，
-    // 數量同源名都唔洩露；已知正常源照出。
-    bool hintVisible(String source) =>
-        recordSourceVisible(source, unknownVisible: false);
     return (
-      follows: count(
-        _favorites.values.map((drama) => drama.source).where(hintVisible),
-      ),
-      history: count(
-        _history.values.map((entry) => entry.drama.source).where(hintVisible),
-      ),
+      follows: count(_favorites.values.map((drama) => drama.source)),
+      history: count(_history.values.map((entry) => entry.drama.source)),
     );
   }
 
@@ -940,27 +707,6 @@ class LocalStore extends ChangeNotifier {
     } catch (_) {
       throw StateError(zh('未能保存，原有记录已保留；请检查存储空间和权限后重试'));
     }
-  }
-
-  /// ⇄ 跨模組搜尋持久快取（fix25，7 日）：獨立檔存本機，
-  /// 唔入同步。key 由呼叫方定（番號／劇名），value 係
-  /// 可 JSON 化嘅 Map，入面要有 at 毫秒時間戳俾過期判斷。
-  Map<String, Object?> get searchCache => Map.unmodifiable(_searchCache);
-
-  Future<void> saveSearchCacheEntry(String key, Map<String, Object?> value) {
-    return _queue(() async {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      _searchCache[key] = value;
-      // 剪走過期（>7 日）同超量條目，唔好無限脹。
-      _searchCache.removeWhere((_, entry) {
-        final at = entry is Map ? entry['at'] : null;
-        return at is! num || now - at > 7 * 24 * 3600 * 1000;
-      });
-      while (_searchCache.length > 200) {
-        _searchCache.remove(_searchCache.keys.first);
-      }
-      await _write(_searchCacheFile, _searchCache);
-    });
   }
 
   String? get configurationError => _configurationError;
@@ -984,57 +730,7 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool allowsSource(String source) =>
-      !locked &&
-      // fix25：日本AV 內建源唔入 SourceSite 清單，收藏作品
-      // 要認佢，唔係 toggleFavorite 靜默 no-op。
-      (source == 'javbus' ||
-          source == 'tmdb' ||
-          SourceSite.isAvailable(source)) &&
-      sourceEnabled(source);
-
-  /// 綠色模式（顯示成人內容關閉）。
-  bool get greenMode => !showAdultContent;
-
-  /// 站源的成人旗標：true 成人、false 正常、null 判斷唔到
-  /// （未安裝又冇快照）。判斷次序：TMDB 豁免（綠色刻意保留，
-  /// 跟贊助門檻）、日本AV 內建源當成人、已註冊站源的 adult
-  /// 或未申報 livePublic 的直播模組、MacCMS 伺服器清單 adult
-  /// 同核心註冊取聯集（任一邊標成人即成人）、最後用卸載快照。
-  bool? adultFlagOf(String source) {
-    if (source == 'tmdb') return false;
-    if (source == javbusSourceId) return true;
-    bool? known;
-    for (final site in SourceSite.allValues) {
-      if (site.id != source) continue;
-      known = site.adult || (site.live && !site.livePublic);
-      break;
-    }
-    for (final row in macCmsServerSources) {
-      if (row['id'] != source) continue;
-      if (row['adult'] == true) return true;
-      known ??= false;
-    }
-    if (known == true) return true;
-    return known ?? _moduleAdultSnapshot[source];
-  }
-
-  bool isAdultSource(String source) => adultFlagOf(source) ?? false;
-
-  /// 記錄層綠色模式 predicate：成人記錄成條隱藏（標題、來源
-  /// chips、counts、badge、空狀態數量一律唔出），記錄本身保留，
-  /// 關閉綠色模式即刻返嚟。只過濾清單/counts 顯示，唔改
-  /// isFavorite/watched 真值，同步同內部寫入行未過濾路徑。
-  /// [unknownVisible] 決定判斷唔到（卸載又冇快照）的源點處理：
-  /// 已安裝記錄本身已俾 allowsSource 擋走，唔受影響；下載、
-  /// 缺源提示、同步 counts 等卸載記錄仍會出嘅面傳 false
-  /// fail-closed，寧願綠色下暫時唔出都唔洩露。
-  bool recordSourceVisible(String source, {bool unknownVisible = true}) {
-    if (showAdultContent) return true;
-    final adult = adultFlagOf(source);
-    if (adult == null) return unknownVisible;
-    return !adult;
-  }
-
+      !locked && SourceSite.isAvailable(source) && sourceEnabled(source);
   List<SourceSite> get sources {
     final pinned = pinnedSources;
     final latency = sortSourcesByLatency ? sourceLatency : const {};
@@ -1061,20 +757,21 @@ class LocalStore extends ChangeNotifier {
   /// 探索頁可選的來源：申報了 live 的直播模組改由直播區進入，
   /// 唔喺探索頁來源清單重複出現（模組商店照舊列出）；MacCMS
   /// 通用源只喺影視庫分頁出現，唔入發現頁；收起嘅源亦唔出現
-  /// （搜尋仍可揀，見 [sources]）。綠色模式（成人內容關閉）下
-  /// adult 源唔入清單：當前源係 adult 時 [source] 自然跌返
-  /// 第一個可用源，發現頁目錄唔會照出成人源。
+  /// （搜尋仍可揀，見 [sources]）。
+  // 仓鼠：漫画源只在仓鼠漫画子软件出现，影视发现页不列，
+  // 两边源分开不串台。
   List<SourceSite> get exploreSources => sources
       .where(
         (site) =>
-            (showAdultContent || !site.adult) &&
             !site.live &&
             !site.macCms &&
-            !site.tabOnly &&
+            !site.comic &&
             !collapsedSources.contains(site.id),
       )
       .toList();
-  List<SourceSite> get permittedSources => [if (!locked) ...SourceSite.values];
+  List<SourceSite> get permittedSources => [
+    if (!locked) ...SourceSite.values,
+  ];
 
   bool sourceEnabled(String source) => switch (_settings['sourceSwitches']) {
     final Map switches when switches[source] is bool =>
@@ -1133,19 +830,18 @@ class LocalStore extends ChangeNotifier {
   /// syncExcludedGlobalKeys）：{source: {verified, loginSaved}}，
   /// 值係 epoch 毫秒。登入與驗證中心用嚟顯示「已驗證 · 時間」同
   /// 模組查唔到登入狀態時嘅「已保存登入狀態」。
-  Map<String, Map<String, int>> get _authStatusAt =>
-      switch (_settings['authStatusAt']) {
-        final Map raw => {
-          for (final entry in raw.entries)
-            if (entry.key is String && entry.value is Map)
-              entry.key as String: {
-                for (final inner in (entry.value as Map).entries)
-                  if (inner.key is String && inner.value is num)
-                    inner.key as String: (inner.value as num).round(),
-              },
-        },
-        _ => const {},
-      };
+  Map<String, Map<String, int>> get _authStatusAt => switch (_settings['authStatusAt']) {
+    final Map raw => {
+      for (final entry in raw.entries)
+        if (entry.key is String && entry.value is Map)
+          entry.key as String: {
+            for (final inner in (entry.value as Map).entries)
+              if (inner.key is String && inner.value is num)
+                inner.key as String: (inner.value as num).round(),
+          },
+    },
+    _ => const {},
+  };
 
   DateTime? _authTime(String source, String kind) {
     final ms = _authStatusAt[source]?[kind];
@@ -1154,11 +850,6 @@ class LocalStore extends ChangeNotifier {
 
   DateTime? verifiedAt(String source) => _authTime(source, 'verified');
   DateTime? loginSavedAt(String source) => _authTime(source, 'loginSaved');
-
-  /// 呢個 source 之前登記過 WebView 橋接（撞挑戰驗證過）嘅時間：
-  /// 持久旗，restore 當 browserFetch 處理。跟 authStatusAt 一齊
-  /// 本機唔同步；清除登入狀態（clearAuthStatus）一併清走。
-  DateTime? bridgeNeededAt(String source) => _authTime(source, 'bridgeNeeded');
 
   Future<void> _markAuthStatus(String source, String kind) {
     final all = {
@@ -1172,8 +863,6 @@ class LocalStore extends ChangeNotifier {
       _markAuthStatus(source, 'verified');
   Future<void> markLoginSaved(String source) =>
       _markAuthStatus(source, 'loginSaved');
-  Future<void> markBridgeNeeded(String source) =>
-      _markAuthStatus(source, 'bridgeNeeded');
 
   /// 清除 Cookie / 登出時清走該站源嘅本機登入/驗證時間。
   Future<void> clearAuthStatus(String source) {
@@ -1252,7 +941,8 @@ class LocalStore extends ChangeNotifier {
     return age < _castAvatarNegativeTtl.inMilliseconds ? '' : null;
   }
 
-  Future<void> cacheCastAvatar(String name, String url, {bool webdav = false}) {
+  Future<void> cacheCastAvatar(String name, String url,
+      {bool webdav = false}) {
     if (name.trim().isEmpty) return Future<void>.value();
     final key = _castAvatarCacheKey(name, webdav: webdav);
     final value = url.isEmpty
@@ -1281,7 +971,7 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       _requireWritable();
       if (epoch != _epoch) throw StateError(zh('数据已变更，请重试'));
-      final merged = {...order, ...sourceOrder}.take(1000).toList();
+      final merged = {...order, ...sourceOrder}.take(100).toList();
       await _saveSettings({..._settings, 'sourceOrder': merged});
     });
   }
@@ -1365,8 +1055,7 @@ class LocalStore extends ChangeNotifier {
   });
 
   /// 指定站源的帳號收藏清單（site list；站源被停用/未允許時回空）。
-  List<Drama> librarySiteItems(String source) =>
-      allowsSource(source) && recordSourceVisible(source)
+  List<Drama> librarySiteItems(String source) => allowsSource(source)
       ? List.unmodifiable(_librarySite[source] ?? const <Drama>[])
       : const [];
 
@@ -1491,18 +1180,11 @@ class LocalStore extends ChangeNotifier {
 
   List<WatchEntry> get history =>
       _history.values
-          .where(
-            (entry) =>
-                allowsSource(entry.drama.source) &&
-                recordSourceVisible(entry.drama.source),
-          )
+          .where((entry) => allowsSource(entry.drama.source))
           .toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   List<Drama> get favorites => _favorites.values
-      .where(
-        (drama) =>
-            allowsSource(drama.source) && recordSourceVisible(drama.source),
-      )
+      .where((drama) => allowsSource(drama.source))
       .toList()
       .reversed
       .toList();
@@ -1530,12 +1212,6 @@ class LocalStore extends ChangeNotifier {
   String get themeMode {
     final value = _settings['themeMode'];
     return _themeModes.contains(value) ? value as String : 'system';
-  }
-
-  /// 主題風格：classic 原版／neon 新版霓虹。新裝（無記錄）預設新版。
-  String get themeStyle {
-    final value = _settings['themeStyle'];
-    return _themeStyles.contains(value) ? value as String : 'neon';
   }
 
   String get chineseScript {
@@ -1575,7 +1251,6 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['heroMode'];
     return heroModes.containsKey(value) ? value as String : 'featured';
   }
-
   bool get pureBlack => _flag('pureBlack', false);
   String get glassMode {
     final value = _settings['glassMode'];
@@ -1598,118 +1273,6 @@ class LocalStore extends ChangeNotifier {
   /// 選源/搜尋/直播入面隱藏。預設開（同舊行為一致）。
   bool get showAdultContent => _flag('showAdultContent', true);
 
-  /// 底部欄收納開關（預設開＝喺底部欄顯示；關＝收納去「我的」
-  /// 頁入口行）。全域 settings，自動同步＋入備份白名單。
-  bool tabBarShown(StowableTab tab) => _flag(stowSettingKey(tab), true);
-  bool get tabBarMaccms => tabBarShown(StowableTab.maccms);
-  bool get tabBarLive => tabBarShown(StowableTab.live);
-  bool get tabBarFollow => tabBarShown(StowableTab.follow);
-  bool get tabBarTmdb => tabBarShown(StowableTab.tmdb);
-  bool get tabBarJavbus => tabBarShown(StowableTab.javbus);
-
-  /// 底部 tab 次序（fix25 第 15 樣）：拖拉排序，存全域
-  /// settings 自動同步＋入備份。未知/重複名剔走，缺嘅
-  /// 按預設次序補返尾，唔會唔見 tab。
-  static const defaultTabOrder = [
-    'explore',
-    'maccms',
-    'live',
-    'follow',
-    'tmdb',
-    'javbus',
-    'mine',
-  ];
-  List<String> get tabOrder {
-    final raw = _settings['tabOrder'];
-    final seen = <String>{};
-    return [
-      if (raw is List)
-        for (final name in raw)
-          if (name is String &&
-              defaultTabOrder.contains(name) &&
-              seen.add(name))
-            name,
-      for (final name in defaultTabOrder)
-        if (seen.add(name)) name,
-    ];
-  }
-
-  /// 女優追蹤記錄：user settings list，自動同步（唔喺
-  /// syncExcludedUserKeys）＋入備份 library 白名單。
-  List<ActressFollow> get actressFollows => [
-    for (final row in _list(_userSettings['actressFollows']))
-      ?ActressFollow.fromJson(row),
-  ];
-
-  Future<void> setActressFollows(List<ActressFollow> follows) => _userSetting(
-    'actressFollows',
-    [for (final follow in follows) follow.toJson()],
-  );
-
-  // 追蹤清單所有寫入都喺 queue 入面讀最新清單先計，唔喺
-  // queue 外面影低舊清單再成份寫回：新作檢查查好耐，期間
-  // 用戶 toggle TMDB 演員，舊清單寫回會覆蓋嗰次 toggle。
-  Future<void> _writeActressFollows(List<ActressFollow> follows) async {
-    await _writeUserSettings({
-      ..._userSettings,
-      'actressFollows': [for (final follow in follows) follow.toJson()],
-    });
-    _notify();
-  }
-
-  Future<void> toggleActressFollow({
-    required String id,
-    required String name,
-    String avatar = '',
-  }) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch) return;
-      final follows = actressFollows;
-      await _writeActressFollows(
-        follows.any((follow) => follow.id == id)
-            ? [
-                for (final follow in follows)
-                  if (follow.id != id) follow,
-              ]
-            : [...follows, ActressFollow(id: id, name: name, avatar: avatar)],
-      );
-    });
-  }
-
-  Future<void> markActressSeen(String id) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch) return;
-      final follows = actressFollows;
-      if (!follows.any((follow) => follow.id == id && follow.hasNew)) return;
-      await _writeActressFollows([
-        for (final follow in follows)
-          follow.id == id ? markActressSeenFollow(follow) : follow,
-      ]);
-    });
-  }
-
-  /// 日本AV新作檢查結果寫回：喺 queue 入面以最新清單合併
-  /// （見 mergeActressCheckResults），檢查期間嘅 toggle／
-  /// 標記已睇唔會俾舊 snapshot 覆蓋。
-  Future<void> applyActressCheckResults({
-    required List<ActressFollow> snapshot,
-    required Map<String, ActressFollow> checked,
-  }) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (locked || epoch != _epoch || checked.isEmpty) return;
-      final current = actressFollows;
-      final merged = mergeActressCheckResults(current, snapshot, checked);
-      if (jsonEncode([for (final f in merged) f.toJson()]) ==
-          jsonEncode([for (final f in current) f.toJson()])) {
-        return;
-      }
-      await _writeActressFollows(merged);
-    });
-  }
-
   /// 內置思源黑體：關閉改用系統原生字體。
   bool get useBundledFont => _flag('useBundledFont', true);
 
@@ -1730,7 +1293,6 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['comicZoomRatio'];
     return value is num && value >= 0 && value <= 4 ? value.toDouble() : 0;
   }
-
   bool get blurCoversButton => _flag('blurCoversButton', false);
 
   /// 分頁專用「模糊限制級封面」開關：按分頁鍵（探索頁 'explore'、
@@ -1739,7 +1301,6 @@ class LocalStore extends ChangeNotifier {
     final tabs = _settings['blurAdultCoversTabs'];
     return tabs is Map && tabs[tab] == true;
   }
-
   String get blurCoversLaunch => switch (_settings['blurCoversLaunch']) {
     final String mode when coverBlurLaunchModes.containsKey(mode) => mode,
     _ => _flag('blurCoversOnLaunch', false) ? 'all' : 'off',
@@ -1804,7 +1365,9 @@ class LocalStore extends ChangeNotifier {
     return {
       for (final entry in raw.entries)
         if (entry.key is String && entry.value is Map)
-          entry.key as String: Map<String, dynamic>.from(entry.value as Map),
+          entry.key as String: Map<String, dynamic>.from(
+            entry.value as Map,
+          ),
     };
   }
 
@@ -1823,12 +1386,8 @@ class LocalStore extends ChangeNotifier {
     ];
   }
 
-  Future<void> setMacCmsServerSources(
-    List<Map<String, dynamic>> sources,
-  ) async {
-    await _setting('maccmsServerSources', sources);
-    _recordAdultSnapshot();
-  }
+  Future<void> setMacCmsServerSources(List<Map<String, dynamic>> sources) =>
+      _setting('maccmsServerSources', sources);
 
   /// 搜尋頁專用比例，未設定時跟全域預設，唔會改動全域值。
   String get coverCardAspectSearch {
@@ -1837,7 +1396,6 @@ class LocalStore extends ChangeNotifier {
         ? value as String
         : coverCardAspect;
   }
-
   bool get checkUpdates => _flag('checkUpdates', true);
 
   /// 背景自動驗證（+210，第 9 項按需為主）：開模組嗰陣自動驗證，
@@ -1867,18 +1425,12 @@ class LocalStore extends ChangeNotifier {
   String get source {
     if (locked) return '';
     final value = _userSettings['source'];
-    if (value is String && value.isNotEmpty) {
-      if (exploreSources.any((site) => site.id == value)) return value;
-      // 冷啟動註冊表未齊（加密模組 key 未到／同步未完成）時，
-      // 上次源未註冊或未可用：保留上次源，ExploreFeed 會停喺
-      // pending skeleton 等註冊表，唔好跌去第一個探索源
-      // （內置紅果）閃一下再跳返去，開 App 感覺卡。
-      if (!SourceSite.byId(value).available) return value;
-    }
     // 探索頁當前來源唔可以係直播模組（改由直播區入）或 MacCMS
-    // 通用源（只喺影視庫入）：舊設定指住呢啲源（已知而且可用
-    // 但唔入探索清單）時退回第一個探索來源。
-    return exploreSources.firstOrNull?.id ?? '';
+    // 通用源（只喺影視庫入）：舊設定指住呢啲源時退回第一個
+    // 探索來源。
+    return exploreSources.any((site) => site.id == value)
+        ? value as String
+        : exploreSources.firstOrNull?.id ?? '';
   }
 
   DownloadPreferences get downloadPreferences {
@@ -1903,19 +1455,12 @@ class LocalStore extends ChangeNotifier {
     }
   }
 
-  /// 未過濾的搜尋歷史（內部寫入路徑用：綠色模式下搜尋/刪除
-  /// 單條唔可以清走成份記錄）。
-  List<String> get _storedRecentSearches {
+  List<String> get recentSearches {
     if (locked) return const [];
     return _list(
       _userSettings['recentSearches'],
     ).whereType<String>().take(20).toList();
   }
-
-  /// 綠色模式下成個「最近搜索」唔出（搜尋詞本身可能係成人
-  /// 內容，冇來源可以逐條判斷）；記錄保留，關閉綠色即返嚟。
-  List<String> get recentSearches =>
-      greenMode ? const [] : _storedRecentSearches;
 
   List<FavoriteTag> get favoriteTags {
     if (locked) return const [];
@@ -1925,8 +1470,7 @@ class LocalStore extends ChangeNotifier {
         final item = FavoriteTag.fromJson(row);
         if (item.source.isNotEmpty &&
             item.tag.isNotEmpty &&
-            allowsSource(item.source) &&
-            recordSourceVisible(item.source)) {
+            allowsSource(item.source)) {
           entries.add(item);
         }
       } catch (_) {}
@@ -1951,9 +1495,7 @@ class LocalStore extends ChangeNotifier {
   bool isFavoriteTag(String source, String tag) {
     final clean = tag.trim();
     if (clean.isEmpty || !allowsSource(source)) return false;
-    // 真值語意同 isFavorite 一致：綠色模式只隱藏清單顯示，
-    // 詳情頁星標狀態唔跟住變，唔好誤刪已收藏標籤。
-    return _allStoredFavoriteTags().any(
+    return favoriteTags.any(
       (item) => item.source == source && item.tag == clean,
     );
   }
@@ -1998,8 +1540,13 @@ class LocalStore extends ChangeNotifier {
           syncGlobalSettingId(key),
           nowMs: _nowMs(),
         );
-      } else if (jsonEncode(oldSettings[key]) != jsonEncode(newSettings[key])) {
-        _syncMeta.touch('settings', syncGlobalSettingId(key), nowMs: _nowMs());
+      } else if (jsonEncode(oldSettings[key]) !=
+          jsonEncode(newSettings[key])) {
+        _syncMeta.touch(
+          'settings',
+          syncGlobalSettingId(key),
+          nowMs: _nowMs(),
+        );
       }
       if (key == 'sourceSwitches' || key == 'sourceOrder') {
         final ids = <String>{
@@ -2061,12 +1608,9 @@ class LocalStore extends ChangeNotifier {
         continue;
       }
       if (!newSettings.containsKey(key)) {
-        _syncMeta.tombstone(
-          'settings',
-          syncUserSettingId(key),
-          nowMs: _nowMs(),
-        );
-      } else if (jsonEncode(oldSettings[key]) != jsonEncode(newSettings[key])) {
+        _syncMeta.tombstone('settings', syncUserSettingId(key), nowMs: _nowMs());
+      } else if (jsonEncode(oldSettings[key]) !=
+          jsonEncode(newSettings[key])) {
         _syncMeta.touch('settings', syncUserSettingId(key), nowMs: _nowMs());
       }
     }
@@ -2108,7 +1652,7 @@ class LocalStore extends ChangeNotifier {
       if (locked || epoch != _epoch) return;
       final entries = [
         query,
-        ..._storedRecentSearches.where(
+        ...recentSearches.where(
           (entry) => normalizedSearchText(entry) != normalizedSearchText(query),
         ),
       ].take(20).toList();
@@ -2121,7 +1665,7 @@ class LocalStore extends ChangeNotifier {
       _userSetting('recentSearches', const <String>[]);
 
   Future<void> forgetSearch(String query) => _userSetting('recentSearches', [
-    for (final entry in _storedRecentSearches)
+    for (final entry in recentSearches)
       if (entry != query) entry,
   ]);
 
@@ -2206,9 +1750,6 @@ class LocalStore extends ChangeNotifier {
   Future<void> setThemeMode(String value) => _themeModes.contains(value)
       ? _setting('themeMode', value)
       : Future.value();
-  Future<void> setThemeStyle(String value) => _themeStyles.contains(value)
-      ? _setting('themeStyle', value)
-      : Future.value();
   Future<void> setChineseScript(String value) =>
       chineseScriptModes.containsKey(value)
       ? _setting('chineseScript', value)
@@ -2249,13 +1790,10 @@ class LocalStore extends ChangeNotifier {
       : Future.value();
   Future<void> setAutoCleanCacheLimitMb(int value) =>
       autoCleanCacheLimits.containsKey(value)
-      ? _setting('autoCleanCacheLimitMb', value)
-      : Future.value();
+          ? _setting('autoCleanCacheLimitMb', value)
+          : Future.value();
   Future<void> setShowAdultContent(bool value) =>
       _setting('showAdultContent', value);
-  Future<void> setTabBarShown(StowableTab tab, bool value) =>
-      _setting(stowSettingKey(tab), value);
-  Future<void> setTabOrder(List<String> order) => _setting('tabOrder', order);
   Future<void> setUseBundledFont(bool value) =>
       _setting('useBundledFont', value);
   Future<void> setComicReadMode(String value) =>
@@ -2358,7 +1896,8 @@ class LocalStore extends ChangeNotifier {
       _setting('acceptedTerms', version);
   Future<void> setOnboardingSeenVersion(int version) =>
       _setting('onboardingVersion', version);
-  Future<void> setCoachSeen(CoachTip tip) => _setting(tip.settingsKey, true);
+  Future<void> setCoachSeen(CoachTip tip) =>
+      _setting(tip.settingsKey, true);
 
   /// 老用戶升級：教學同全部引導一次過標記睇過，唔騷擾。
   Future<void> markOnboardingSeenForExistingUser() => _queue(
@@ -2465,7 +2004,9 @@ class LocalStore extends ChangeNotifier {
         }
       }
     }
-    await _write(_historyFile, [for (final entry in rows) entry.toJson()]);
+    await _write(_historyFile, [
+      for (final entry in rows) entry.toJson(),
+    ]);
     _history
       ..clear()
       ..addEntries(rows.map((entry) => MapEntry(entry.drama.id, entry)));
@@ -2488,24 +2029,6 @@ class LocalStore extends ChangeNotifier {
       }
       await _saveStates(states);
       await _saveFavorites(entries);
-      _notify();
-    });
-  }
-
-  /// 已收藏項目 category 自癒：舊 TMDB 動漫收藏可能存咗
-  /// 「剧集」（收藏嗰陣冇 genre 資料），詳情載完知正確分類
-  /// 後回寫，追劇頁先入啱格。只改已存在項目嘅 category，
-  /// 唔新增、唔郁追劇狀態；相同就唔寫。
-  Future<void> healFavoriteCategory(String id, String category) {
-    final epoch = _epoch;
-    return _queue(() async {
-      if (epoch != _epoch || category.isEmpty) return;
-      final existing = _favorites[id];
-      if (existing == null || existing.category == category) return;
-      final merged = existing.merge(
-        Drama(id: id, source: existing.source, title: '', category: category),
-      );
-      await _saveFavorites(Map.of(_favorites)..[id] = merged);
       _notify();
     });
   }
@@ -2534,9 +2057,9 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!isFavorite(id) || epoch != _epoch) return;
-      // 同步/備份嚟嘅收藏可能冇 followState：補建，唔好 ! 冧。
-      final state = _followStates[id] ?? FollowState.initial(_favorites[id]!);
-      await _saveStates(Map.of(_followStates)..[id] = state.markRead());
+      await _saveStates(
+        Map.of(_followStates)..[id] = _followStates[id]!.markRead(),
+      );
       _notify();
     });
   }
@@ -2545,7 +2068,7 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!isFavorite(id) || epoch != _epoch) return;
-      final current = _followStates[id] ?? FollowState.initial(_favorites[id]!);
+      final current = _followStates[id]!;
       final updated = current.markSeriesSeasonRead(seasonId);
       if (identical(current, updated)) return;
       await _saveStates(Map.of(_followStates)..[id] = updated);
@@ -2558,13 +2081,6 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       if (!allowsSource(entry.drama.source) || epoch != _epoch) return;
       final id = entry.drama.id;
-      // 跨裝置進度衝突：最新時間戳贏。舊裝置遲到嘅寫入（例如
-      // 同步拉咗新進度之後，本地播放器嘅定期保存先到）唔可以
-      // 覆蓋較新進度，否則手機睇一半、電腦接續嗰陣會倒退。
-      final existing = _history[id];
-      if (existing != null && existing.updatedAt.isAfter(entry.updatedAt)) {
-        return;
-      }
       final latest = _history.values.firstOrNull;
       final previous = _history[id]?.drama;
       final current = previous == null
@@ -2652,8 +2168,7 @@ class LocalStore extends ChangeNotifier {
             favorites[drama.id] = merged;
             favoritesChanged = true;
           }
-          states[drama.id] = (states[drama.id] ?? FollowState.initial(merged))
-              .observe(merged);
+          states[drama.id] = states[drama.id]!.observe(merged);
         }
         if (history[drama.id] case final watched?) {
           final merged = watched.drama.merge(drama);
@@ -2726,7 +2241,6 @@ class LocalStore extends ChangeNotifier {
       'app': 'zhenguojian',
       'displayMode': displayMode,
       'themeMode': themeMode,
-      'themeStyle': themeStyle,
       'chineseScript': chineseScript,
       'followSystemColor': followSystemColor,
       'themeColor': themeColor.name,
@@ -2747,13 +2261,6 @@ class LocalStore extends ChangeNotifier {
       'deleteAfterAutoExport': deleteAfterAutoExport,
       'deleteAfterManualExport': deleteAfterManualExport,
       'televisionKeyboard': televisionKeyboard,
-      'tabBarMaccms': tabBarMaccms,
-      'tabBarLive': tabBarLive,
-      'tabBarFollow': tabBarFollow,
-      'tabBarTmdb': tabBarTmdb,
-      'tabBarJavbus': tabBarJavbus,
-      'showAdultContent': showAdultContent,
-      'tabOrder': tabOrder,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
@@ -2769,7 +2276,6 @@ class LocalStore extends ChangeNotifier {
         'downloadPreferences': _map(_userSettings['downloadPreferences']),
         'recentSearches': _list(_userSettings['recentSearches']),
         'favoriteTags': _list(_userSettings['favoriteTags']),
-        'actressFollows': _list(_userSettings['actressFollows']),
       },
     });
     if (utf8.encode(content).length > 8 * 1024 * 1024) {
@@ -2777,22 +2283,6 @@ class LocalStore extends ChangeNotifier {
     }
     validateBackup(content);
     return content;
-  }
-
-  static bool? _backupBool(Object? value) => switch (value) {
-    final bool v => v,
-    final num v => v != 0,
-    'true' || 'on' || '1' => true,
-    'false' || 'off' || '0' => false,
-    _ => null,
-  };
-
-  static List<String> _backupSourceIds(List<dynamic> raw) {
-    final seen = <String>{};
-    return [
-      for (final id in raw)
-        if (id is String && validSourceId(id) && seen.add(id)) id,
-    ];
   }
 
   Map<String, dynamic> validateBackup(String content) {
@@ -2807,10 +2297,6 @@ class LocalStore extends ChangeNotifier {
     if (data['schema'] == 1) _readLegacyProfiles(data['profiles']);
     if (data.containsKey('themeMode') &&
         !_themeModes.contains(data['themeMode'])) {
-      throw FormatException(zh('备份主题设置无效'));
-    }
-    if (data.containsKey('themeStyle') &&
-        !_themeStyles.contains(data['themeStyle'])) {
       throw FormatException(zh('备份主题设置无效'));
     }
     if (data.containsKey('chineseScript') &&
@@ -2861,65 +2347,37 @@ class LocalStore extends ChangeNotifier {
     )) {
       throw FormatException(zh('备份设置无效'));
     }
-    // 舊版備份兼容：站源數目早已過百（商店 147 個），舊上限
-    // 100 會令自己匯出嘅備份還原唔到；舊格式值（0/1、字串）
-    // 同無效項逐項清洗跳過，唔好成份備份拒收。
     if (data['sourceSwitches'] case final Object switches) {
-      if (switches is! Map || switches.length > 1000) {
+      if (switches is! Map ||
+          switches.length > 100 ||
+          switches.entries.any(
+            (entry) =>
+                entry.key is! String ||
+                !validSourceId(entry.key as String) ||
+                entry.value is! bool,
+          )) {
         throw FormatException(zh('备份站源设置无效'));
       }
-      data['sourceSwitches'] = <String, bool>{
-        for (final entry in switches.entries)
-          if (entry.key is String &&
-              validSourceId(entry.key as String) &&
-              _backupBool(entry.value) != null)
-            entry.key as String: _backupBool(entry.value)!,
-      };
     }
     if (data['sourceOrder'] case final Object order) {
-      if (order is! List || order.length > 1000) {
-        throw FormatException(zh('备份站源顺序无效'));
-      }
-      data['sourceOrder'] = _backupSourceIds(order);
-    }
-    if (data['pinnedSources'] case final Object pinned) {
-      // 同 sourceOrder 一致：形狀壞就拒收，唔好原封不動存入
-      // 設定俾之後嘅讀取逐處兜。
-      if (pinned is! List || pinned.length > 1000) {
-        throw FormatException(zh('备份置顶站源无效'));
-      }
-      data['pinnedSources'] = _backupSourceIds(pinned);
-    }
-    if (data['tabOrder'] case final Object order) {
       if (order is! List ||
-          order.length > defaultTabOrder.length ||
-          order.toSet().length != order.length ||
-          order.any(
-            (name) => name is! String || !defaultTabOrder.contains(name),
-          )) {
-        throw FormatException(zh('备份分頁顺序无效'));
+          order.length > 100 ||
+          order.any((id) => id is! String || !validSourceId(id))) {
+        throw FormatException(zh('备份站源顺序无效'));
       }
     }
     if (data['modules'] case final Object modules) {
-      if (modules is! List || modules.length > 1000) {
+      if (modules is! List ||
+          modules.length > 100 ||
+          modules.any((id) => id is! String || !validSourceId(id))) {
         throw FormatException(zh('备份模块列表无效'));
       }
-      data['modules'] = _backupSourceIds(modules);
     }
     if (data['schema'] == 2) {
-      if (data['library'] is! Map) {
-        throw FormatException(zh('备份记录无效'));
-      }
       _validateLibrary(data['library'] as Map);
     } else {
-      if (data['libraries'] is! Map) {
-        throw FormatException(zh('备份记录无效'));
-      }
       final libraries = data['libraries'] as Map;
       for (final profile in _readLegacyProfiles(data['profiles'])) {
-        if (libraries[profile.id] is! Map) {
-          throw FormatException(zh('备份记录无效'));
-        }
         _validateLibrary(libraries[profile.id] as Map);
       }
     }
@@ -2927,9 +2385,6 @@ class LocalStore extends ChangeNotifier {
   }
 
   void _validateLibrary(Map<dynamic, dynamic> library) {
-    if (library['history'] is! List || library['favorites'] is! List) {
-      throw FormatException(zh('备份记录无效'));
-    }
     final history = library['history'] as List,
         favorites = library['favorites'] as List;
     if (history.length > 300 || favorites.length > 20000) {
@@ -2961,7 +2416,9 @@ class LocalStore extends ChangeNotifier {
     );
     final searches = library['recentSearches'] as List? ?? [];
     if (searches.length > 20 ||
-        searches.any((value) => value is! String || value.runes.length > 80)) {
+        searches.any(
+          (value) => value is! String || value.runes.length > 80,
+        )) {
       throw FormatException(zh('备份搜索记录无效'));
     }
     final savedTags = library['favoriteTags'] as List? ?? [];
@@ -2969,37 +2426,15 @@ class LocalStore extends ChangeNotifier {
       throw FormatException(zh('备份收藏标签过多'));
     }
     for (final row in savedTags) {
-      final item = FavoriteTag.fromJson(Map<String, dynamic>.from(row as Map));
+      final item = FavoriteTag.fromJson(
+        Map<String, dynamic>.from(row as Map),
+      );
       if (item.source.isEmpty ||
           !validSourceId(item.source) ||
           item.tag.isEmpty ||
           item.tag.runes.length > 80) {
         throw FormatException(zh('备份收藏标签无效'));
       }
-    }
-    // 女優/演員追蹤之前完全冇驗證：壞行入到追劇頁先出事，
-    // 重複 id 令 counts 同 toggle 全部亂。驗證＋去重後先存。
-    if (library['actressFollows'] case final Object rawFollows) {
-      if (rawFollows is! List || rawFollows.length > 5000) {
-        throw FormatException(zh('备份追踪记录无效'));
-      }
-      final seen = <String>{};
-      final follows = <Map<String, dynamic>>[];
-      for (final row in rawFollows) {
-        final ActressFollow? follow;
-        try {
-          follow = ActressFollow.fromJson(row);
-        } catch (_) {
-          throw FormatException(zh('备份追踪记录无效'));
-        }
-        if (follow == null ||
-            follow.knownSlugs.length > 5000 ||
-            follow.newSlugs.length > 5000) {
-          throw FormatException(zh('备份追踪记录无效'));
-        }
-        if (seen.add(follow.id)) follows.add(follow.toJson());
-      }
-      library['actressFollows'] = follows;
     }
   }
 
@@ -3020,7 +2455,6 @@ class LocalStore extends ChangeNotifier {
           'downloadPreferences': raw['downloadPreferences'] ?? {},
           'recentSearches': raw['recentSearches'] ?? [],
           'favoriteTags': raw['favoriteTags'] ?? [],
-          'actressFollows': raw['actressFollows'] ?? [],
         },
       );
     } else {
@@ -3061,14 +2495,9 @@ class LocalStore extends ChangeNotifier {
             ? data['displayMode']
             : 'auto',
         if (data['themeMode'] case final String mode) 'themeMode': mode,
-        if (data['themeStyle'] case final String style
-            when _themeStyles.contains(style))
-          'themeStyle': style,
-        if (data['glassMode'] case final String gm
-            when glassModes.containsKey(gm))
+        if (data['glassMode'] case final String gm when glassModes.containsKey(gm))
           'glassMode': gm,
-        if (data['heroMode'] case final String hm
-            when heroModes.containsKey(hm))
+        if (data['heroMode'] case final String hm when heroModes.containsKey(hm))
           'heroMode': hm,
         if (data['autoCleanCacheLimitMb'] case final num limit
             when autoCleanCacheLimits.containsKey(limit.toInt()))
@@ -3084,7 +2513,6 @@ class LocalStore extends ChangeNotifier {
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
-        if (data['tabOrder'] case final List order) 'tabOrder': order,
         if (data['pinnedSources'] case final List pinned)
           'pinnedSources': pinned,
         if (data['blurCoversLaunch'] case final String mode)
@@ -3169,48 +2597,20 @@ class LocalStore extends ChangeNotifier {
   });
 
   /// 各 collection 目前活項目數（同步狀態頁顯示）。
-  /// 設定頁同步 counts。綠色模式下成人源的記錄唔計（數量都
-  /// 唔洩露），判斷唔到來源的同樣唔計；同步本身照行未過濾
-  /// 路徑，呢度只係顯示口徑。
-  Map<String, int> syncCounts() {
-    int count(String collection) {
-      final ids = _syncMeta.items[collection]?.keys ?? const <String>[];
-      if (!greenMode) return ids.length;
-      var visible = 0;
-      for (final id in ids) {
-        // 女優追蹤係單一設定項：全部係日本AV女優時綠色下唔計，
-        // 有 TMDB 演員先計（TMDB 綠色豁免）。
-        if (collection == 'settings' && id == 'user:actressFollows') {
-          if (actressFollows.any(
-            (follow) => follow.id.startsWith('tmdb:person:'),
-          )) {
-            visible++;
-          }
-          continue;
-        }
-        final source = _syncItemSource(collection, id);
-        if (source == null ||
-            recordSourceVisible(source, unknownVisible: false)) {
-          visible++;
-        }
-      }
-      return visible;
-    }
-
-    return {
-      'tracking': count('tracking'),
-      'favorites': count('favorites'),
-      'history': count('history'),
-      'settings': count('settings'),
-      'modules': count('modules'),
-    };
-  }
+  Map<String, int> syncCounts() => {
+    'tracking': _syncMeta.items['tracking']?.length ?? 0,
+    'favorites': _syncMeta.items['favorites']?.length ?? 0,
+    'history': _syncMeta.items['history']?.length ?? 0,
+    'settings': _syncMeta.items['settings']?.length ?? 0,
+    'modules': _syncMeta.items['modules']?.length ?? 0,
+  };
 
   /// 記錄模組安裝來源（安裝成功後由 applyModuleInstall 呼叫）。
   /// 卸載唔清記錄：該源的追劇/歷史記錄之後仍可按原來源判斷
   /// 可唔可以同步；重新安裝會覆寫。
   Future<void> recordModuleOrigin(String id, String origin) => _queue(() async {
-    if (id.isEmpty || !const {'store', 'builtin', 'local'}.contains(origin)) {
+    if (id.isEmpty ||
+        !const {'store', 'builtin', 'local'}.contains(origin)) {
       return;
     }
     if (_moduleOrigins[id] == origin) return;
@@ -3223,11 +2623,6 @@ class LocalStore extends ChangeNotifier {
 
   /// 全部安裝來源記錄（同步引擎解析可同步源集合用）。
   Map<String, String> get moduleOrigins => Map.unmodifiable(_moduleOrigins);
-
-  /// 已同步模組 payload（對賬用）：記錄咗但未裝到嘅模組要重試安裝，
-  /// 唔可以當刪除出墓碑。
-  Map<String, String> get syncedModulePayloads =>
-      Map.unmodifiable(_syncMeta.modulePayloads);
 
   /// 模組清單變化時由引擎呼叫：以 payload JSON 做 diff，
   /// 有變才 touch（payload 存書記檔，下次 diff 用）。
@@ -3321,19 +2716,17 @@ class LocalStore extends ChangeNotifier {
             'tracking' => switch (_favorites[id]) {
               final Drama drama => {
                 'drama': drama.toJson(),
-                'state':
-                    _followStates[id]?.toJson() ??
+                'state': _followStates[id]?.toJson() ??
                     FollowState.initial(drama).toJson(),
               },
               _ => null,
             },
             'history' => _history[id]?.toJson(),
             'favorites' => switch (parseSyncFavoriteId(id)) {
-              final parsed? =>
-                _librarySite[parsed.source]
-                    ?.where((drama) => drama.id == parsed.dramaId)
-                    .firstOrNull
-                    ?.toJson(),
+              final parsed? => _librarySite[parsed.source]
+                  ?.where((drama) => drama.id == parsed.dramaId)
+                  .firstOrNull
+                  ?.toJson(),
               _ => null,
             },
             'settings' => _settingPayload(id),
@@ -3371,13 +2764,10 @@ class LocalStore extends ChangeNotifier {
       'global' => _settings[parsed.key],
       'user' => _userSettings[parsed.key],
       'moduleSetting' => moduleSettingsMap[parsed.source]?[parsed.sub],
-      'favoriteTag' =>
-        _allStoredFavoriteTags()
-            .where(
-              (tag) => tag.source == parsed.source && tag.tag == parsed.sub,
-            )
-            .firstOrNull
-            ?.toJson(),
+      'favoriteTag' => _allStoredFavoriteTags()
+          .where((tag) => tag.source == parsed.source && tag.tag == parsed.sub)
+          .firstOrNull
+          ?.toJson(),
       _ => null,
     };
   }
@@ -3433,11 +2823,10 @@ class LocalStore extends ChangeNotifier {
                   final drama = Drama.fromJson(
                     Map<String, dynamic>.from(map['drama'] as Map),
                   );
-                  // item id 同 drama id 對唔上就成項唔收：收咗
-                  // 之後 tombstone 用 item id 刪唔走，記錄永遠留低。
-                  if (drama.id.isEmpty || drama.id != item.id) break;
+                  if (drama.id.isEmpty) break;
                   final previous = favorites[drama.id];
-                  favorites[drama.id] = previous?.merge(drama) ?? drama;
+                  favorites[drama.id] =
+                      previous?.merge(drama) ?? drama;
                   favoritesChanged = true;
                   if (map['state'] is Map) {
                     states[drama.id] = FollowState.fromJson(
@@ -3453,7 +2842,6 @@ class LocalStore extends ChangeNotifier {
                   final entry = WatchEntry.fromJson(
                     Map<String, dynamic>.from(item.data as Map),
                   );
-                  if (entry.drama.id != item.id) break;
                   final previous = history[entry.drama.id];
                   history[entry.drama.id] = previous == null
                       ? entry
@@ -3478,10 +2866,6 @@ class LocalStore extends ChangeNotifier {
                   final drama = Drama.fromJson(
                     Map<String, dynamic>.from(item.data as Map),
                   );
-                  if (drama.id != parsed.dramaId ||
-                      drama.source != parsed.source) {
-                    break;
-                  }
                   final index = list.indexWhere((d) => d.id == drama.id);
                   if (index >= 0) {
                     list[index] = list[index].merge(drama);
@@ -3523,14 +2907,9 @@ class LocalStore extends ChangeNotifier {
                       userChanged = true;
                     }
                   case 'moduleSetting':
-                    // 由今批已累積嘅 global 攞，唔好每次由舊
-                    // _settings 重建：同批多個模組設定會互相覆蓋，
-                    // 得最後一個留低。
-                    final modules = <String, Map<String, dynamic>>{
-                      for (final entry in _map(
-                        global['moduleSettings'] ?? moduleSettingsMap,
-                      ).entries)
-                        entry.key: Map<String, dynamic>.from(_map(entry.value)),
+                    final modules = {
+                      for (final entry in moduleSettingsMap.entries)
+                        entry.key: Map<String, dynamic>.from(entry.value),
                     };
                     final values = modules[parsed.source] ??= {};
                     if (item.deleted) {
@@ -3541,14 +2920,7 @@ class LocalStore extends ChangeNotifier {
                     global['moduleSettings'] = modules;
                     globalChanged = true;
                   case 'favoriteTag':
-                    // 同 moduleSetting：由今批累積嘅 user 攞，
-                    // 同批多個標籤先唔會互相覆蓋。
-                    final tags = user.containsKey('favoriteTags')
-                        ? <FavoriteTag>[
-                            for (final row in _rows(user['favoriteTags']))
-                              FavoriteTag.fromJson(row),
-                          ]
-                        : _allStoredFavoriteTags().toList();
+                    final tags = _allStoredFavoriteTags().toList();
                     tags.removeWhere(
                       (tag) =>
                           tag.source == parsed.source && tag.tag == parsed.sub,
