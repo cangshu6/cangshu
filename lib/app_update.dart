@@ -77,6 +77,12 @@ class AppVersion implements Comparable<AppVersion> {
   static AppVersion? tryParse(String raw) {
     final match = _pattern.firstMatch(raw.trim());
     if (match == null) return null;
+    // 超長數字段 int.parse 會 throw；格式壞一律回 null，唔好
+    // 俾伺服器一個壞版本字串整冧更新檢查。
+    for (var group = 1; group <= 4; group++) {
+      final part = match.group(group);
+      if (part != null && part.length > 9) return null;
+    }
     return AppVersion(
       int.parse(match.group(1)!),
       int.parse(match.group(2)!),
@@ -163,6 +169,11 @@ AppUpdateAsset? selectPlatformAsset(
           if (_assetAbi(asset) == abi) return asset;
         }
       }
+      // 通用包（冇申報 ABI、檔名冇 ABI）任何裝置都裝得，
+      // 精確 ABI 揀唔到先用佢，唔好當冇更新包。
+      for (final asset in mine) {
+        if (_assetAbi(asset).isEmpty) return asset;
+      }
       return null;
     case 'ios':
     case 'macos':
@@ -188,9 +199,11 @@ List<String> currentAndroidAbis() {
   return switch (Abi.current()) {
     Abi.androidArm64 => const ['arm64-v8a', 'armeabi-v7a'],
     Abi.androidArm => const ['armeabi-v7a'],
-    Abi.androidX64 => const ['x86_64', 'arm64-v8a', 'armeabi-v7a'],
-    Abi.androidIA32 => const ['x86_64'],
-    _ => const ['arm64-v8a', 'armeabi-v7a', 'x86_64'],
+    // x86 裝置裝唔到 ARM 包、32 位裝唔到 64 位包：寧願只揀
+    // 通用包（selectPlatformAsset 後備），唔好派裝唔到嘅包。
+    Abi.androidX64 => const ['x86_64'],
+    Abi.androidIA32 => const [],
+    _ => const [],
   };
 }
 

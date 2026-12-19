@@ -176,8 +176,12 @@ class StoreGate {
   /// 保留舊快取（未登入／從未攞到時判斷用內置後備名單）。
   Future<void> refreshEntitlements() async {
     if (!loggedIn) return;
+    // 記低發請求嗰陣嘅帳號：等回應期間登出/換帳號，舊帳號
+    // 嘅權益唔可以寫入新帳號狀態（贊助/免費名單/密鑰清除）。
+    final token = store.syncState.token;
     try {
       final result = await _getJson('/entitlements');
+      if (store.syncState.token != token) return;
       final adult = result['adult'] == true;
       final wasAdult = adultUnlocked;
       // sponsored：伺服器有俾就用真值；舊伺服器冇欄位就
@@ -282,8 +286,11 @@ class StoreGate {
   /// 俾核心解密加密模組。失敗靜默（核心會以「需要登入」報錯）。
   Future<void> fetchModuleKey() async {
     if (!loggedIn) return;
+    final token = store.syncState.token;
     try {
       final result = await _getJson('/store/key');
+      // 換咗帳號就唔好將舊帳號密鑰存入/傳俾核心。
+      if (store.syncState.token != token) return;
       final key = result['key'] as String? ?? '';
       if (key.isEmpty) return;
       if (key != store.syncState.moduleKey) {
@@ -368,15 +375,22 @@ class StoreGate {
     if (rows is! List) {
       throw StoreGateException(StoreGateFailure.other, zh('仓库索引格式无效，请稍后重试'));
     }
-    final entries = <ModuleIndexEntry>[];
+    final byId = <String, ModuleIndexEntry>{};
     for (final row in rows) {
       if (row is! Map) continue;
       final entry = ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row));
-      if (_moduleIdPattern.hasMatch(entry.id) && entry.name.trim().isNotEmpty) {
-        entries.add(entry);
+      if (!_moduleIdPattern.hasMatch(entry.id) || entry.name.trim().isEmpty) {
+        continue;
+      }
+      // 同 id 重複行（索引生成出錯/合併殘留）只留新版，
+      // 唔好商店出兩張一樣嘅卡、安裝全部裝兩次。
+      final previous = byId[entry.id];
+      if (previous == null ||
+          isNewerModuleVersion(entry.version, previous.version)) {
+        byId[entry.id] = entry;
       }
     }
-    return entries;
+    return byId.values.toList();
   }
 
   // ---- 模組下載 ----
@@ -549,12 +563,20 @@ class StoreGate {
   /// 伺服器 latest 回應 -> 版本：version+build 欄位優先，
   /// 冇就解析合成 tag（vX.Y.Z+build / 純 semver）。
   static AppVersion? _latestVersion(Map<String, dynamic> latest) {
-    final version = latest['version'] as String? ?? '';
-    final build = (latest['build'] as num?)?.toInt();
-    if (version.isNotEmpty && build != null) {
+    final rawVersion = latest['version'];
+    final version = rawVersion is String ? rawVersion.trim() : '';
+    final rawBuild = latest['build'];
+    final build = rawBuild is num ? rawBuild.toInt() : null;
+    if (version.isNotEmpty) {
+      // version 可能已帶 +build，唔好再拼一次；冇 build 欄位
+      // 就用純 semver，唔好因為缺 build 成個檢查失敗。
+      if (version.contains('+') || build == null) {
+        return AppVersion.tryParse(version);
+      }
       return AppVersion.tryParse('$version+$build');
     }
-    return AppVersion.tryParse(latest['tag'] as String? ?? '');
+    final tag = latest['tag'];
+    return AppVersion.tryParse(tag is String ? tag : '');
   }
 
   /// 簽名下載地址只接受同伺服器同 host 嘅 http(s) 地址
@@ -569,7 +591,10 @@ class StoreGate {
     if (resolved.scheme != 'http' && resolved.scheme != 'https') {
       return null;
     }
-    if (resolved.host != base.host) return null;
+    if (resolved.host != base.host || resolved.port != base.port) {
+      return null;
+    }
+    if (resolved.userInfo.isNotEmpty) return null;
     return resolved.toString();
   }
 

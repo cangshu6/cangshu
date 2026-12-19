@@ -9,6 +9,10 @@ import 'dart:io';
 /// 綠色模式唔隱藏（正常影視）。
 bool tmdbVisible({required bool sponsored}) => sponsored;
 
+/// TMDB 分頁上限 500 頁：total_pages 可以大過 500，照碌落去
+/// 第 501 頁上游回 400，列表尾變載入失敗。hasMore 喺 500 截停。
+bool tmdbHasMore(int page, int totalPages) => page < totalPages && page < 500;
+
 class TmdbItem {
   const TmdbItem({
     required this.id,
@@ -231,7 +235,7 @@ List<TmdbItem> parseTmdbPersonWorks(Object? creditsRaw) {
       for (final row in (json['results'] as List? ?? const []))
         if (row is Map) ?TmdbItem.fromJson(Map<String, dynamic>.from(row)),
     ],
-    hasMore: page < totalPages,
+    hasMore: tmdbHasMore(page, totalPages),
     totalPages: totalPages,
   );
 }
@@ -512,7 +516,12 @@ class TmdbClient {
       final response = await request.close().timeout(
         const Duration(seconds: 20),
       );
-      final body = await response.transform(utf8.decoder).join();
+      // close() timeout 只包到收到 header；body 慢滴唔加 timeout
+      // 會永遠載入中，成頁卡死冇得重試。
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 20));
       if (response.statusCode == 401) throw const TmdbException('bad-key');
       if (response.statusCode == 429) throw const TmdbException('rate-limit');
       if (response.statusCode != 200) {
@@ -549,7 +558,7 @@ class TmdbClient {
     final totalPages = json['total_pages'] is num
         ? (json['total_pages'] as num).toInt()
         : page;
-    return (items: items, hasMore: page < totalPages);
+    return (items: items, hasMore: tmdbHasMore(page, totalPages));
   }
 
   /// discover 篩選（類型／年份／評分）：上游支援先出，UI 只俾
@@ -601,7 +610,7 @@ class TmdbClient {
     final totalPages = json['total_pages'] is num
         ? (json['total_pages'] as num).toInt()
         : page;
-    return (people: people, hasMore: page < totalPages);
+    return (people: people, hasMore: tmdbHasMore(page, totalPages));
   }
 
   Future<TmdbDetail> detail(String mediaType, int id) async {
@@ -710,7 +719,7 @@ class TmdbClient {
         for (final row in (json['results'] as List? ?? const []))
           if (row is Map) ?TmdbPerson.fromJson(Map<String, dynamic>.from(row)),
       ],
-      hasMore: page < totalPages,
+      hasMore: tmdbHasMore(page, totalPages),
     );
   }
 }

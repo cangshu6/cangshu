@@ -208,8 +208,11 @@ abstract class AppRepository {
 
   /// 跨源聚合搜索：启动一轮搜索并立刻返回首个快照，
   /// 之后用 [searchPoll] 增量取结果，无需等所有站源搜完。
-  Future<SearchProgress> searchStart(List<String> sources, String query) =>
-      throw AppFailure(zh('当前环境不支持跨站源搜索'));
+  Future<SearchProgress> searchStart(
+    List<String> sources,
+    String query, {
+    bool tagSearch = false,
+  }) => throw AppFailure(zh('当前环境不支持跨站源搜索'));
   Future<SearchProgress> searchPoll(String id) =>
       throw AppFailure(zh('当前环境不支持跨站源搜索'));
   Future<void> searchCancel(String id) async {}
@@ -408,6 +411,7 @@ abstract class AppRepository {
     String lane = '',
     bool force = false,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   });
   Future<CatalogPage> cached(String source, {String category = ''});
   Future<String> cover(Drama drama, {bool force = false});
@@ -1140,59 +1144,88 @@ class NativeRepository extends AppRepository {
   /// 請求只跑一次驗證（[_verifying] 守衛）。驗證本身失敗（無頭
   /// 出錯／用戶取消／逾時）唔拋錯，照行原本攞頁，失敗嗰陣自愈頁
   /// 會再兜（手動驗證掣＋403 補驗）。
-  final _verifying = <String, Future<void>>{};
+  /// 在途驗證 job（源 → job 連參數）：參數唔同嘅請求唔可以
+  /// 互相頂替，覆蓋判斷見 verifyJobCovers。
+  final _verifying =
+      <String,
+          ({
+            Future<void> job,
+            bool restoreOnly,
+            bool registerBridgeOnNoChallenge,
+          })>{};
 
   @override
   Future<void> ensureVerified(String source) async {
     if (!WebViewBridge.supported) return;
     final store = access;
     if (store == null) return;
-    final site = SourceSite.byId(source);
-    final at = store.verifiedAt(source);
-    final loginSaved = store.loginSavedAt(source) != null;
-    final authBridge = site.effectiveAuth?.bridge ?? false;
-    // 決策見 bridge_restore.dart：已保存登入＋auth.bridge 模組、
-    // 同 browserFetch＋verifiedAt 新鮮模組，重啟後橋接登記冇咗
-    // 都要靜默重新登記，唔可以俾 verifiedAt 新鮮跳過，亦唔受
-    // 背景自動驗證開關影響。
-    final persistedBridgeNeeded = store.bridgeNeededAt(source) != null;
-    final action = bridgeEnsureAction(
-      browserFetch: site.browserFetch,
-      hasVerifyUrl: site.verifyUrl.isNotEmpty,
-      authBridge: authBridge,
-      loginSaved: loginSaved,
-      bridgeRegistered: WebViewBridge.isRegistered(source),
-      verifiedFresh:
-          at != null && DateTime.now().difference(at) < verifyStaleAfter,
-      autoVerifyEnabled: store.backgroundAutoVerify,
-      persistedBridgeNeeded: persistedBridgeNeeded,
-    );
-    if (action == BridgeEnsureAction.none) return;
-    final ongoing = _verifying[source];
-    if (ongoing != null) {
-      await ongoing;
-      return;
-    }
-    final job = _verifyOnDemand(
-      source,
-      restoreOnly: action == BridgeEnsureAction.restore,
+    // 參數唔同嘅在途 job 唔覆蓋自己嗰份嗰陣，等佢完再重新
+    // 評估：狀態可能已經滿足（唔使再跑），仲未滿足就跑自己
+    // 參數嗰份。唔可以等完就當自己嗰份做咗（例如 restore job
+    // 唔彈驗證頁、或者無挑戰唔登記橋接）。
+    while (true) {
+      final site = SourceSite.byId(source);
+      final at = store.verifiedAt(source);
+      final loginSaved = store.loginSavedAt(source) != null;
+      final authBridge = site.effectiveAuth?.bridge ?? false;
+      // 決策見 bridge_restore.dart：已保存登入＋auth.bridge 模組、
+      // 同 browserFetch＋verifiedAt 新鮮模組，重啟後橋接登記冇咗
+      // 都要靜默重新登記，唔可以俾 verifiedAt 新鮮跳過，亦唔受
+      // 背景自動驗證開關影響。
+      final persistedBridgeNeeded = store.bridgeNeededAt(source) != null;
+      final action = bridgeEnsureAction(
+        browserFetch: site.browserFetch,
+        hasVerifyUrl: site.verifyUrl.isNotEmpty,
+        authBridge: authBridge,
+        loginSaved: loginSaved,
+        bridgeRegistered: WebViewBridge.isRegistered(source),
+        verifiedFresh:
+            at != null && DateTime.now().difference(at) < verifyStaleAfter,
+        autoVerifyEnabled: store.backgroundAutoVerify,
+        persistedBridgeNeeded: persistedBridgeNeeded,
+      );
+      if (action == BridgeEnsureAction.none) return;
+      final restoreOnly = action == BridgeEnsureAction.restore;
       // restore 路：無挑戰頁都要登記橋接——登入型靠登入 Cookie
       // 渲染、browserFetch 型每頁靠橋接攞，唔登記恢復唔到。
       // verify 路（未驗／過期）維持原行為：一般 CF 模組無挑戰
       // 即直連可用，唔好改走串行橋接。
-      registerBridgeOnNoChallenge:
+      final registerBridgeOnNoChallenge =
           (authBridge && loginSaved) ||
-          (action == BridgeEnsureAction.restore &&
-              (site.browserFetch || persistedBridgeNeeded)),
-    );
-    _verifying[source] = job;
-    try {
-      await job;
-    } finally {
-      if (_verifying[source] == job) _verifying.remove(source);
+          (restoreOnly && (site.browserFetch || persistedBridgeNeeded));
+      final ongoing = _verifying[source];
+      if (ongoing != null) {
+        final covers = verifyJobCovers(
+          ongoingRestoreOnly: ongoing.restoreOnly,
+          ongoingRegisterBridgeOnNoChallenge:
+              ongoing.registerBridgeOnNoChallenge,
+          restoreOnly: restoreOnly,
+          registerBridgeOnNoChallenge: registerBridgeOnNoChallenge,
+        );
+        await ongoing.job;
+        if (covers) return;
+        continue;
+      }
+      final job = _verifyOnDemand(
+        source,
+        restoreOnly: restoreOnly,
+        registerBridgeOnNoChallenge: registerBridgeOnNoChallenge,
+      );
+      _verifying[source] = (
+        job: job,
+        restoreOnly: restoreOnly,
+        registerBridgeOnNoChallenge: registerBridgeOnNoChallenge,
+      );
+      try {
+        await job;
+      } finally {
+        if (identical(_verifying[source]?.job, job)) {
+          _verifying.remove(source);
+        }
+      }
+      return;
     }
   }
-
   Future<void> _verifyOnDemand(
     String source, {
     bool restoreOnly = false,
@@ -1672,6 +1705,7 @@ class NativeRepository extends AppRepository {
     String lane = '',
     bool force = false,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   }) async => CatalogPage.fromJson(
     await _read(
       (switch ((query.isEmpty, lane.isEmpty)) {
@@ -1700,6 +1734,7 @@ class NativeRepository extends AppRepository {
         'category': category,
         'force': force,
         if (filters.isNotEmpty) 'filters': filters,
+        if (tagSearch) 'tagSearch': true,
       },
     ),
   );
@@ -1715,8 +1750,9 @@ class NativeRepository extends AppRepository {
   @override
   Future<SearchProgress> searchStart(
     List<String> sources,
-    String query,
-  ) async => SearchProgress.fromJson(
+    String query, {
+    bool tagSearch = false,
+  }) async => SearchProgress.fromJson(
     // Plain _call, not _read: the core session runs on its own
     // background context and polls are cheap snapshots, so there is
     // no read scope to cancel — cancellation is the explicit
@@ -1726,6 +1762,7 @@ class NativeRepository extends AppRepository {
       'sources': sources,
       'query': query,
       'page': 1,
+      if (tagSearch) 'tagSearch': true,
     }),
   );
   @override

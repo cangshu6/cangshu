@@ -39,7 +39,7 @@ const _daysLeftKeys = [
   'daysLeft',
 ];
 
-const _expiredKeys = ['trial_expired', 'trialExpired'];
+const _expiredKeys = ['trial_expired', 'trialExpired', 'expired'];
 
 class TrialStatus {
   const TrialStatus({
@@ -198,17 +198,24 @@ DateTime? _parseUntil(Object? value) {
 
 /// epoch 數值：>= 1e12 當毫秒，否則當秒。
 DateTime? _fromEpoch(num value) {
-  final ms = value >= 1000000000000
-      ? value.toInt()
-      : (value * 1000).toInt();
-  if (ms <= 0) return null;
+  if (!value.isFinite) return null;
+  final ms = value >= 1000000000000 ? value.toInt() : (value * 1000).toInt();
+  // 2100 年後當壞資料：DateTime 超範圍會 throw，唔好俾一個
+  // 壞 trial 欄位整冧成個 entitlements 刷新。
+  if (ms <= 0 || ms > 4102444800000) return null;
   return DateTime.fromMillisecondsSinceEpoch(ms);
 }
 
 int? _parseDays(Object? value) {
-  if (value is num) return value.toInt();
-  if (value is String) return int.tryParse(value.trim());
-  return null;
+  final days = switch (value) {
+    final num v when v.isFinite => v.toDouble(),
+    final String v => double.tryParse(v.trim()),
+    _ => null,
+  };
+  if (days == null) return null;
+  // 不足一日都計 1 日（同到期時間向上取整一致）：0.5 日
+  // 唔可以截斷做 0 日當已到期。
+  return days <= 0 ? days.toInt() : days.ceil();
 }
 
 bool _parseExpired(Object? value) {

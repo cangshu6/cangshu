@@ -81,7 +81,7 @@ func TestCheckUpdateTransportErrorMasked(t *testing.T) {
 			t.Fatalf("update error leaks %q: %q", leak, err)
 		}
 	}
-	if !strings.Contains(err.Error(), "连接中断") {
+	if !strings.Contains(err.Error(), "检查更新失败") {
 		t.Fatalf("update error = %q", err)
 	}
 }

@@ -20,21 +20,70 @@ class EpubBook {
   /// 章節文字上限（字節計，截斷時保留完整 UTF-8 字元）。
   static const int maxChapterBytes = 512 * 1024;
 
-  static EpubBook parse(List<int> bytes) {
-    final archive = ZipDecoder().decodeBytes(bytes);
-    final files = <String, List<int>>{};
+  /// 解壓上限：條目數、單個文字檔解壓大小、累計實際解壓大小。
+  /// EPUB 下載本身有 100MB 上限（Go 側），但壓縮檔可以解出
+  /// 遠超本身嘅內容（zip bomb）；解析只解壓 container／OPF／
+  /// 章節 XHTML，圖片等唔需要嘅條目永遠唔解壓。
+  static const int maxEntries = 20000;
+  static const int maxEntryBytes = 16 * 1024 * 1024;
+  static const int maxTotalReadBytes = 256 * 1024 * 1024;
+
+  static EpubBook parse(
+    List<int> bytes, {
+    int maxEntries = EpubBook.maxEntries,
+    int maxEntryBytes = EpubBook.maxEntryBytes,
+    int maxTotalReadBytes = EpubBook.maxTotalReadBytes,
+  }) {
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(bytes);
+    } catch (_) {
+      throw const FormatException('EPUB 文件损坏，无法解压');
+    }
+    final entries = <String, ArchiveFile>{};
     for (final file in archive.files) {
       if (file.isFile) {
-        files[_normalizePath(file.name)] = file.content as List<int>;
+        entries[_normalizePath(file.name)] = file;
       }
     }
-    if (files.isEmpty) {
+    if (entries.isEmpty) {
       throw const FormatException('EPUB 文件为空');
     }
-    final opfPath = _findOpfPath(files);
+    if (entries.length > maxEntries) {
+      throw const FormatException('EPUB 文件条目过多，无法解析');
+    }
+    var totalRead = 0;
+    List<int> readEntry(String path) {
+      final file = entries[path]!;
+      // file.size 係 ZIP header 申報嘅解壓大小：超限喺解壓之前
+      // 就拒絕，唔好解完先發現爆記憶體。
+      if (file.size > maxEntryBytes) {
+        throw const FormatException('EPUB 内含过大的文件，无法解析');
+      }
+      totalRead += file.size;
+      if (totalRead > maxTotalReadBytes) {
+        throw const FormatException('EPUB 解压内容过大，无法解析');
+      }
+      final List<int> content;
+      try {
+        content = file.content as List<int>;
+      } catch (_) {
+        throw const FormatException('EPUB 文件损坏，无法解压');
+      }
+      if (content.length > maxEntryBytes) {
+        throw const FormatException('EPUB 内含过大的文件，无法解析');
+      }
+      return content;
+    }
+
+    final opfPath = _findOpfPath(entries, readEntry);
     final opfDir = _dirOf(opfPath);
-    final opfText = utf8.decode(files[opfPath]!);
-    final opf = XmlDocument.parse(opfText);
+    final XmlDocument opf;
+    try {
+      opf = XmlDocument.parse(utf8.decode(readEntry(opfPath)));
+    } on FormatException {
+      throw const FormatException('EPUB 描述文件损坏，无法解析');
+    }
     final title = _bookTitle(opf);
     final manifest = <String, String>{};
     for (final item in opf.findAllElements('item')) {
@@ -51,36 +100,26 @@ class EpubBook {
       for (final ref in spine.findAllElements('itemref')) {
         final idref = ref.getAttribute('idref');
         final href = idref == null ? null : manifest[idref];
-        if (href == null || !files.containsKey(href)) {
+        if (href == null || !entries.containsKey(href)) {
           continue;
         }
         index++;
         chapters.add(
-          _parseChapter(
-            files[href]!,
-            index: index,
-            nextId: '',
-            prevId: '',
-          ),
+          _parseChapter(readEntry(href), index: index, nextId: '', prevId: ''),
         );
       }
     }
     // 無 spine 時退化：按檔名排序，全部 XHTML 當章節。
     if (chapters.isEmpty) {
       final hrefs = manifest.values
-          .where((href) => files.containsKey(href) && _isXhtml(href))
+          .where((href) => entries.containsKey(href) && _isXhtml(href))
           .toList()
         ..sort();
       var index = 0;
       for (final href in hrefs) {
         index++;
         chapters.add(
-          _parseChapter(
-            files[href]!,
-            index: index,
-            nextId: '',
-            prevId: '',
-          ),
+          _parseChapter(readEntry(href), index: index, nextId: '', prevId: ''),
         );
       }
     }
@@ -137,11 +176,15 @@ class EpubBook {
     return lower.endsWith('.xhtml') || lower.endsWith('.html') || lower.endsWith('.htm');
   }
 
-  static String _findOpfPath(Map<String, List<int>> files) {
-    final container = files['META-INF/container.xml'];
-    if (container != null) {
+  static String _findOpfPath(
+    Map<String, ArchiveFile> files,
+    List<int> Function(String path) readEntry,
+  ) {
+    if (files.containsKey('META-INF/container.xml')) {
       try {
-        final doc = XmlDocument.parse(utf8.decode(container));
+        final doc = XmlDocument.parse(
+          utf8.decode(readEntry('META-INF/container.xml')),
+        );
         for (final rootfile in doc.findAllElements('rootfile')) {
           final fullPath = rootfile.getAttribute('full-path');
           if (fullPath != null && fullPath.isNotEmpty) {
@@ -321,12 +364,27 @@ class EpubBook {
     final kept = <String>[];
     for (final paragraph in paragraphs) {
       final size = utf8.encode(paragraph).length;
-      if (kept.isNotEmpty && bytes + size > maxChapterBytes) {
+      if (bytes + size > maxChapterBytes) {
+        // 第一截就超限都要截：唔好成段幾 MB 原樣入閱讀器。
+        if (kept.isEmpty) {
+          kept.add(_truncateUtf8(paragraph, maxChapterBytes));
+        }
         break;
       }
       kept.add(paragraph);
       bytes += size;
     }
     return kept.isEmpty ? paragraphs.take(1).toList() : kept;
+  }
+
+  /// 按 UTF-8 字節上限截斷，唔切爛多字節字元。
+  static String _truncateUtf8(String text, int maxBytes) {
+    final encoded = utf8.encode(text);
+    if (encoded.length <= maxBytes) return text;
+    var end = maxBytes;
+    while (end > 0 && (encoded[end] & 0xC0) == 0x80) {
+      end--;
+    }
+    return utf8.decode(encoded.sublist(0, end));
   }
 }

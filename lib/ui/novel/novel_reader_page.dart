@@ -80,6 +80,12 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
   List<Episode>? _epubEpisodes;
   Map<int, NovelChapter>? _epubChapters;
 
+  /// EPUB 連續展開失敗次數：壞檔／死連結唔好俾用戶無限撳
+  /// 重試同一份壞檔，連續失敗到上限就停低出錯誤，離開再入
+  /// 先重新計。成功展開即清零。
+  int _epubFailures = 0;
+  static const int _maxEpubFailures = 3;
+
   /// 空章節重試時重新向站源攞詳情得到嘅分集。
   List<Episode>? _reloadedEpisodes;
   bool _retryingEmpty = false;
@@ -137,14 +143,43 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     _loadChapter(resume: widget.resume);
   }
 
+  bool get _epubMode =>
+      widget.episodes.isNotEmpty && _isEpub(widget.episodes.first);
+
+  /// 錯誤狀態重試：EPUB 未展開成功時要重新下載展開，唔可以
+  /// 跌去 _loadChapter 經 novelText 讀 .epub 分集（永遠失敗）。
+  Future<void> _retryFromError() async {
+    if (_epubMode && _epubChapters == null) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+      final ok = await _expandEpub();
+      if (!mounted || !ok) return;
+      await _loadChapter(resume: widget.resume);
+      return;
+    }
+    await _loadChapter();
+  }
+
   /// 下載 EPUB 並解析做分集＋章節；續讀時按已存進度跳去對應章。
   Future<bool> _expandEpub() async {
     final episode = widget.episodes.first;
+    if (_epubFailures >= _maxEpubFailures) {
+      setState(() {
+        _loading = false;
+        _error = zh('EPUB 多次加载失败，请稍后再试');
+      });
+      return false;
+    }
+    String? downloadedPath;
     try {
       final path = await AppScope.of(
         context,
       ).repository.downloadEpubFile(widget.drama, episode);
+      downloadedPath = path;
       final book = EpubBook.parse(await File(path).readAsBytes());
+      _epubFailures = 0;
       if (!mounted) return false;
       setState(() {
         _epubChapters = {
@@ -170,10 +205,22 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
       });
       return true;
     } catch (error) {
+      _epubFailures++;
+      // 壞檔要刪走下載快取：核心下載以 URL 雜湊快取，唔刪嘅話
+      // 每次重試都攞返同一份壞檔解析，永遠好唔返。刪咗下次
+      // 重試先會真係重新下載。
+      final path = downloadedPath;
+      if (path != null && path.isNotEmpty) {
+        try {
+          await File(path).delete();
+        } catch (_) {}
+      }
       if (!mounted) return false;
       setState(() {
         _loading = false;
-        _error = error.toString();
+        _error = _epubFailures >= _maxEpubFailures
+            ? zh('EPUB 多次加载失败，请稍后再试')
+            : error.toString();
       });
       return false;
     }
@@ -772,7 +819,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
               ),
               const SizedBox(height: 20),
               FilledButton(
-                onPressed: () => _loadChapter(),
+                onPressed: () => unawaited(_retryFromError()),
                 style: FilledButton.styleFrom(
                   backgroundColor: foreground,
                   foregroundColor: theme.background,

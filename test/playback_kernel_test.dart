@@ -727,6 +727,14 @@ void main() {
         channel: channel,
         events: const Stream<dynamic>.empty(),
       );
+      await first.open(
+        plan('https://cdn.example.com/a.m3u8'),
+        positionSeconds: 0,
+        play: true,
+        volume: 100,
+        rate: 1,
+      );
+      calls.clear();
       // 舊 session dispose 未等完，新 session 即刻 open（切源重入）。
       final disposing = first.dispose();
       await second.open(
@@ -739,6 +747,72 @@ void main() {
       await disposing;
       expect(calls, ['stop', 'open']);
       await second.dispose();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+  });
+
+  group('channel handle singleton ownership', () {
+    test('stolen handle commands do not reach the native player', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final calls = <String>[];
+      const channel = MethodChannel('test/owner');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            return null;
+          });
+      final first = AvPlayerKernelHandle(
+        channel: channel,
+        events: StreamController<dynamic>.broadcast().stream,
+      );
+      final second = AvPlayerKernelHandle(
+        channel: channel,
+        events: StreamController<dynamic>.broadcast().stream,
+      );
+      final episode = plan('https://cdn.example.com/a.m3u8');
+      await first.open(
+        episode,
+        positionSeconds: 0,
+        play: true,
+        volume: 100,
+        rate: 1,
+      );
+      // open 搶返 ownership 同事件流，唔理邊個 handle 後訂閱。
+      expect(first.isCurrent, isTrue);
+      await second.open(
+        episode,
+        positionSeconds: 0,
+        play: true,
+        volume: 100,
+        rate: 1,
+      );
+      expect(second.isCurrent, isTrue);
+      expect(first.isCurrent, isFalse);
+      calls.clear();
+      // 俾人搶走嘅舊 handle 嘅命令唔可以掂到而家播緊嗰劇。
+      await first.pause();
+      await first.seek(const Duration(seconds: 30));
+      await first.stop();
+      expect(calls, isEmpty);
+      // 舊 handle 重新 open 搶返 ownership 同事件流。
+      await first.open(
+        episode,
+        positionSeconds: 5,
+        play: true,
+        volume: 100,
+        rate: 1,
+      );
+      expect(first.isCurrent, isTrue);
+      expect(second.isCurrent, isFalse);
+      calls.clear();
+      await second.pause();
+      expect(calls, isEmpty);
+      // 唔係 latest 嘅 handle dispose 唔可以 stop 人哋嗰集。
+      await second.dispose();
+      expect(calls, isEmpty);
+      await first.dispose();
+      expect(calls, ['stop']);
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, null);
     });

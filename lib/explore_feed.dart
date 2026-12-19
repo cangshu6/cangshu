@@ -74,10 +74,22 @@ class ExploreFeed extends ChangeNotifier {
   final _filterGroups = <String, List<CatalogFilterGroup>>{};
   final _filterPicks = <String, Map<String, String>>{};
 
-  /// 篩選攞到空結果時的模組世代：空結果唔永久快取，模組更新
-  /// （世代加一）後下次入 tab 重試，唔使重開 App。
-  final _filterEmptyEpoch = <String, int>{};
-  final _filterLoading = <String>{};
+  /// 每個 tab 篩選 groups 係邊個模組世代攞嘅：groups（包括空
+  /// 結果）只喺同一世代內有效。模組更新（世代加一）後舊 groups
+  /// 即刻失效、下次入 tab 重攞，唔好鎖死舊版篩選組（新版加／
+  /// 刪／改組、或者 origin 變咗唔再支援篩選，都要跟到）。
+  final _filterEpoch = <String, int>{};
+
+  /// 在途篩選載入嘅 token（tab id → token）：舊載入完成嗰陣只
+  /// 可以清走自己個 token，唔可以清走切源／清快取之後新載入
+  /// 嘅標記，否則新載入會俾人當冇載入緊、重複發或者俾舊結果
+  /// 頂替。
+  final _filterLoading = <String, Object>{};
+
+  /// 篩選快取世代：切源／origin 變／重建 catalog 嗰陣加一，
+  /// 在途嘅舊載入完成時見到世代唔同就丟棄，唔好將舊源／舊
+  /// origin 嘅 groups 裝返入新狀態。
+  int _filterGeneration = 0;
   bool _disposed = false;
 
   SourceSite? get source => _catalog?.source;
@@ -116,8 +128,16 @@ class ExploreFeed extends ChangeNotifier {
     return tabs.isEmpty ? null : tabs.first;
   }
 
-  List<CatalogFilterGroup> filterGroupsIn(CatalogCategory tab) =>
-      _filterGroups[tab.id] ?? const [];
+  List<CatalogFilterGroup> filterGroupsIn(CatalogCategory tab) {
+    final catalog = _catalog;
+    if (catalog == null) return const [];
+    // 世代唔同即係手上 groups 係舊版模組嘅：唔顯示，等重攞到
+    // 新 groups 先出篩選列，唔好俾用戶揀舊版先有嘅選項。
+    if (_filterEpoch[tab.id] != repository.catalogEpoch(catalog.source.id)) {
+      return const [];
+    }
+    return _filterGroups[tab.id] ?? const [];
+  }
 
   Map<String, String> filterPicksIn(CatalogCategory tab) =>
       _filterPicks[tab.id] ?? const {};
@@ -145,26 +165,71 @@ class ExploreFeed extends ChangeNotifier {
 
   Future<void> _loadFilters(SourceCatalog catalog, CatalogCategory tab) async {
     if (!filterable(tab)) return;
-    final cached = _filterGroups[tab.id];
-    if (cached != null && cached.isNotEmpty) return;
-    // 空結果只喺同一模組世代內快取：模組更新（例如新版先有
-    // filters 申報、或者 origin 由 local 變 store）後重試。
+    // groups（包括空結果）只喺同一模組世代內快取：模組更新
+    // （新版先有 filters 申報、改咗篩選組、origin 由 local 變
+    // store 或者反過來）後一律重攞，唔鎖死舊 groups。
     final epoch = repository.catalogEpoch(catalog.source.id);
-    if (cached != null && _filterEmptyEpoch[tab.id] == epoch) return;
-    if (!_filterLoading.add(tab.id)) return;
+    if (_filterGroups.containsKey(tab.id) && _filterEpoch[tab.id] == epoch) {
+      return;
+    }
+    if (_filterLoading.containsKey(tab.id)) return;
+    final token = Object();
+    final generation = _filterGeneration;
+    _filterLoading[tab.id] = token;
     var groups = const <CatalogFilterGroup>[];
     try {
       groups = await catalog.filters(tab);
     } catch (_) {}
-    _filterLoading.remove(tab.id);
-    if (_disposed || catalog != _catalog) return;
+    if (identical(_filterLoading[tab.id], token)) {
+      _filterLoading.remove(tab.id);
+    }
+    if (_disposed || catalog != _catalog || generation != _filterGeneration) {
+      return;
+    }
+    // 分類喺載入途中消失咗（模組更新刪咗呢個 tab）：唔好將
+    // groups 裝返入去殘留。分類未載入完（tabs 仲係空）嗰陣
+    // 唔擋，reconcile 嗰陣會再清。
+    if (_categoriesLoaded && !tabs.any((entry) => entry.id == tab.id)) {
+      return;
+    }
+    if (repository.catalogEpoch(catalog.source.id) != epoch) {
+      // 載入途中模組更新咗：呢份 groups 已經係舊世代，丟棄重攞。
+      unawaited(_loadFilters(catalog, tab));
+      return;
+    }
     _filterGroups[tab.id] = groups;
-    if (groups.isEmpty) {
-      _filterEmptyEpoch[tab.id] = epoch;
-    } else {
-      _filterEmptyEpoch.remove(tab.id);
+    _filterEpoch[tab.id] = epoch;
+    // 舊選擇入面唔再存在嘅組／選項要清走：留低會將新版冇嘅
+    // 選項傳俾模組，結果唔知係篩選咗定冇。清走咗就重載 feed，
+    // 等畫面同而家嘅選擇一致。
+    final picks = _filterPicks[tab.id];
+    if (picks != null && picks.isNotEmpty) {
+      final valid = <String, Set<String>>{
+        for (final group in groups)
+          group.id: {for (final option in group.options) option.id},
+      };
+      final pruned = <String, String>{
+        for (final entry in picks.entries)
+          if (valid[entry.key]?.contains(entry.value) ?? false)
+            entry.key: entry.value,
+      };
+      if (pruned.length != picks.length) {
+        _filterPicks[tab.id] = pruned;
+        final feed = _feeds[tab.id];
+        if (feed != null) unawaited(feed.reload(force: true));
+      }
     }
     _notify();
+  }
+
+  /// 清走全部篩選快取同選擇，並作廢在途載入（切源／origin 變／
+  /// 重建 catalog 用）。
+  void _clearFilters() {
+    _filterGeneration++;
+    _filterGroups.clear();
+    _filterPicks.clear();
+    _filterEpoch.clear();
+    _filterLoading.clear();
   }
 
   int? rankOf(Drama drama) => rankIn(_tab, drama);
@@ -220,7 +285,12 @@ class ExploreFeed extends ChangeNotifier {
   }
 
   void select(String id) {
-    if (id == _tab.id) return;
+    if (id == _tab.id) {
+      // 撳返當前 tab：模組更新過就補攞篩選，唔好等切走再切返。
+      final catalog = _catalog;
+      if (catalog != null) unawaited(_loadFilters(catalog, _tab));
+      return;
+    }
     final tab = tabs.where((tab) => tab.id == id).firstOrNull;
     if (tab != null) _select(tab);
   }
@@ -242,6 +312,7 @@ class ExploreFeed extends ChangeNotifier {
     if (catalog.categories.isEmpty) {
       unawaited(_loadCategories(catalog, force: true));
     }
+    unawaited(_loadFilters(catalog, _tab));
     await _feed?.reload(force: true);
   }
 
@@ -373,9 +444,7 @@ class ExploreFeed extends ChangeNotifier {
         !becameAvailable &&
         fresh.origin != catalog.source.origin) {
       catalog.refreshSource(fresh);
-      _filterGroups.clear();
-      _filterPicks.clear();
-      _filterEmptyEpoch.clear();
+      _clearFilters();
       for (final tab in tabs) {
         unawaited(_loadFilters(catalog, tab));
       }
@@ -388,6 +457,7 @@ class ExploreFeed extends ChangeNotifier {
     if (!fresh.available) return;
     _sourcePending = false;
     _pendingTimer?.cancel();
+    _clearFilters();
     final rebuilt = _catalog = SourceCatalog(repository, fresh);
     _categoriesLoaded = false;
     _categoriesError = '';
@@ -424,13 +494,23 @@ class ExploreFeed extends ChangeNotifier {
 
   void _reconcileTabs(SourceCatalog catalog) {
     final valid = {for (final tab in tabs) tab.id};
-    for (final id in _feeds.keys.toList()) {
+    // 連冇建立過 feed 嘅 tab 都要清：淨清 _feeds 入面嘅 id，
+    // 已消失分類嘅 groups／選擇會殘留，分類之後返嚟就用返
+    // 舊嗰份。
+    final known = <String>{
+      ..._feeds.keys,
+      ..._filterGroups.keys,
+      ..._filterPicks.keys,
+      ..._filterEpoch.keys,
+    };
+    for (final id in known) {
       if (valid.contains(id)) continue;
       _feeds.remove(id)?.dispose();
       _rankings.remove(id);
       _filterGroups.remove(id);
       _filterPicks.remove(id);
-      _filterEmptyEpoch.remove(id);
+      _filterEpoch.remove(id);
+      _filterLoading.remove(id);
     }
     if (!valid.contains(_tab.id)) {
       final fallback = _defaultTab(catalog);
@@ -440,6 +520,11 @@ class ExploreFeed extends ChangeNotifier {
         _tab = noCategoryTab;
         _feed = null;
       }
+    } else {
+      // 分類重載完（模組更新／重建 catalog）：當前 tab 嘅篩選
+      // 可能已經失效或者俾清走咗，補攞一次（世代未變嗰陣
+      // _loadFilters 自己會跳過，唔會重複發請求）。
+      unawaited(_loadFilters(catalog, _tab));
     }
   }
 
@@ -583,10 +668,7 @@ class ExploreFeed extends ChangeNotifier {
     }
     _feeds.clear();
     _rankings.clear();
-    _filterGroups.clear();
-    _filterPicks.clear();
-    _filterEmptyEpoch.clear();
-    _filterLoading.clear();
+    _clearFilters();
     _feed = null;
   }
 

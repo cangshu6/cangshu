@@ -112,46 +112,53 @@ type LibraryDrama struct {
 	// Peers 为旧版跨源聚合搜索的合并字段（其它站源的同一部剧）。
 	// 现跨源结果平铺返回、不再合并，此字段恒空，仅保留兼容旧快照。
 	Peers []LibraryDrama `json:"peers,omitempty"`
+	// ActorNames 是模組喺目錄／搜尋項目 cast 申報嘅演員名，只供
+	// 搜尋關鍵字過濾比對（按演員名搜尋唔好誤殺），唔序列化俾
+	// 前端、唔入快取：詳情頁演員顯示行 detail 嘅 cast 通路。
+	ActorNames []string `json:"-"`
 }
 
 type nativeInput struct {
-	SystemProxy     nativeSystemProxy         `json:"systemProxy"`
-	Settings        nativeResourceSettings    `json:"settings"`
-	JobIDs          []string                  `json:"jobIds"`
-	PlaybackSession string                    `json:"playbackSession"`
-	StartMS         int64                     `json:"startMs"`
-	DurationMS      int64                     `json:"durationMs"`
-	Board           string                    `json:"board"`
-	Entries         []nativeDownloadEpisode   `json:"entries"`
-	JobID           string                    `json:"jobId"`
-	UploadID        string                    `json:"uploadId"`
-	Command         string                    `json:"command"`
-	Action          string                    `json:"action"`
-	Directory       string                    `json:"directory"`
-	Cache           string                    `json:"cache"`
-	Downloads       string                    `json:"downloads"`
-	Source          string                    `json:"source"`
-	Page            int                       `json:"page"`
-	Query           string                    `json:"query"`
-	Category        string                    `json:"category"`
-	Filters         map[string]string         `json:"filters"`
-	Drama           LibraryDrama              `json:"drama"`
-	Chapter         Chapter                   `json:"chapter"`
-	Index           int                       `json:"index"`
-	Quality         int                       `json:"quality"`
-	Session         string                    `json:"session"`
-	Sequence        int64                     `json:"sequence"`
-	Force           bool                      `json:"force"`
-	Bundled         bool                      `json:"bundled"`
-	Version         string                    `json:"version"`
-	Since           string                    `json:"since"`
-	Account         json.RawMessage           `json:"account"`
-	ModuleSettings  map[string]map[string]any `json:"moduleSettings"`
-	Kind            string                    `json:"kind"`
-	Device          string                    `json:"device"`
-	File            string                    `json:"file"`
-	URL             string                    `json:"url"`
-	Token           string                    `json:"token"`
+	SystemProxy     nativeSystemProxy       `json:"systemProxy"`
+	Settings        nativeResourceSettings  `json:"settings"`
+	JobIDs          []string                `json:"jobIds"`
+	PlaybackSession string                  `json:"playbackSession"`
+	StartMS         int64                   `json:"startMs"`
+	DurationMS      int64                   `json:"durationMs"`
+	Board           string                  `json:"board"`
+	Entries         []nativeDownloadEpisode `json:"entries"`
+	JobID           string                  `json:"jobId"`
+	UploadID        string                  `json:"uploadId"`
+	Command         string                  `json:"command"`
+	Action          string                  `json:"action"`
+	Directory       string                  `json:"directory"`
+	Cache           string                  `json:"cache"`
+	Downloads       string                  `json:"downloads"`
+	Source          string                  `json:"source"`
+	Page            int                     `json:"page"`
+	Query           string                  `json:"query"`
+	// TagSearch 是標籤入口搜尋：查詢詞係標籤名，結果係包含該標籤
+	// 嘅作品，標題未必含標籤名，唔套關鍵字過濾。
+	TagSearch      bool                      `json:"tagSearch"`
+	Category       string                    `json:"category"`
+	Filters        map[string]string         `json:"filters"`
+	Drama          LibraryDrama              `json:"drama"`
+	Chapter        Chapter                   `json:"chapter"`
+	Index          int                       `json:"index"`
+	Quality        int                       `json:"quality"`
+	Session        string                    `json:"session"`
+	Sequence       int64                     `json:"sequence"`
+	Force          bool                      `json:"force"`
+	Bundled        bool                      `json:"bundled"`
+	Version        string                    `json:"version"`
+	Since          string                    `json:"since"`
+	Account        json.RawMessage           `json:"account"`
+	ModuleSettings map[string]map[string]any `json:"moduleSettings"`
+	Kind           string                    `json:"kind"`
+	Device         string                    `json:"device"`
+	File           string                    `json:"file"`
+	URL            string                    `json:"url"`
+	Token          string                    `json:"token"`
 	// Origin 是 installModule 動作的安裝來源（store/builtin/local），
 	// 由 Dart 按安裝路徑傳入，核心寫入模組目錄 sidecar。
 	Origin string `json:"origin"`
@@ -328,9 +335,29 @@ func NativeNormalize(drama Drama) LibraryDrama {
 		Comic:    drama.Comic || NormalizeContentKind(drama.Kind) == "comic" || NormalizeContentKind(drama.Kind) == "image",
 		Novel:    drama.Novel || NormalizeContentKind(drama.Kind) == "novel",
 		SeriesID: drama.SeriesID, SeriesTitle: drama.SeriesTitle,
+		ActorNames: nativeActorNames(drama.Cast),
 		Images:     NativeImages(drama.Images),
 		TrailerURL: NativeTrailerURL(drama.TrailerURL),
 		Diagnostic: NativeDiagnostic(drama.Diagnostic)}
+}
+
+// nativeActorNames 抽 cast 嘅演員名（去空白、去重、上限 30），
+// 供搜尋關鍵字過濾用。模組搜尋項目唔帶 cast 就係空，行為照舊。
+func nativeActorNames(cast []CastMember) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, member := range cast {
+		name := strings.TrimSpace(member.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+		if len(out) >= 30 {
+			break
+		}
+	}
+	return out
 }
 
 // NativeBadges 清洗模組申報的版本標籤：去空白、去重、每項上限
@@ -801,11 +828,16 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		return nativeCatalogResult{}, errors.New("内容分类无效")
 	}
 	filters := nativeCleanFilters(input.Filters)
-	// 篩選功能只支援商店/內置模組：本機側載模組的篩選選擇一律
-	// 忽略，行返無篩選的舊行為（唔傳第三參數俾模組）。但 folder
-	// 係文件夾導航鍵（唔係用戶篩選選擇），要保留——否則本地
-	// 側載測試文件夾鑽入會靜默跌回根目錄。
+	// 篩選功能只支援商店/內置模組：本機側載模組唔傳篩選選擇俾
+	// 模組。但 folder 係文件夾導航鍵（唔係用戶篩選選擇），要
+	// 保留——否則本地側載測試文件夾鑽入會靜默跌回根目錄。
+	// 用戶真係揀咗篩選而呢度唔容許（例如前端同核心對 origin
+	// 認知唔一致、或者舊選擇殘留）：回錯提示，唔好靜默出無
+	// 篩選結果冒充已篩選。
 	if !engine.moduleFiltersAllowed(ctx, source) {
+		if nativeHasFilterPicks(filters) {
+			return nativeCatalogResult{}, errFiltersUnsupported
+		}
 		filters = nativeKeepFolderFilter(filters)
 	}
 	cacheKey := nativeCatalogKey(source, category)
@@ -833,6 +865,12 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []LibraryDrama{}, Page: page}
 	registered, hasProvider := d.provider(source)
+	// 用戶揀咗篩選但 provider 唔收選擇：回錯提示，唔好靜默跌回
+	// 無篩選搜尋／目錄冒充已篩選（以前三條分支都係咁跌）。
+	if hasProvider && nativeHasFilterPicks(filters) &&
+		!nativeProviderSupportsFilters(registered, query != "") {
+		return result, errFiltersUnsupported
+	}
 	if searcher, ok := providerAs[WarningSearcher](registered); ok && query != "" {
 		var items []Drama
 		var more bool
@@ -840,8 +878,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		var err error
 		// A filtered search is a different query from the unfiltered one:
 		// the module is asked with the picks. Providers without the
-		// filtered capability silently fall back to the plain search,
-		// exactly like the catalog path.
+		// filtered capability never reach here with picks: the guard
+		// above returns errFiltersUnsupported instead of silently
+		// falling back to the plain search.
 		if len(filters) > 0 {
 			if filtered, ok := registered.(FilteredWarningSearcher); ok {
 				items, more, warning, err = filtered.SearchWithWarningFiltered(
@@ -870,7 +909,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		for _, drama := range items {
 			result.Items = append(result.Items, NativeNormalize(drama))
 		}
-		result.Items = engine.nativeFilterSearchKeywords(result.Items, query)
+		result.Items = engine.nativeMaybeFilterSearchKeywords(result.Items, query, input.TagSearch)
 		result.Warning, result.HasMore = warning, more
 		return result, nil
 	}
@@ -898,7 +937,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		for _, drama := range items {
 			result.Items = append(result.Items, NativeNormalize(drama))
 		}
-		result.Items = engine.nativeFilterSearchKeywords(result.Items, query)
+		result.Items = engine.nativeMaybeFilterSearchKeywords(result.Items, query, input.TagSearch)
 		result.HasMore = more
 		return result, nil
 	}
@@ -908,7 +947,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		engine.mu.Unlock()
 		tokens := nativeSearchKeywordTokens(query)
 		for _, item := range items {
-			text := NativeSearchText(nativeZhCanonical(item.Title + " " + item.Description + " " + item.Remark + " " + item.Badge + " " + strings.Join(item.Tags, " ")))
+			text := NativeSearchText(nativeZhCanonical(item.Title + " " + item.Description + " " + item.Remark + " " + item.Badge + " " + strings.Join(item.Tags, " ") + " " + item.Category + " " + strings.Join(item.ActorNames, " ")))
 			matches := true
 			for _, token := range tokens {
 				matches = matches && strings.Contains(text, token)

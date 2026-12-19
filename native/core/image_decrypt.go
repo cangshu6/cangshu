@@ -549,10 +549,31 @@ func decryptAESImage(data []byte, decrypt *ImageDecrypt) ([]byte, bool) {
 // 先驗證會喺解密之前就俾人擋走，申報咗都永遠 load 唔到。
 // 明文圖 applyImageDecrypt 認到檔頭唔郁，proxy 已解密嗰啲
 // 照出；解密後再行 nativeDecodeCover 同檔頭驗證。
+//
+// 解密失敗 fallback 三條路統一：唔回壞圖、唔入快取（caller
+// 見 valid=false 報錯出 placeholder／頁圖錯誤），原圖保留
+// 俾內置方案再試。AES 解唔出一向回原數據，nativeDecodeCover
+// 有第二次機會；XOR 係原地改寫，key 唔啱會將原圖改爛，
+// 內置方案連試都冇得試——所以 XOR 之前留一份原圖，解密
+// 結果唔係圖片就用原圖行 nativeDecodeCover，都唔得就回
+// 原圖加 valid=false，唔回 XOR 出嚟嘅垃圾。
 func decodeDownloadedImage(data []byte, decrypt *ImageDecrypt) ([]byte, bool) {
+	var original []byte
+	if decrypt != nil && decrypt.Algorithm == "xor" {
+		original = append([]byte(nil), data...)
+	}
 	data = applyImageDecrypt(data, decrypt)
 	data = nativeDecodeCover(data)
-	return data, nativeIsCoverImage(data)
+	if nativeIsCoverImage(data) {
+		return data, true
+	}
+	if original != nil {
+		if fallback := nativeDecodeCover(original); nativeIsCoverImage(fallback) {
+			return fallback, true
+		}
+		return original, false
+	}
+	return data, false
 }
 
 // imageDecryptForSource 按來源 id 查已登記模組申報；冇申報回 nil。

@@ -137,6 +137,7 @@ class FakeRepository extends AppRepository {
   final filterRequests = <String>[];
   final cachedPages = <String, CatalogPage>{};
   final catalogRequests = <String>[];
+  final catalogTagSearches = <bool>[];
   final catalogLanes = <String>[];
   final rankingRequests = <String>[];
   final recommendRequests = <({bool more, bool force})>[];
@@ -260,8 +261,10 @@ class FakeRepository extends AppRepository {
     String lane = '',
     bool force = false,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   }) async {
     catalogLanes.add(lane);
+    catalogTagSearches.add(tagSearch);
     catalogRequests.add('$source|$category|$query|$page${force ? '!' : ''}');
     if (failure.isNotEmpty) throw AppFailure(failure);
     return pageFor(source, category, query, page);

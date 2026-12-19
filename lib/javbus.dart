@@ -1537,6 +1537,9 @@ ActressFollow applyActressCheck(
   required int nowMs,
 }) {
   final current = currentSlugs.where((slug) => slug.isNotEmpty).toSet();
+  // 空頁（限流／登入牆解析出空列表）唔可以當基準完成：之後
+  // 真列表返嚟成版都變「新作」假角標。原樣返，下一輪再試。
+  if (current.isEmpty) return follow;
   if (!follow.baselineDone) {
     return follow.copyWith(
       knownSlugs: {...follow.knownSlugs, ...current},

@@ -290,7 +290,7 @@ class ModuleStore {
 bool isNewerModuleVersion(String latest, String installed) {
   List<int>? parse(String version) {
     final parts = version.split('.').map(int.tryParse).toList();
-    return parts.length == 3 && !parts.contains(null)
+    return parts.length == 3 && parts.every((part) => part != null && part >= 0)
         ? parts.cast<int>()
         : null;
   }

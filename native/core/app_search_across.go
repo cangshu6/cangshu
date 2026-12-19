@@ -26,8 +26,8 @@ import (
 // 单源搜索的每一步最长耗时：整轮搜索由会话自己的 ctx 兜底，这里再压一层，
 // 避免个别站源卡死拖住整轮的 finished 判定。
 const (
-	searchAllTimeout          = 12 * time.Second
-	nativeSearchSessionTTL    = 5 * time.Minute
+	searchAllTimeout       = 12 * time.Second
+	nativeSearchSessionTTL = 5 * time.Minute
 )
 
 // errSearchUnsupported 标记「站源没有在线搜索接口」。
@@ -70,7 +70,7 @@ func nativeSearchSourceLabel(source string) string {
 // nativeSearchSource 对单个站源执行在线搜索。
 // 只走站源自身的搜索接口（带警告的搜索优先，其次普通搜索，与单源搜索同口径）；
 // 不支持在线搜索的站源直接返回 errSearchUnsupported，由调用方静默跳过。
-func (engine *nativeEngine) nativeSearchSource(ctx context.Context, source, query string, page int) (nativeCatalogResult, error) {
+func (engine *nativeEngine) nativeSearchSource(ctx context.Context, source, query string, page int, tagSearch bool) (nativeCatalogResult, error) {
 	source = canonicalProviderSource(source)
 	result := nativeCatalogResult{Items: []LibraryDrama{}, Page: page}
 	query = strings.TrimSpace(query)
@@ -106,7 +106,7 @@ func (engine *nativeEngine) nativeSearchSource(ctx context.Context, source, quer
 		}
 		result.Items = append(result.Items, NativeNormalize(drama))
 	}
-	result.Items = engine.nativeFilterSearchKeywords(result.Items, query)
+	result.Items = engine.nativeMaybeFilterSearchKeywords(result.Items, query, tagSearch)
 	result.HasMore = more
 	return result, nil
 }
@@ -302,7 +302,7 @@ func (engine *nativeEngine) nativeSearchStart(input nativeInput) (nativeSearchAc
 			}()
 			sourceCtx, sourceCancel := context.WithTimeout(ctx, searchAllTimeout)
 			defer sourceCancel()
-			found, err := engine.nativeSearchSource(sourceCtx, source, query, page)
+			found, err := engine.nativeSearchSource(sourceCtx, source, query, page, input.TagSearch)
 			session.finish(source, found.Items, err)
 		}(source)
 	}

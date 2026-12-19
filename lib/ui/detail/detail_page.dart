@@ -385,19 +385,27 @@ class _DetailPageState extends State<DetailPage> {
     super.dispose();
   }
 
-  bool get _image => detailUsesImageViewer(widget.drama);
+  // 類型路由用合併後嘅 drama：入口項目可能冇逐件 kind（搜尋／
+  // 追劇／歷史入嚟），detail() 回傳先明示 comic/novel；淨睇
+  // widget.drama 會俾站源級 image 申報蓋過明示類型，開錯閱讀器。
+  // 合併規則保留入口明示 kind（detail 冇申報時唔丟失）。
+  Drama get _routingDrama => _details?.drama ?? widget.drama;
+
+  bool get _image => detailUsesImageViewer(_routingDrama);
 
   // _comic 喺詳情頁代表「逐頁圖片內容」嘅共用閘門（唔自動播放、
   // 唔預開播放器、經 _read 入閱讀介面）；_image 再分流去專用
   // 圖片檢視器，其餘先係漫畫閱讀器。
   bool get _comic =>
       _image ||
-      widget.drama.isComicKind ||
-      (widget.drama.kind.isEmpty && SourceSite.byId(widget.drama.source).comic);
+      _routingDrama.isComicKind ||
+      (_routingDrama.kind.isEmpty &&
+          SourceSite.byId(_routingDrama.source).comic);
 
   bool get _novel =>
-      widget.drama.isNovelKind ||
-      (widget.drama.kind.isEmpty && SourceSite.byId(widget.drama.source).novel);
+      _routingDrama.isNovelKind ||
+      (_routingDrama.kind.isEmpty &&
+          SourceSite.byId(_routingDrama.source).novel);
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -911,6 +919,7 @@ class _DetailPageState extends State<DetailPage> {
         source: site,
         query: query,
         scoped: true,
+        tagSearch: true,
       ),
     );
   }
@@ -1240,7 +1249,7 @@ class _DetailPageState extends State<DetailPage> {
                       FocusRing(
                         radius: m.button / 2,
                         child: IconButton.filledTonal(
-                          tooltip: zh('下载选${widget.drama.episodeUnit}'),
+                          tooltip: zh('下载选${_routingDrama.episodeUnit}'),
                           onPressed: _ready ? _download : null,
                           style: IconButton.styleFrom(
                             minimumSize: Size.square(m.button),
@@ -1836,7 +1845,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
       icon: const Icon(Icons.download_rounded),
-      label: Text(zh('下载选${widget.drama.episodeUnit}')),
+      label: Text(zh('下载选${_routingDrama.episodeUnit}')),
     ),
   );
 
@@ -2187,7 +2196,12 @@ class _DetailPageState extends State<DetailPage> {
     return widget.store.sources
         .where(
           (site) =>
-              (site.shortDrama || site.hasShortDrama) && site.onlineSearch,
+              (site.shortDrama || site.hasShortDrama) &&
+              site.onlineSearch &&
+              // 綠色模式唔查唔列成人源：store.sources 本身
+              // 冇做綠色過濾（搜尋選擇器另有過濾），呢度要自己擋，
+              // 否則非成人短劇嘅 ⇄ 會列出成人模組結果。
+              widget.store.recordSourceVisible(site.id),
         )
         .toList();
   }
@@ -2319,8 +2333,8 @@ class _DetailPageState extends State<DetailPage> {
       final snapshot = await SameTitleFinder().find(
         title: title,
         sources: sources,
-        search: (sourceId, query) =>
-            repository.catalog(sourceId, query: query, page: 1),
+        search: (sourceId, query, page) =>
+            repository.catalog(sourceId, query: query, page: page),
         // 目前模組唔查唔列自己；快取覆蓋記低查過邊啲源，唔同
         // 模組入去只補查未覆蓋嗰源，見到同一批其餘結果。
         excludeSourceId: drama.source,

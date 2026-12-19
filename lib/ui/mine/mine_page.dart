@@ -6,6 +6,7 @@ import '../../merge_queue.dart';
 import '../../download_overview.dart';
 import '../../javbus.dart';
 import '../../local_store.dart';
+import '../../maccms_sources.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../downloads/downloads_page.dart';
@@ -95,7 +96,9 @@ class MinePage extends StatelessWidget {
 
     add(
       StowableTab.maccms,
-      available: store.syncState.paired,
+      // 同 shell 一致：綠色模式剔晒限制級源冇源可用就唔出入口。
+      available:
+          store.syncState.paired && macCmsVisibleSourceIds(store).isNotEmpty,
       icon: Icons.video_library_outlined,
       title: '影视库',
       onTap: () => onOpenTab(AppTab.maccms),

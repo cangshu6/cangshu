@@ -158,7 +158,7 @@ void main() {
 
     setUp(SameTitleFinder.clearCache);
 
-    Future<CatalogPage> searchFake(String sourceId, String query) async {
+    Future<CatalogPage> searchFake(String sourceId, String query, int page) async {
       if (sourceId == 'mod-a') {
         return CatalogPage([
           const Drama(id: 'mod-a:1', source: 'mod-a', title: '总裁的替身娇妻'),
@@ -171,9 +171,9 @@ void main() {
     test('names stream first, counts filled lazily on demand', () async {
       var searches = 0;
       var details = 0;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         searches++;
-        return searchFake(sourceId, query);
+        return searchFake(sourceId, query, page);
       }
 
       Future<DramaDetail> detail(Drama drama, {bool force = false}) async {
@@ -276,7 +276,7 @@ void main() {
     });
 
     test('search episodes never stand in when detail fails', () async {
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         return CatalogPage([
           const Drama(
             id: 'mod-a:1',
@@ -336,7 +336,7 @@ void main() {
       );
       var searches = 0;
       final seenQueries = <String>{};
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         searches++;
         seenQueries.add(query);
         return CatalogPage([
@@ -372,7 +372,7 @@ void main() {
 
     test('newly installed source is topped up, not a full refetch', () async {
       var searches = 0;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         searches++;
         return CatalogPage([
           Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
@@ -402,7 +402,7 @@ void main() {
 
     test('removed source is filtered out of a cached result', () async {
       var searches = 0;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         searches++;
         return CatalogPage([
           Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
@@ -436,7 +436,7 @@ void main() {
           shortDrama: true,
           pagedSearch: true,
         );
-        Future<CatalogPage> search(String sourceId, String query) async {
+        Future<CatalogPage> search(String sourceId, String query, int page) async {
           final delay = sourceId == 'mod-a'
               ? 10
               : sourceId == 'mod-b'
@@ -479,7 +479,7 @@ void main() {
       var running = 0;
       var maxRunning = 0;
       var searched = 0;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         running++;
         maxRunning = running > maxRunning ? running : maxRunning;
         searched++;
@@ -504,7 +504,7 @@ void main() {
       var callsA = 0;
       var callsB = 0;
       var bSlow = true;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         if (sourceId == 'mod-a') {
           callsA++;
           return CatalogPage([
@@ -600,7 +600,7 @@ void main() {
               pagedSearch: true,
             ),
         ];
-        Future<CatalogPage> search(String sourceId, String query) async {
+        Future<CatalogPage> search(String sourceId, String query, int page) async {
           return CatalogPage([
             Drama(id: '$sourceId:1', source: sourceId, title: '总裁的替身娇妻'),
           ]);
@@ -657,7 +657,7 @@ void main() {
 
     test('counts filled before a top-up survive it', () async {
       var bSlow = true;
-      Future<CatalogPage> search(String sourceId, String query) async {
+      Future<CatalogPage> search(String sourceId, String query, int page) async {
         if (sourceId == 'mod-a') {
           return CatalogPage([
             const Drama(id: 'mod-a:1', source: 'mod-a', title: '总裁的替身娇妻'),
@@ -743,6 +743,145 @@ void main() {
       expect(expired.isStale, isTrue);
       expect(SameTitleSnapshot.fromCacheJson({'at': 'x'}), isNull);
       expect(SameTitleSnapshot.fromCacheJson(null), isNull);
+    });
+  });
+  group('SameTitleFinder multi-page search', () {
+    const source = SourceSite(
+      'mod-paged',
+      '分頁站',
+      '',
+      shortDrama: true,
+      pagedSearch: true,
+    );
+    setUp(SameTitleFinder.clearCache);
+
+    test('match on the second page is found', () async {
+      final pages = <int>[];
+      final result = await SameTitleFinder().find(
+        title: '总裁的替身娇妻',
+        sources: [source],
+        search: (sourceId, query, page) async {
+          pages.add(page);
+          if (page == 1) {
+            return CatalogPage(
+              [
+                const Drama(
+                  id: 'mod-paged:other',
+                  source: 'mod-paged',
+                  title: '别的剧',
+                ),
+              ],
+              hasMore: true,
+              page: page,
+            );
+          }
+          return CatalogPage(
+            [
+              const Drama(
+                id: 'mod-paged:hit',
+                source: 'mod-paged',
+                title: '总裁的替身娇妻',
+              ),
+            ],
+            hasMore: true,
+            page: page,
+          );
+        },
+      );
+      expect(pages, [1, 2]);
+      expect(result.matches.single.drama.id, 'mod-paged:hit');
+    });
+
+    test('page search stops at the cap when nothing matches', () async {
+      final pages = <int>[];
+      final result = await SameTitleFinder().find(
+        title: '总裁的替身娇妻',
+        sources: [source],
+        search: (sourceId, query, page) async {
+          pages.add(page);
+          return CatalogPage(
+            [
+              Drama(
+                id: 'mod-paged:$page',
+                source: 'mod-paged',
+                title: '别的剧$page',
+              ),
+            ],
+            hasMore: true,
+            page: page,
+          );
+        },
+      );
+      expect(pages, [1, 2, 3]);
+      expect(pages.length, sameTitleMaxSearchPages);
+      expect(result.matches, isEmpty);
+      expect(result.complete, isTrue);
+    });
+
+    test('exact match on page one does not fetch more pages', () async {
+      final pages = <int>[];
+      await SameTitleFinder().find(
+        title: '总裁的替身娇妻',
+        sources: [source],
+        search: (sourceId, query, page) async {
+          pages.add(page);
+          return CatalogPage(
+            [
+              const Drama(
+                id: 'mod-paged:hit',
+                source: 'mod-paged',
+                title: '总裁的替身娇妻',
+              ),
+            ],
+            hasMore: true,
+            page: page,
+          );
+        },
+      );
+      expect(pages, [1]);
+    });
+  });
+  group('collectSameTitleHits', () {
+    test('finds a hit beyond page one and caps pages', () async {
+      final pages = <int>[];
+      final found = await collectSameTitleHits(
+        fetch: (page) async {
+          pages.add(page);
+          return CatalogPage(
+            [
+              Drama(
+                id: 'mod:$page',
+                source: 'mod',
+                title: page == 3 ? '目标剧' : '别的剧$page',
+              ),
+            ],
+            hasMore: true,
+            page: page,
+          );
+        },
+        matches: (drama) => drama.title == '目标剧',
+        pagedSearch: true,
+      );
+      expect(pages, [1, 2, 3]);
+      expect(found.hits.single.id, 'mod:3');
+      expect(found.complete, isTrue);
+    });
+
+    test('later page failure keeps hits but marks incomplete', () async {
+      final found = await collectSameTitleHits(
+        fetch: (page) async {
+          if (page > 1) throw StateError('boom');
+          return CatalogPage(
+            [const Drama(id: 'mod:1', source: 'mod', title: '别的剧')],
+            hasMore: true,
+            page: page,
+          );
+        },
+        matches: (drama) => drama.title == '目标剧',
+        pagedSearch: true,
+      );
+      expect(found.hits, isEmpty);
+      expect(found.complete, isFalse);
     });
   });
 }

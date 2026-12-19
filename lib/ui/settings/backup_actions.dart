@@ -92,7 +92,7 @@ Future<String?> exportRecoveryFile(LocalStore store) async {
     bytes: Uint8List.fromList(utf8.encode(content)),
     mimeType: 'application/json',
   );
-  return saved == null ? null : '原始配置已保存';
+  return saved == null ? null : zh('原始配置已保存');
 }
 
 Future<bool?> _confirm(
@@ -111,7 +111,7 @@ Future<bool?> _confirm(
         child: TextButton(
           autofocus: true,
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('取消'),
+          child: Text(zh('取消')),
         ),
       ),
       FocusRing(

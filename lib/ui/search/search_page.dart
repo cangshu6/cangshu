@@ -46,6 +46,72 @@ List<SourceSite> searchPickerSources({
   return [if (!listed.any((site) => site.id == current.id)) current, ...listed];
 }
 
+/// 單源搜尋篩選 groups 嘅載入狀態：按 catalog 身份＋模組世代
+/// 管理，唔好切源 race。
+///
+/// 舊做法係一個全域 `_filterLoading` bool：源 A 載入緊嗰陣切去
+/// 源 B，B 嘅載入俾 bool 擋走；A 完成後結果因 catalog 唔同被
+/// 丟棄，但冇人再幫 B 載入，B 嘅篩選列就咁消失到下次提交。
+/// 呢度載入標記綁住 catalog＋epoch：切源後新源照樣可以載入，
+/// 舊源結果完成嗰陣唔會裝入新源、亦唔會清走新源嘅載入標記。
+/// 模組更新（epoch 加一）後舊 groups 失效，下次提交重攞。
+class SearchFilterState {
+  List<CatalogFilterGroup>? _groups;
+  int? _epoch;
+  Object? _loadingToken;
+  Object? _loadingKey;
+
+  List<CatalogFilterGroup>? get groups => _groups;
+
+  /// 切源嗰陣清走 groups。唔清載入標記：在途載入完成時會因
+  /// catalog 身份唔同被丟棄，標記由佢自己清。
+  void reset() {
+    _groups = null;
+    _epoch = null;
+  }
+
+  /// 世代變咗就即刻收起舊 groups（唔好載入期間仲俾用戶揀舊
+  /// 版選項）。回 true 表示清走咗嘢、呼叫方要 setState。
+  bool invalidateIfEpochChanged(int epoch) {
+    if (_groups == null || _epoch == epoch) return false;
+    reset();
+    return true;
+  }
+
+  /// 載入 [catalog] 喺 [epoch] 嘅 groups。回 true 表示裝入咗
+  /// 新 groups（呼叫方 setState）；false 表示已有同世代 groups、
+  /// 同一載入進行中、或者完成時已經切咗源／世代變咗而丟棄。
+  Future<bool> load({
+    required Object catalog,
+    required int epoch,
+    required bool Function() isCurrent,
+    required Future<List<CatalogFilterGroup>> Function() fetch,
+  }) async {
+    if (_groups != null && _epoch == epoch) return false;
+    final key = (catalog, epoch);
+    if (_loadingKey == key) return false;
+    final token = Object();
+    _loadingToken = token;
+    _loadingKey = key;
+    List<CatalogFilterGroup> groups;
+    try {
+      groups = await fetch();
+    } catch (_) {
+      // No groups: the bar simply stays hidden, like on catalog tabs
+      // for modules without a filters export.
+      groups = const [];
+    }
+    if (identical(_loadingToken, token)) {
+      _loadingToken = null;
+      _loadingKey = null;
+    }
+    if (!isCurrent()) return false;
+    _groups = groups;
+    _epoch = epoch;
+    return true;
+  }
+}
+
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
@@ -53,6 +119,7 @@ class SearchPage extends StatefulWidget {
     required this.source,
     this.query = '',
     this.scoped = false,
+    this.tagSearch = false,
   });
   final LocalStore store;
   final SourceSite source;
@@ -62,6 +129,11 @@ class SearchPage extends StatefulWidget {
   /// 開頁只勾選 [source] 一個站源，唔跟全域持久化選擇；
   /// 會話內改勾選亦唔寫返全域設定，離開即棄。
   final bool scoped;
+
+  /// 標籤入口搜尋（詳情標籤、收藏標籤）：查詢詞係標籤名，要嘅係
+  /// 包含該標籤嘅結果，唔套關鍵字過濾。用戶自己打字再搜就變返
+  /// 普通搜尋，照舊過濾。
+  final bool tagSearch;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -89,15 +161,17 @@ class _SearchPageState extends State<SearchPage> {
   int _generation = 0;
   int _pollFailures = 0;
   String _submitted = '';
+  bool _tagSearch = false;
   List<String> _suggestions = const [];
   Timer? _debounce;
   int _suggestion = 0;
   final _shownSuggestions = <Object>{};
   // Search filter groups are per source, not per query: loaded once for
-  // the source, while picks reset on every new submission.
-  List<CatalogFilterGroup>? _filterGroups;
+  // the source (per module epoch), while picks reset on every new
+  // submission. Loading state lives in SearchFilterState so a source
+  // switch mid-flight cannot strand the new source without groups.
+  final _filters = SearchFilterState();
   Map<String, String> _filterPicks = {};
-  bool _filterLoading = false;
   bool _ready = false;
 
   @override
@@ -127,7 +201,9 @@ class _SearchPageState extends State<SearchPage> {
               if (_pickerSources.any((site) => site.id == id)) id,
           };
     if (_picked.length == 1) _adoptSingle(_picked.single);
-    if (widget.query.trim().isNotEmpty) _submit(widget.query);
+    if (widget.query.trim().isNotEmpty) {
+      _submit(widget.query, tagSearch: widget.tagSearch);
+    }
   }
 
   void _storeChanged() {
@@ -172,8 +248,9 @@ class _SearchPageState extends State<SearchPage> {
         );
     } catch (failure) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(zh('$failure'))));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(zh('$failure'))));
     }
   }
 
@@ -195,9 +272,10 @@ class _SearchPageState extends State<SearchPage> {
     },
   );
 
-  void _submit(String text) {
+  void _submit(String text, {bool tagSearch = false}) {
     final query = text.trim();
     if (query.isEmpty) return;
+    _tagSearch = tagSearch;
     _controller.text = query;
     _focus.unfocus();
     _debounce?.cancel();
@@ -205,14 +283,18 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
     _filterPicks = {};
     if (!_single) {
-      _startCross(query);
+      _startCross(query, tagSearch: tagSearch);
       return;
     }
     _resetCross();
     _results?.dispose();
     final results = _results = DramaFeed(
-      load: (page, _) =>
-          _catalog.search(query, page: page, filters: _filterPicks),
+      load: (page, _) => _catalog.search(
+        query,
+        page: page,
+        filters: _filterPicks,
+        tagSearch: tagSearch,
+      ),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
     unawaited(_loadSearchFilters());
@@ -224,7 +306,7 @@ class _SearchPageState extends State<SearchPage> {
 
   // ---- 全部源：启动 + 轮询增量结果 ----
 
-  void _startCross(String query) {
+  void _startCross(String query, {bool tagSearch = false}) {
     _results?.dispose();
     _results = null;
     final generation = ++_generation;
@@ -249,7 +331,11 @@ class _SearchPageState extends State<SearchPage> {
     }
     unawaited(() async {
       try {
-        final result = await _repository.searchStart(sources, query);
+        final result = await _repository.searchStart(
+          sources,
+          query,
+          tagSearch: tagSearch,
+        );
         if (!mounted || generation != _generation) {
           unawaited(_repository.searchCancel(result.id));
           return;
@@ -351,7 +437,7 @@ class _SearchPageState extends State<SearchPage> {
     if (site.id == _source.id) return;
     _source = site;
     _catalog = SourceCatalog(_repository, site);
-    _filterGroups = null;
+    _filters.reset();
     _filterPicks = {};
   }
 
@@ -369,7 +455,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (_pickedOrdered.length == 1) _adoptSingle(_pickedOrdered.single);
     if (_submitted.isNotEmpty) {
-      _submit(_submitted);
+      _submit(_submitted, tagSearch: _tagSearch);
     } else {
       setState(() {});
     }
@@ -396,25 +482,32 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadSearchFilters() async {
-    if (_filterGroups != null || _filterLoading) return;
-    _filterLoading = true;
     final catalog = _catalog;
-    try {
-      final groups = await catalog.searchFilters();
-      if (!mounted) return;
-      // A source switch mid-flight must not install the old source's
-      // groups under the new source.
-      if (identical(catalog, _catalog)) _filterGroups = groups;
-    } catch (_) {
-      // No groups: the bar simply stays hidden, like on catalog tabs
-      // for modules without a filters export.
-      if (!mounted) return;
-      if (identical(catalog, _catalog)) _filterGroups = const [];
+    final epoch = _repository.catalogEpoch(catalog.source.id);
+    if (_filters.invalidateIfEpochChanged(epoch) && mounted) {
+      setState(() {});
     }
-    _filterLoading = false;
-    if (mounted) setState(() {});
+    final installed = await _filters.load(
+      catalog: catalog,
+      epoch: epoch,
+      isCurrent: () =>
+          mounted &&
+          identical(catalog, _catalog) &&
+          _repository.catalogEpoch(catalog.source.id) == epoch,
+      fetch: catalog.searchFilters,
+    );
+    if (!mounted) return;
+    if (installed) {
+      setState(() {});
+    } else if (_single &&
+        _submitted.isNotEmpty &&
+        (!identical(catalog, _catalog) ||
+            _repository.catalogEpoch(catalog.source.id) != epoch)) {
+      // 載入途中切咗源或者模組更新咗：舊結果已丟棄，幫而家
+      // 嘅源／世代補載入，唔好等用戶再提交一次先有篩選列。
+      unawaited(_loadSearchFilters());
+    }
   }
-
   void _setFilterPick(String groupId, String optionId) {
     final picks = {..._filterPicks};
     if (optionId.isEmpty) {
@@ -476,7 +569,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget? _filterBar(double inset) {
-    final groups = _filterGroups;
+    final groups = _filters.groups;
     if (groups == null || groups.isEmpty) return null;
     return Padding(
       padding: EdgeInsets.fromLTRB(inset, 12, inset, 0),
@@ -564,6 +657,7 @@ class _SearchPageState extends State<SearchPage> {
               page: page,
               query: query,
               force: force,
+              tagSearch: _tagSearch,
             ),
     );
     unawaited(
@@ -986,7 +1080,7 @@ class _SearchPageState extends State<SearchPage> {
         message: _crossError,
         icon: Icons.cloud_off_rounded,
         action: '重试',
-        onAction: () => _submit(_submitted),
+        onAction: () => _submit(_submitted, tagSearch: _tagSearch),
       );
     }
     final progress = _cross;
@@ -1228,7 +1322,7 @@ class _SearchPageState extends State<SearchPage> {
                         color: theme.colorScheme.primary,
                       ),
                       label: Text(item.tag),
-                      onPressed: () => _submit(item.tag),
+                      onPressed: () => _submit(item.tag, tagSearch: true),
                     ),
                   ),
                 ),

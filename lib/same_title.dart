@@ -41,7 +41,13 @@ import 'zh_script.dart';
 const sameTitleCacheTtl = Duration(days: 7); // fix25：用戶定 7 日
 
 /// 單一模組搜尋逾時：個別模組慢／出錯唔阻住其他模組同詳情頁本身。
+/// 多頁查詢共用呢個總預算，唔係每頁各計一次。
 const _perSourceTimeout = Duration(seconds: 8);
+
+/// 每個源最多查幾多頁搜尋結果：同名劇可能唔喺第一頁（站方排序
+/// 將熱門／新劇排前），淨查第一頁會漏。查到完全同名（1.0）即停；
+/// 上限 3 頁，唔無限翻落去拖慢成輪 ⇄ 查詢。
+const sameTitleMaxSearchPages = 3;
 
 /// 單一命中結果開詳情頁數集數嘅逾時（背景補集數用）。要長過模組
 /// 嘅重試預算先至數到：例如黃瓜短劇詳情拉頁 3 次重試 × 22 秒，
@@ -301,9 +307,50 @@ String sameTitleAgeText(DateTime fetchedAt) {
   return '更新于 ${age.inDays} 天前';
 }
 
-/// 單一模組搜尋：回該模組搜尋劇名嘅第一頁。
+/// 單一模組搜尋：回該模組搜尋劇名嘅第 [page] 頁（由 1 起）。
+/// Finder 會按 hasMore 翻頁，上限 [sameTitleMaxSearchPages]。
 typedef SameTitleSearch =
-    Future<CatalogPage> Function(String sourceId, String query);
+    Future<CatalogPage> Function(String sourceId, String query, int page);
+
+/// ⇄ 同名搜尋逐頁搵命中（TMDB ⇄ 用；短劇 ⇄ 行 SameTitleFinder
+/// 自己嘅 best-match 版）：第一頁冇命中就翻落去，上限
+/// [sameTitleMaxSearchPages] 頁、共用 [timeout] 總預算。任何一頁
+/// 有命中就停（唔為咗搵齊所有版本翻晒成個搜尋結果）；模組唔
+/// 支援分頁、冇下一頁、或者回重複頁都停。complete=false 表示
+/// 中途出錯／逾時，結果可能唔齊，呼叫方唔好入長快取。
+Future<({List<Drama> hits, bool complete})> collectSameTitleHits({
+  required Future<CatalogPage> Function(int page) fetch,
+  required bool Function(Drama drama) matches,
+  required bool pagedSearch,
+  Duration timeout = const Duration(seconds: 12),
+}) async {
+  final hits = <Drama>[];
+  final seenIds = <String>{};
+  final deadline = DateTime.now().add(timeout);
+  try {
+    for (var pageNumber = 1;
+        pageNumber <= sameTitleMaxSearchPages;
+        pageNumber++) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('same-title search', timeout);
+      }
+      final page = await fetch(pageNumber).timeout(remaining);
+      var freshItems = 0;
+      for (final item in page.items) {
+        if (!seenIds.add(item.id)) continue;
+        freshItems++;
+        if (matches(item)) hits.add(item);
+      }
+      if (hits.isNotEmpty) break;
+      if (!page.hasMore || !pagedSearch) break;
+      if (page.items.isNotEmpty && freshItems == 0) break;
+    }
+    return (hits: hits, complete: true);
+  } catch (_) {
+    return (hits: hits, complete: false);
+  }
+}
 
 /// 單一命中結果開詳情頁攞集數：回詳情，集清單長度即最新集數；
 /// 清單為空即係集數未知，唔用任何自帶 episodes 數字頂替。
@@ -581,26 +628,49 @@ class SameTitleFinder {
         SameTitleMatch? best;
         var searched = false;
         try {
-          final page = await search(source.id, query).timeout(timeout);
-          searched = true;
-          for (final item in page.items) {
-            if (item.source != source.id) continue;
-            // 用標準搜尋名做比對，唔用各模組唔同寫法嘅原始標題。
-            final confidence = matchConfidence(query, item.title);
-            if (confidence < _minConfidence) continue;
-            if (best == null ||
-                confidence > best.confidence ||
-                (confidence == best.confidence &&
-                    item.episodes > best.drama.episodes)) {
-              best = SameTitleMatch(
-                source: source,
-                drama: item,
-                confidence: confidence,
-              );
+          final deadline = DateTime.now().add(timeout);
+          final seenIds = <String>{};
+          for (var pageNumber = 1;
+              pageNumber <= sameTitleMaxSearchPages;
+              pageNumber++) {
+            final remaining = deadline.difference(DateTime.now());
+            if (remaining <= Duration.zero) {
+              throw TimeoutException('same-title search', timeout);
             }
+            final page = await search(source.id, query, pageNumber)
+                .timeout(remaining);
+            var freshItems = 0;
+            for (final item in page.items) {
+              if (item.source != source.id) continue;
+              if (!seenIds.add(item.id)) continue;
+              freshItems++;
+              // 用標準搜尋名做比對，唔用各模組唔同寫法嘅原始標題。
+              final confidence = matchConfidence(query, item.title);
+              if (confidence < _minConfidence) continue;
+              if (best == null ||
+                  confidence > best.confidence ||
+                  (confidence == best.confidence &&
+                      item.episodes > best.drama.episodes)) {
+                best = SameTitleMatch(
+                  source: source,
+                  drama: item,
+                  confidence: confidence,
+                );
+              }
+            }
+            // 查完嘅條件：搵到完全同名、冇下一頁、模組唔支援
+            // 分頁搜尋、或者呢頁全部係重複項目（模組忽略 page
+            // 參數回返第一頁，翻落去都係同一批）。
+            if (best != null && best.confidence >= 1.0) break;
+            if (!page.hasMore || !source.pagedSearch) break;
+            if (page.items.isNotEmpty && freshItems == 0) break;
           }
+          searched = true;
         } catch (_) {
-          best = null;
+          // 第一頁都失敗：best 係 null、searched false，記入
+          // pending 等補查。後面頁先失敗：保留已搵到嘅 best，
+          // 但 searched 維持 false，成輪當 partial、短 TTL 後
+          // 補查，唔好用未查完嘅結果鎖死 7 日快取。
         }
         onEach(source, best, searched);
       }

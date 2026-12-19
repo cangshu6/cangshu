@@ -16,6 +16,7 @@ import '../../local_store.dart';
 import '../../webview_bridge.dart';
 import '../../models.dart';
 import '../../playback_kernel.dart';
+import '../../playback_session.dart' show videoDisplaySize;
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
@@ -241,6 +242,10 @@ class _PagedGridState extends State<_PagedGrid> {
   String _error = '';
   var _enrichGeneration = 0;
 
+  /// 已試過 avbase 封面後補嘅番號：冇官網封面嗰啲唔好每頁
+  /// 重試頭 40 部，令第 41 部之後永遠冇機會後補。
+  final _enrichAttempted = <String>{};
+
   @override
   void initState() {
     super.initState();
@@ -257,7 +262,13 @@ class _PagedGridState extends State<_PagedGrid> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.identity != widget.identity) {
       _enrichGeneration++;
+      _enrichAttempted.clear();
       _items.clear();
+      // 切分類／篩選返頂：唔重置會停喺舊列表底部，新列表
+      // 短過舊位置嗰陣畫面空白兼 scroll 唔再觸發續載。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+      });
       _page = 0;
       _hasMore = true;
       _duplicateStreak = 0;
@@ -278,6 +289,7 @@ class _PagedGridState extends State<_PagedGrid> {
   /// （force 跳過核心目錄快取，同模組目錄刷新一致）。
   Future<void> refresh() async {
     if (_loading) return;
+    _enrichAttempted.clear();
     setState(() {
       _items.clear();
       _page = 0;
@@ -285,6 +297,7 @@ class _PagedGridState extends State<_PagedGrid> {
       _duplicateStreak = 0;
       _error = '';
     });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
     await _loadMore(force: true);
   }
 
@@ -384,11 +397,13 @@ class _PagedGridState extends State<_PagedGrid> {
     final codes = <String>[
       for (final item in _items)
         if (RegExp(r'^[A-Za-z]{2,}-\d{2,}[A-Za-z]*$').hasMatch(item.remark) &&
+            !_enrichAttempted.contains(item.remark) &&
             (item.cover.contains('jdbstatic.com') ||
                 item.cover.contains('javbus.com')))
           item.remark,
     ];
     for (final code in codes.take(40)) {
+      _enrichAttempted.add(code);
       if (!mounted ||
           generation != _enrichGeneration ||
           identity != widget.identity) {
@@ -410,6 +425,9 @@ class _PagedGridState extends State<_PagedGrid> {
         final old = _items[index];
         if (old.cover == cover) continue;
         setState(() {
+          // 保留全部欄位，淨換封面：之前重建跌走 score／
+          // category／images／trailerUrl 等，卡片同詳情入口
+          // 會靜默冇咗資料。
           _items[index] = Drama(
             id: old.id,
             source: old.source,
@@ -417,11 +435,30 @@ class _PagedGridState extends State<_PagedGrid> {
             title: old.title,
             description: old.description,
             cover: cover,
+            episodes: old.episodes,
+            category: old.category,
+            vip: old.vipStatus,
+            heat: old.heat,
+            views: old.views,
             onlineDate: old.onlineDate,
+            score: old.score,
             tags: old.tags,
+            releaseStatus: old.releaseStatus,
             badge: old.badge,
             badges: old.badges,
             remark: old.remark,
+            openAsSearch: old.openAsSearch,
+            folder: old.folder,
+            comic: old.comic,
+            novel: old.novel,
+            kind: old.kind,
+            seriesId: old.seriesId,
+            seriesTitle: old.seriesTitle,
+            seriesSeasons: old.seriesSeasons,
+            peers: old.peers,
+            images: old.images,
+            trailerUrl: old.trailerUrl,
+            diagnostic: old.diagnostic,
           );
         });
       } catch (_) {}
@@ -1838,7 +1875,8 @@ class _JavbusTrailerPage extends StatefulWidget {
   State<_JavbusTrailerPage> createState() => _JavbusTrailerPageState();
 }
 
-class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
+class _JavbusTrailerPageState extends State<_JavbusTrailerPage>
+    with WidgetsBindingObserver {
   Player? _player;
   VideoController? _controller;
   PlaybackKernelHandle? _native;
@@ -1856,7 +1894,10 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   var _dragging = false;
   double? _seekValue;
   var _rate = 1.0;
+  var _aspect = 16 / 9;
+  var _wantPlay = true;
   Timer? _hideTimer;
+  Timer? _noPictureTimer;
 
   bool get _isEmbed =>
       widget.drama.trailerUrl.contains('adult.contents.fc2.com/embed/');
@@ -1887,6 +1928,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (_isEmbed) return;
     final kind = chooseKernel(
       priority: widget.store.playbackPreferences.kernelPriority,
@@ -1895,6 +1937,69 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     );
     unawaited(_openKernel(kind));
     _scheduleHide();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 預告冇背景播放／媒體控制，入背景就停，唔好無聲出聲。
+    if (state != AppLifecycleState.hidden &&
+        state != AppLifecycleState.paused) {
+      return;
+    }
+    if (!_playing) return;
+    _wantPlay = false;
+    if (_kernel == PlaybackKernel.mpv) {
+      unawaited(_player?.pause() ?? Future<void>.value());
+    } else {
+      unawaited(_native?.pause() ?? Future<void>.value());
+    }
+  }
+
+  /// 開播後無畫面／無進度 watchdog（同主播放 kernelNoPicture
+  /// 口徑）：原生核黑畫面唔報 error 嗰陣都要回退，唔好死等。
+  void _armNoPictureWatchdog(double startSeconds) {
+    _noPictureTimer?.cancel();
+    final started = DateTime.now();
+    void check() {
+      if (!mounted || _error.isNotEmpty) return;
+      final state = _kernel == PlaybackKernel.mpv
+          ? KernelState(
+              position: _position,
+              duration: _duration,
+              buffer: _buffer,
+              playing: _playing,
+              buffering: _player?.state.buffering ?? false,
+              completed: _player?.state.completed ?? false,
+              videoSize: _player == null
+                  ? null
+                  : videoDisplaySize(_player!.state.videoParams),
+            )
+          : _nativeState.value;
+      if (state.videoSize != null &&
+          state.position >
+              Duration(milliseconds: (startSeconds * 1000).round()) +
+                  const Duration(seconds: 1)) {
+        return;
+      }
+      final elapsed = DateTime.now().difference(started);
+      if (kernelNoPicture(
+        state: state,
+        elapsed: elapsed,
+        audio: false,
+        playIntent: _wantPlay,
+        startPosition: Duration(milliseconds: (startSeconds * 1000).round()),
+      )) {
+        unawaited(
+          _handleFailure('no_picture_12s', _position.inMilliseconds / 1000),
+        );
+        return;
+      }
+      if (elapsed < const Duration(seconds: 60)) {
+        _noPictureTimer = Timer(const Duration(seconds: 6), check);
+      }
+    }
+
+    _noPictureTimer = Timer(const Duration(seconds: 12), check);
   }
 
   Future<void> _openKernel(
@@ -1923,6 +2028,14 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
               unawaited(_handleFailure(error, _position.inMilliseconds / 1000));
             }
           });
+          player.stream.videoParams.listen((parameters) {
+            final size = videoDisplaySize(parameters);
+            if (!mounted || size == null) return;
+            final aspect = size.width / size.height;
+            if ((aspect - _aspect).abs() > 0.01) {
+              setState(() => _aspect = aspect);
+            }
+          });
           player.stream.playing.listen((playing) {
             if (!mounted || _kernel != PlaybackKernel.mpv) return;
             if (playing) {
@@ -1943,6 +2056,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
           );
         }
         await player.setRate(_rate);
+        _armNoPictureWatchdog(positionSeconds);
       } else {
         final handle = switch (kind) {
           PlaybackKernel.avplayer => AvPlayerKernelHandle(),
@@ -1955,6 +2069,13 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
             if (!mounted || _kernel != kind) return;
             final wasPlaying = _nativeState.value.playing;
             _nativeState.value = state;
+            final size = state.videoSize;
+            if (size != null && size.height > 0) {
+              final aspect = size.width / size.height;
+              if ((aspect - _aspect).abs() > 0.01) {
+                setState(() => _aspect = aspect);
+              }
+            }
             if (state.playing && !wasPlaying) {
               _scheduleHide();
             } else if (!state.playing && wasPlaying) {
@@ -1974,6 +2095,12 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
           volume: widget.store.playerVolume.clamp(0, 100),
           rate: _rate,
         );
+        // 預告盒按片源比例，gravity 用 fill，唔好繼承主播放
+        // stretch 設定拉歪。
+        if (handle is AvPlayerKernelHandle) {
+          unawaited(handle.setVideoGravity(stretch: false));
+        }
+        _armNoPictureWatchdog(positionSeconds);
       }
     } catch (error) {
       if (!mounted) return;
@@ -2030,8 +2157,10 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _noticeTimer?.cancel();
+    _noPictureTimer?.cancel();
     // 必還原：方向交返 AppDevice（跟手機模式／自動），
     // 系統 UI 還原 edgeToEdge，桌面視窗退出全屏。
     if (desktopPlatform) {
@@ -2090,6 +2219,7 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
   }
 
   void _togglePlay() {
+    _wantPlay = !_playing;
     if (_kernel == PlaybackKernel.mpv) {
       unawaited(_player?.playOrPause() ?? Future<void>.value());
     } else if (_playing) {
@@ -2581,12 +2711,14 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
     } else {
       body = LayoutBuilder(
         builder: (context, constraints) {
-          // 影片按可用空間 fit（16:9 contain），控制列
-          // overlay 蓋上面，橫屏唔再溢出跌出畫面。
+          // 影片按片源比例 fit（未知先 16:9），控制列 overlay
+          // 蓋上面；豎屏預告唔好塞入 16:9 盒俾原生裁切／拉伸。
           final width = constraints.maxWidth;
           final height = constraints.maxHeight;
-          final videoWidth = width < height * 16 / 9 ? width : height * 16 / 9;
-          final videoHeight = videoWidth * 9 / 16;
+          final videoWidth = width < height * _aspect
+              ? width
+              : height * _aspect;
+          final videoHeight = videoWidth / _aspect;
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -2615,10 +2747,35 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
                 Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Text(
-                      zh('预告片播放失败'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          zh('预告片播放失败'),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.tonal(
+                          onPressed: () {
+                            _fallback.reset();
+                            _wantPlay = true;
+                            unawaited(
+                              _openKernel(
+                                chooseKernel(
+                                  priority: widget
+                                      .store
+                                      .playbackPreferences
+                                      .kernelPriority,
+                                  available: availablePlaybackKernels(),
+                                  plan: _plan,
+                                ),
+                              ),
+                            );
+                          },
+                          child: Text(zh('重试')),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -2638,10 +2795,16 @@ class _JavbusTrailerPageState extends State<_JavbusTrailerPage> {
       );
     }
     return PopScope(
-      // 全屏時返回先退全屏，唔直接離開頁面。
-      canPop: !_fullscreen,
+      // 全屏時返回先退全屏，唔直接離開頁面；鎖定時同主播放
+      // 一致唔俾返回走（之前鎖定照走，鎖形同虛設）。
+      canPop: !_fullscreen && !_locked,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _fullscreen) unawaited(_toggleFullscreen());
+        if (didPop) return;
+        if (_locked) {
+          _say(zh('已锁定，点击锁图标解锁'));
+        } else if (_fullscreen) {
+          unawaited(_toggleFullscreen());
+        }
       },
       child: Scaffold(
         appBar: _isEmbed && !_fullscreen
@@ -3127,14 +3290,17 @@ class _ActressAvatarState extends State<_ActressAvatar> {
     // fix22：gfriends／AVDB 映射頭像優先過站源圖（avbase
     // DMM actjpgs 細圖／JavDB avatar），解析唔到先用站源圖。
     if (widget.name.trim().isEmpty) return;
+    final name = widget.name;
     castAvatarResolver(widget.store)
         .resolve(
-          actressDisplayName(widget.name),
+          actressDisplayName(name),
           forceRefreshNegative: true,
           adult: true,
         )
         .then((url) {
-          if (mounted && url != null && url.isNotEmpty) {
+          // 列表回收重用 widget 換咗人：舊解析結果唔好寫入
+          // 新女優頭像（錯人頭像）。
+          if (mounted && widget.name == name && url != null && url.isNotEmpty) {
             setState(() => _resolved = url);
           }
         })
@@ -3439,88 +3605,99 @@ class _JavbusSearchPageState extends State<JavbusSearchPage> {
           ),
         ),
       ),
-      body: SafeArea(
-        top: false,
-        bottom: false,
-        child: _submitted.isEmpty
-            ? Center(child: Text(zh('输入番号、前缀或女优名搜索')))
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      _inset(context),
-                      4,
-                      _inset(context),
-                      8,
-                    ),
-                    child: Row(
-                      spacing: 6,
-                      children: [
-                        for (final (tab, label) in [(0, '番号'), (1, '女优')])
-                          FocusRing(
-                            radius: 999,
-                            child: GlassChip(
-                              label: zh(label),
-                              selected: _tab == tab,
-                              onTap: () => setState(() => _tab = tab),
-                            ),
-                          ),
-                      ],
-                    ),
+      // 搜尋結果封面同其他日本AV頁一樣跟模糊開關（之前漏咗
+      // scope，開咗模糊搜尋頁照出清封面）；ListenableBuilder
+      // 令詳情頁切換眼仔返嚟即時跟返。
+      body: ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => AdultCoverBlurScope(
+          enabled: widget.store.blurAdultCoversFor(widget.sourceId),
+          child: SafeArea(
+            top: false,
+            bottom: false,
+            child: _submitted.isEmpty
+                ? Center(child: Text(zh('输入番号、前缀或女优名搜索')))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          _inset(context),
+                          4,
+                          _inset(context),
+                          8,
+                        ),
+                        child: Row(
+                          spacing: 6,
+                          children: [
+                            for (final (tab, label) in [(0, '番号'), (1, '女优')])
+                              FocusRing(
+                                radius: 999,
+                                child: GlassChip(
+                                  label: zh(label),
+                                  selected: _tab == tab,
+                                  onTap: () => setState(() => _tab = tab),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: _tab == 1
+                            ? _PagedGrid(
+                                key: ValueKey(
+                                  'search-star-${widget.sourceId}-$_submitted',
+                                ),
+                                store: widget.store,
+                                actresses: true,
+                                displayMode: widget.store.catalogDisplayMode,
+                                emptyText: '未找到女优',
+                                load: (page, force, lane) => page == 1
+                                    ? repository.catalog(
+                                        widget.sourceId,
+                                        category: 'searchstar:$_submitted',
+                                        page: 1,
+                                        force: force,
+                                        lane: lane,
+                                      )
+                                    : Future.value(
+                                        CatalogPage(const [], hasMore: false),
+                                      ),
+                              )
+                            : _PagedGrid(
+                                key: ValueKey(
+                                  'search-code-${widget.sourceId}-$_submitted',
+                                ),
+                                store: widget.store,
+                                actresses: false,
+                                displayMode: widget.store.catalogDisplayMode,
+                                emptyText: '未找到番号',
+                                load: (page, force, lane) =>
+                                    // fix25：FC2 番號搜尋行 fc2db。
+                                    RegExp(
+                                      r'^(FC2-PPV-)?\d{6,7}$',
+                                      caseSensitive: false,
+                                    ).hasMatch(_submitted)
+                                    ? repository.catalog(
+                                        widget.sourceId,
+                                        category: 'fc2db-search:$_submitted',
+                                        page: page,
+                                        force: force,
+                                        lane: lane,
+                                      )
+                                    : repository.catalog(
+                                        widget.sourceId,
+                                        query: _submitted,
+                                        page: page,
+                                        force: force,
+                                        lane: lane,
+                                      ),
+                              ),
+                      ),
+                    ],
                   ),
-                  Expanded(
-                    child: _tab == 1
-                        ? _PagedGrid(
-                            key: ValueKey(
-                              'search-star-${widget.sourceId}-$_submitted',
-                            ),
-                            store: widget.store,
-                            actresses: true,
-                            emptyText: '未找到女优',
-                            load: (page, force, lane) => page == 1
-                                ? repository.catalog(
-                                    widget.sourceId,
-                                    category: 'searchstar:$_submitted',
-                                    page: 1,
-                                    force: force,
-                                    lane: lane,
-                                  )
-                                : Future.value(
-                                    CatalogPage(const [], hasMore: false),
-                                  ),
-                          )
-                        : _PagedGrid(
-                            key: ValueKey(
-                              'search-code-${widget.sourceId}-$_submitted',
-                            ),
-                            store: widget.store,
-                            actresses: false,
-                            emptyText: '未找到番号',
-                            load: (page, force, lane) =>
-                                // fix25：FC2 番號搜尋行 fc2db。
-                                RegExp(
-                                  r'^(FC2-PPV-)?\d{6,7}$',
-                                  caseSensitive: false,
-                                ).hasMatch(_submitted)
-                                ? repository.catalog(
-                                    widget.sourceId,
-                                    category: 'fc2db-search:$_submitted',
-                                    page: page,
-                                    force: force,
-                                    lane: lane,
-                                  )
-                                : repository.catalog(
-                                    widget.sourceId,
-                                    query: _submitted,
-                                    page: page,
-                                    force: force,
-                                    lane: lane,
-                                  ),
-                          ),
-                  ),
-                ],
-              ),
+          ),
+        ),
       ),
     );
   }

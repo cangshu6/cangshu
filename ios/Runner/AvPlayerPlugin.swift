@@ -37,6 +37,34 @@ final class AvPlayerEngine: NSObject, FlutterStreamHandler,
   private var timeObserver: Any?
   private var itemObservers: [NSKeyValueObservation] = []
   private var pipController: AVPictureInPictureController?
+  // platform view host 登記：單例 layer 同一時間只可以喺一個
+  // host 度。迷你窗／PiP view dispose 之後要綁返剩低嗰個
+  // host，唔係主頁黑畫面；舊 host layout 亦唔可以改 layer
+  // frame 搶走新 host 嘅尺寸。
+  private final class WeakHost {
+    weak var view: AvPlayerHostView?
+    init(_ view: AvPlayerHostView) { self.view = view }
+  }
+  private var hosts: [WeakHost] = []
+
+  func attach(host: AvPlayerHostView) {
+    hosts.removeAll { $0.view == nil || $0.view === host }
+    hosts.append(WeakHost(host))
+    playerLayer.removeFromSuperlayer()
+    host.layer.addSublayer(playerLayer)
+    playerLayer.frame = host.bounds
+  }
+
+  func detach(host: AvPlayerHostView) {
+    hosts.removeAll { $0.view == nil || $0.view === host }
+    guard playerLayer.superlayer === host.layer else { return }
+    playerLayer.removeFromSuperlayer()
+    if let next = hosts.last?.view {
+      next.layer.addSublayer(playerLayer)
+      playerLayer.frame = next.bounds
+    }
+  }
+
   private var desiredRate: Float = 1
   private var wantsPlay = false
   private var autoPiP = false
@@ -117,6 +145,13 @@ final class AvPlayerEngine: NSObject, FlutterStreamHandler,
         clearItemObservers()
       }
       emitState()
+      result(nil)
+    case "setVideoGravity":
+      // Dart OverflowBox 已按 videoFit 定盒：stretch／4:3／16:9
+      // 盒比例唔等於片源比例，要 .resize 拉伸填盒（同 mpv
+      // BoxFit.fill 一致）；其餘 fill 裁切等於 fit。
+      playerLayer.videoGravity =
+        (args["stretch"] as? Bool ?? false) ? .resize : .resizeAspectFill
       result(nil)
     case "showRoutePicker":
       showRoutePicker()
@@ -347,10 +382,15 @@ final class AvPlayerViewFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
-private final class AvPlayerHostView: UIView {
+final class AvPlayerHostView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
-    AvPlayerEngine.shared.playerLayer.frame = bounds
+    // layer 唔喺呢個 host 度（俾迷你窗拎走咗）就唔好改佢
+    // frame，唔係兩個 host 互搶尺寸。
+    let layer = AvPlayerEngine.shared.playerLayer
+    if layer.superlayer === self.layer {
+      layer.frame = bounds
+    }
   }
 }
 
@@ -360,8 +400,12 @@ final class AvPlayerPlatformView: NSObject, FlutterPlatformView {
   init(frame: CGRect) {
     host = AvPlayerHostView(frame: frame)
     host.backgroundColor = .black
-    host.layer.addSublayer(AvPlayerEngine.shared.playerLayer)
     super.init()
+    AvPlayerEngine.shared.attach(host: host)
+  }
+
+  deinit {
+    AvPlayerEngine.shared.detach(host: host)
   }
 
   func view() -> UIView { host }

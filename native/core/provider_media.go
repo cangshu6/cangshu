@@ -445,20 +445,61 @@ func (d *Downloader) mediaAuthorizer(address *url.URL) MediaAuthorizer {
 
 // attachMediaAuthorization：URL 屬於申報 mediaAuth 的模組時，
 // 向模組攞授權頭並附加到請求（同播放路徑一樣做法）；無授權
-// 模組時回 nil，不改請求。回傳 authorizer 同已發送嘅值，供
+// 模組時回 nil，不改請求。回傳 authorizer、授權頭名同已發送
+// 嘅值，供
 // 401/403 時 reject 後重取憑證再試。憑證唔會寫入 URL
 // （ValidNativeCoverURL 本來就拒絕帶 userinfo 的地址）。
-func (d *Downloader) attachMediaAuthorization(request *http.Request, referer string) (MediaAuthorizer, string, error) {
+func (d *Downloader) attachMediaAuthorization(request *http.Request, referer string) (MediaAuthorizer, string, string, error) {
 	authorizer := d.mediaAuthorizer(request.URL)
 	if authorizer == nil {
-		return nil, "", nil
+		return nil, "", "", nil
 	}
 	header, value, err := authorizer.MediaAuthorization(request.Context(), request.URL, referer)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	request.Header.Set(header, value)
-	return authorizer, value, nil
+	return authorizer, header, value, nil
+}
+
+// redirectAuthGuard 守住模組授權頭唔跟 redirect 去第三方：
+// 授權只對原請求 host（連 port）有效，跨 host 或者 https
+// 降級 http 時剝走授權頭同常見敏感頭（Authorization、
+// Cookie、Www-Authenticate、X-Preview-Token）。Go 標準庫
+// 只會喺跨 hostname 時剝 Authorization／Cookie，自訂頭名
+// （例如 X-Token）同同 hostname 唔同 port 都會照帶，唔可以
+// 靠佢。redirect 返原 host 時補返授權頭（中途剝走咗，標準
+// 庫唔會自己加返）；401/403 重取憑證後更新 header／value，
+// 第二次請求嘅 redirect 跟新憑證。Referer 唔喺剝走之列：
+// 圖床防盜鏈靠佢，caller 照舊喺 guard 之後 set。
+type redirectAuthGuard struct {
+	origin *url.URL
+	header string
+	value  string
+}
+
+func newRedirectAuthGuard(origin *url.URL, header, value string) *redirectAuthGuard {
+	return &redirectAuthGuard{origin: origin, header: header, value: value}
+}
+
+func (guard *redirectAuthGuard) apply(request *http.Request) {
+	if guard == nil || guard.origin == nil || request == nil || request.URL == nil {
+		return
+	}
+	sameHost := strings.EqualFold(request.URL.Host, guard.origin.Host)
+	downgrade := strings.EqualFold(guard.origin.Scheme, "https") &&
+		!strings.EqualFold(request.URL.Scheme, "https")
+	if sameHost && !downgrade {
+		if guard.header != "" && request.Header.Get(guard.header) == "" {
+			request.Header.Set(guard.header, guard.value)
+		}
+		return
+	}
+	for _, name := range []string{"Authorization", "Cookie", "Www-Authenticate", "X-Preview-Token", guard.header} {
+		if name != "" {
+			request.Header.Del(name)
+		}
+	}
 }
 
 // downloadAuthorizedFile：以模組媒體授權下載一個檔案（外掛字幕／
@@ -496,15 +537,17 @@ func (d *Downloader) downloadAuthorizedFile(ctx context.Context, rawURL, referer
 	if strings.TrimSpace(referer) != "" {
 		request.Header.Set("Referer", referer)
 	}
-	authorizer, authValue, err := d.attachMediaAuthorization(request, referer)
+	authorizer, authHeader, authValue, err := d.attachMediaAuthorization(request, referer)
 	if err != nil {
 		return "", fmt.Errorf("获取文件凭证失败: %w", err)
 	}
+	guard := newRedirectAuthGuard(request.URL, authHeader, authValue)
 	downloaded := *client
 	downloaded.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !ValidNativeCoverURL(request.URL) {
 			return errors.New("文件重定向地址无效")
 		}
+		guard.apply(request)
 		if strings.TrimSpace(referer) != "" {
 			request.Header.Set("Referer", referer)
 		}
@@ -518,7 +561,8 @@ func (d *Downloader) downloadAuthorizedFile(ctx context.Context, rawURL, referer
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 		response.Body.Close()
 		authorizer.RejectMediaAuthorization(request.URL, authValue)
-		if _, _, err := d.attachMediaAuthorization(request, referer); err != nil {
+		_, guard.header, guard.value, err = d.attachMediaAuthorization(request, referer)
+		if err != nil {
 			return "", fmt.Errorf("获取文件凭证失败: %w", err)
 		}
 		response, err = downloaded.Do(request)

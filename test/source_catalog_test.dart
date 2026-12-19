@@ -33,9 +33,10 @@ void main() {
     await catalog.loadCategories();
     expect(
       [for (final category in catalog.categories) category.id],
-      ['short_play', 'comic', 'local:成长', 'local:都市'],
+      ['short_play', 'comic', 'comic_again', 'local:成长', 'local:都市'],
     );
     expect(catalog.categories[1].name, 'AI 漫劇');
+    expect(catalog.categories[2].name, 'AI 漫劇');
   });
 
   test('server topics replace the cached topics', () async {
@@ -112,27 +113,32 @@ void main() {
     catalog.refreshSource(
       const SourceSite('hongguo', '红果', '', available: true, origin: 'store'),
     );
-    expect([for (final group in await catalog.filters(tab)) group.id], ['sort']);
+    expect(
+      [for (final group in await catalog.filters(tab)) group.id],
+      ['sort'],
+    );
     expect(repository.filterRequests, ['hongguo|short_play']);
   });
 
-  test('empty origin gets no filters when the store index is unavailable',
-      () async {
-    final repository = FakeRepository()
-      ..filterGroupList = const [
-        CatalogFilterGroup('sort', '排序', [
-          CatalogFilterOption('', '全部'),
-          CatalogFilterOption('hot', '最热'),
-        ]),
-      ];
-    final catalog = SourceCatalog(
-      repository,
-      const SourceSite('xiaoyakankan', '小鸭看看', '', available: true),
-    );
-    const tab = CatalogCategory('movie', '电影');
-    expect(await catalog.filters(tab), isEmpty);
-    expect(repository.filterRequests, isEmpty);
-  });
+  test(
+    'empty origin gets no filters when the store index is unavailable',
+    () async {
+      final repository = FakeRepository()
+        ..filterGroupList = const [
+          CatalogFilterGroup('sort', '排序', [
+            CatalogFilterOption('', '全部'),
+            CatalogFilterOption('hot', '最热'),
+          ]),
+        ];
+      final catalog = SourceCatalog(
+        repository,
+        const SourceSite('xiaoyakankan', '小鸭看看', '', available: true),
+      );
+      const tab = CatalogCategory('movie', '电影');
+      expect(await catalog.filters(tab), isEmpty);
+      expect(repository.filterRequests, isEmpty);
+    },
+  );
 
   test('no uncategorized tab when the module declares categories', () async {
     final repository = FakeRepository()
@@ -180,5 +186,32 @@ void main() {
     expect(catalog.categories.length, 1);
     expect(catalog.categories.single.local, isTrue);
     expect(catalog.categories.single.name, '未分類');
+  });
+
+  test(
+    'tag search flag reaches the repository, plain search does not',
+    () async {
+      final repository = FakeRepository();
+      final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+      await catalog.search('都市日常', tagSearch: true);
+      await catalog.search('庆余年');
+      expect(repository.catalogTagSearches, [true, false]);
+    },
+  );
+  test('same-name categories with distinct ids are both kept', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [
+        CatalogCategory('movie_cn', '电影', kind: 'video'),
+        CatalogCategory('movie_comic', '电影', kind: 'comic'),
+        // 重複 id 先至丟棄：tab 以 id 為鍵，第二個入唔到。
+        CatalogCategory('movie_cn', '电影（重复）', kind: 'video'),
+      ];
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(
+      [for (final category in catalog.categories) category.id],
+      ['movie_cn', 'movie_comic'],
+    );
+    expect(catalog.categories[1].kind, 'comic');
   });
 }

@@ -407,6 +407,13 @@ void main() {
       expect(last.hasMore, isFalse);
     });
 
+    test('hasMore caps at TMDB 500-page limit', () {
+      expect(tmdbHasMore(1, 3), isTrue);
+      expect(tmdbHasMore(3, 3), isFalse);
+      expect(tmdbHasMore(499, 900), isTrue);
+      expect(tmdbHasMore(500, 900), isFalse);
+    });
+
     test('tv runtime falls back to episode_run_time', () {
       expect(tmdbDetailRuntime({'runtime': 120}), 120);
       expect(

@@ -38,11 +38,29 @@ class PlaybackPage extends StatefulWidget {
   State<PlaybackPage> createState() => _PlaybackPageState();
 }
 
+/// 切集時 session 清走上一集尺寸，新集尺寸未到之前 aspectKnown=false。
+/// 若即刻當豎屏，路由跌去 PortraitPlayerPage，LandscapePlayerPage
+/// dispose 又鎖返豎屏；新集尺寸一到再切橫屏，短劇每集反覆轉。
+/// 未知期間保留上一次已知分類，新尺寸到先再判；首次入頁未知照舊豎屏。
+class WideVideoRoute {
+  bool? _lastKnown;
+
+  bool update({
+    required bool aspectKnown,
+    required double aspectRatio,
+    required bool audio,
+  }) {
+    if (!aspectKnown) return _lastKnown ?? false;
+    return _lastKnown = aspectRatio >= 1 && !audio;
+  }
+}
+
 class _PlaybackPageState extends State<PlaybackPage> {
   final _padFullscreen = ValueNotifier(false);
   bool _windowFullscreen = false;
   final _pageScope = FocusScopeNode(debugLabel: 'playbackPage');
   final _pip = PictureInPicture.instance;
+  final _wideRoute = WideVideoRoute();
   late bool _wideVideo = _measure();
   late bool _audio = _session.audio;
   MediaQueryData? _media;
@@ -53,8 +71,11 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   PlaybackSession get _session => widget.handle.session;
 
-  bool _measure() =>
-      _session.aspectKnown && _session.aspectRatio >= 1 && !_session.audio;
+  bool _measure() => _wideRoute.update(
+    aspectKnown: _session.aspectKnown,
+    aspectRatio: _session.aspectRatio,
+    audio: _session.audio,
+  );
 
   bool get _television =>
       AppScope.formFactorOf(context) == FormFactor.television;
@@ -299,7 +320,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
       );
     }
     final form = AppScope.formFactorOf(context);
-    final mini = _pip.available && (!Platform.isIOS || !_audio)
+    // iOS AVPlayer 內核行系統 PiP（_enterMini 先分流），唔受
+    // mpv PiP possible 影響：AV 播緊嗰陣 mpv PiP 會被 clear，
+    // possible 變 false，唔好連小窗掣一齊消失。
+    final mini =
+        (_pip.available || _session.airPlayAvailable) &&
+            (!Platform.isIOS || !_audio)
         ? () => unawaited(_enterMini())
         : null;
     if (_audio && form != FormFactor.television) {

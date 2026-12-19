@@ -377,6 +377,11 @@ class SyncEngine extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     final epoch = store.profileEpoch;
+    // 今輪同步綁定發起嗰陣嘅帳號：中途登出/換帳號就停，
+    // 唔好將舊帳號拉到嘅資料推去新帳號、或者將 lastPullTs
+    // 同錯誤寫入新帳號狀態。
+    final token = state.token;
+    bool sameAccount() => state.token == token;
     try {
       // 安裝模組前先刷新權益，避免用舊快取誤判鎖定。
       try {
@@ -390,6 +395,7 @@ class SyncEngine extends ChangeNotifier {
       ].where((item) => item.valid).toList();
       final serverTime =
           (pulled['serverTime'] as num?)?.toInt() ?? state.lastPullTs;
+      if (!sameAccount()) return;
       final plan = await store.applySyncItems(remote, epoch: epoch);
       final moduleFailures = await _applyModulePlan(plan, epoch);
       // 2) 本地模組清單 diff（有變先標 dirty）。同步只支援
@@ -398,8 +404,21 @@ class SyncEngine extends ChangeNotifier {
       final resolved = await _resolveSyncableSources();
       await _refreshModulePayloads(resolved);
       // 3) Push dirty（分批）。
+      if (!sameAccount()) return;
       final snapshot = store.syncSnapshot(syncableSources: resolved.syncable);
-      for (final chunk in chunkSyncItems(snapshot)) {
+      // 單項 data 超 server 64KB 上限嘅隔離唔推：推咗成批
+      // 俾拒、之後每輪都卡死；其餘項照推，超大項留 dirty
+      // 兼出錯誤提示俾用戶知有項同步唔到。
+      final oversized = [
+        for (final item in snapshot)
+          if (syncItemDataTooLarge(item)) item,
+      ];
+      final pushable = [
+        for (final item in snapshot)
+          if (!syncItemDataTooLarge(item)) item,
+      ];
+      for (final chunk in chunkSyncItems(pushable)) {
+        if (!sameAccount()) return;
         await _request(
           'POST',
           '/sync',
@@ -409,15 +428,26 @@ class SyncEngine extends ChangeNotifier {
         );
         await store.syncClearPushed(chunk);
       }
+      if (!sameAccount()) return;
+      final problems = [
+        if (moduleFailures.isNotEmpty)
+          zh('有 ${moduleFailures.length} 个模块同步安装失败，将自动重试'),
+        if (oversized.isNotEmpty) zh('有 ${oversized.length} 项记录过大，无法同步'),
+      ];
       await store.saveSyncState(
         state.copyWith(
           lastPullTs: serverTime,
           lastSyncAt: DateTime.now().millisecondsSinceEpoch,
-          lastError: moduleFailures.isEmpty
-              ? ''
-              : zh('有 ${moduleFailures.length} 个模块同步安装失败，将自动重试'),
+          lastError: problems.join('；'),
         ),
       );
+      if (oversized.isNotEmpty) {
+        DiaryService.add(
+          zh(
+            '[同步] 超大項隔離唔推：${oversized.map((item) => '${item.collection}/${item.id}').join(', ')}',
+          ),
+        );
+      }
       if (moduleFailures.isNotEmpty) {
         _moduleSyncFailure = zh('有 ${moduleFailures.length} 个模块同步安装失败，将自动重试');
         DiaryService.add(zh('[同步] 模組安裝失敗待重試：${moduleFailures.join(', ')}'));
@@ -433,12 +463,16 @@ class SyncEngine extends ChangeNotifier {
       // 伺服器逼更新（426）：set 旗標等 AppShell 彈更新提示，
       // 同步錯誤欄都寫明要更新，唔靜默失敗。
       _updateRequired = true;
-      await _recordError(zh('需要更新 Hopeapp 至最新版本先可以继续同步'));
+      if (sameAccount()) {
+        await _recordError(zh('需要更新 Hopeapp 至最新版本先可以继续同步'));
+      }
     } on _SyncAuthFailure {
-      _authFailed = true;
-      await _recordError(zh('登录已失效，请重新登录'));
+      if (sameAccount()) {
+        _authFailed = true;
+        await _recordError(zh('登录已失效，请重新登录'));
+      }
     } catch (error) {
-      await _recordError(zh('同步失败：$error'));
+      if (sameAccount()) await _recordError(zh('同步失败：$error'));
     } finally {
       _busy = false;
       if (!_disposed) notifyListeners();

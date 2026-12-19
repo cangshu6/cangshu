@@ -73,6 +73,11 @@ Future<void> _checkAppUpdateAtStartup(
     return;
   }
   if (update.version == store.ignoredUpdate || !context.mounted) return;
+  // 呢個平台冇可下載安裝包就唔好彈：彈咗撳更新只會死路，
+  // 之後每次啟動再彈。
+  if (currentUpdatePlatform().isNotEmpty && _platformAsset(update) == null) {
+    return;
+  }
   final choice = await _askUpdate(context, current, update, manual: false);
   switch (choice) {
     case _UpdateChoice.mute:
@@ -124,7 +129,11 @@ Future<void> checkUpdateManually(BuildContext context) async {
     return;
   }
   if (update == null) {
-    messenger.showSnackBar(const SnackBar(content: Text('已是最新版本')));
+    messenger.showSnackBar(SnackBar(content: Text(zh('已是最新版本'))));
+    return;
+  }
+  if (currentUpdatePlatform().isNotEmpty && _platformAsset(update) == null) {
+    messenger.showSnackBar(SnackBar(content: Text(zh('此平台暂无可下载的安装包，请稍后再试'))));
     return;
   }
   if (!context.mounted) return;
@@ -153,9 +162,9 @@ Future<_UpdateChoice?> _askUpdate(
       ),
       actions: [
         for (final (choice, label) in [
-          if (!manual) (_UpdateChoice.mute, '不再提醒'),
-          if (!manual) (_UpdateChoice.skip, '忽略此版本'),
-          (_UpdateChoice.dismiss, '忽略'),
+          if (!manual) (_UpdateChoice.mute, zh('不再提醒')),
+          if (!manual) (_UpdateChoice.skip, zh('忽略此版本')),
+          (_UpdateChoice.dismiss, zh('忽略')),
         ])
           FocusRing(
             radius: 20,
@@ -170,7 +179,7 @@ Future<_UpdateChoice?> _askUpdate(
             autofocus: true,
             onPressed: () =>
                 Navigator.pop(dialogContext, _UpdateChoice.download),
-            child: const Text('更新'),
+            child: Text(zh('更新')),
           ),
         ),
       ],
@@ -181,13 +190,13 @@ Future<_UpdateChoice?> _askUpdate(
 AppUpdateAsset? _platformAsset(AppUpdate update) {
   // StoreGate 已揀好平台資產（assets 通常得一個）；呢度用同一份
   // 選擇邏輯再確認，唔好兩邊各寫一份揀錯 ABI。
-  final chosen = selectPlatformAsset(
+  // 只認平台揀中嗰個：得一個資產但係其他平台包嗰陣，
+  // 照派會裝錯平台，寧願當冇包。
+  return selectPlatformAsset(
     update.assets,
     platform: currentUpdatePlatform(),
     androidAbis: currentAndroidAbis(),
   );
-  if (chosen != null) return chosen;
-  return update.assets.length == 1 ? update.assets.first : null;
 }
 
 Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
@@ -207,7 +216,7 @@ Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
     builder: (_) => _UpdateDownloadDialog(asset: asset),
   );
   if (result == null) {
-    messenger.showSnackBar(const SnackBar(content: Text('已取消更新')));
+    messenger.showSnackBar(SnackBar(content: Text(zh('已取消更新'))));
     return;
   }
   if (result is _DownloadFailure) {
@@ -283,9 +292,12 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
 
   Future<File> _download() async {
     final directory = await getTemporaryDirectory();
-    final file = File(
-      '${directory.path}${Platform.pathSeparator}${widget.asset.name}',
-    );
+    // 資產名嚟自伺服器：只取 basename，唔好俾 ../ 寫出暫存目錄。
+    final rawName = widget.asset.name.split(RegExp(r'[/\\]')).last.trim();
+    final safeName = rawName.isEmpty || rawName == '.' || rawName == '..'
+        ? 'hopeapp-update'
+        : rawName;
+    final file = File('${directory.path}${Platform.pathSeparator}$safeName');
     final complete =
         widget.asset.size > 0 &&
         await file.exists() &&
@@ -306,11 +318,15 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
         var received = 0;
         try {
           await for (final chunk in response) {
-            if (_cancelled) throw '已取消';
+            if (_cancelled) throw zh('已取消');
             sink.add(chunk);
             received += chunk.length;
             if (mounted) {
-              setState(() => _progress = total > 0 ? received / total : null);
+              setState(
+                () => _progress = total > 0
+                    ? (received / total).clamp(0.0, 1.0)
+                    : null,
+              );
             }
           }
           await sink.flush();
@@ -322,19 +338,22 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
       }
       if (_cancelled) {
         await file.delete().catchError((_) => file);
-        throw '已取消';
+        throw zh('已取消');
       }
     }
     if (widget.asset.size > 0 && await file.length() != widget.asset.size) {
       await file.delete().catchError((_) => file);
       throw zh('下载文件大小不符，请重试');
     }
-    final digest = widget.asset.digest;
-    if (digest.startsWith('sha256:')) {
+    final digest = widget.asset.digest.trim().toLowerCase();
+    final expected = digest.startsWith('sha256:')
+        ? digest.substring('sha256:'.length)
+        : digest;
+    // 帶前綴同裸 hex 都驗；格式唔啱先跳過（舊伺服器冇 digest）。
+    if (RegExp(r'^[0-9a-f]{64}$').hasMatch(expected)) {
       if (mounted) setState(() => _status = zh('正在验证…'));
       final actual = await sha256.bind(file.openRead()).first;
-      if (actual.toString() !=
-          digest.substring('sha256:'.length).toLowerCase()) {
+      if (actual.toString() != expected) {
         await file.delete().catchError((_) => file);
         throw zh('下载文件验证失败，请重试');
       }
@@ -346,7 +365,7 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
   Widget build(BuildContext context) {
     final progress = _progress;
     return AlertDialog(
-      title: const Text('正在更新'),
+      title: Text(zh('正在更新')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -363,7 +382,7 @@ class _UpdateDownloadDialogState extends State<_UpdateDownloadDialog> {
       actions: [
         FocusRing(
           radius: 20,
-          child: TextButton(onPressed: _cancel, child: const Text('取消')),
+          child: TextButton(onPressed: _cancel, child: Text(zh('取消'))),
         ),
       ],
     );
@@ -437,7 +456,7 @@ Future<void> _saveIosIpa(File ipa) async {
     bytes: await ipa.readAsBytes(),
     mimeType: 'application/octet-stream',
   );
-  if (saved == null) throw '已取消保存';
+  if (saved == null) throw zh('已取消保存');
 }
 
 Future<void> _openMacDmg(File dmg) async {

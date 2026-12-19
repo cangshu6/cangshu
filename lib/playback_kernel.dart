@@ -403,6 +403,13 @@ abstract class PlaybackKernelHandle {
   Stream<KernelState> get stream;
   Stream<String> get errors;
 
+  /// 呢個 handle 而家係咪真係揸住底層 player。原生核係單例，
+  /// 另一個 session（詳情預開疊頁、預告片）open 咗就會搶走；
+  /// 唔係 current 嗰陣 play/pause/seek 唔可以照派（會控制錯劇），
+  /// session 要重新 open 自己嗰集先再播。mpv 每 session 一個
+  /// Player，永遠 current。
+  bool get isCurrent;
+
   Future<void> open(
     PlaybackPlan plan, {
     required double positionSeconds,
@@ -429,6 +436,9 @@ class MpvKernelHandle implements PlaybackKernelHandle {
 
   @override
   PlaybackKernel get kind => PlaybackKernel.mpv;
+
+  @override
+  bool get isCurrent => true;
 
   @override
   KernelState get state => _stateOf(_player());
@@ -491,35 +501,63 @@ abstract class _ChannelKernelHandle implements PlaybackKernelHandle {
     required String channelName,
     MethodChannel? channel,
     Stream<dynamic>? events,
-  }) : _channelName = channelName,
-       _channel = channel ?? MethodChannel(channelName) {
-    final source =
-        events ?? EventChannel('$channelName/events').receiveBroadcastStream();
-    _subscription = source.listen(
-      _onEvent,
-      onError: (Object error) => _errors.add(error.toString()),
-    );
+  }) : _channel = channel ?? MethodChannel(channelName),
+       _eventSource = events != null
+           ? (() {
+               final broadcast = events.asBroadcastStream();
+               return () => broadcast;
+             })()
+           : (() =>
+                 EventChannel('$channelName/events').receiveBroadcastStream()) {
+    _latest[_registryKey] = this;
+    _subscribe();
   }
 
-  final String _channelName;
   final MethodChannel _channel;
+  final Stream<dynamic> Function() _eventSource;
+
+  String get _registryKey => _channel.name;
 
   // 原生 player 係單例，跨 session 共用：舊 session dispose 嘅 stop
   // 同新 session open 要排隊，唔好舊 stop 後到殺咗新播放（⇄切源/
   // 換劇快速重入）。按 channel 名分隊，AV/Exo 互不影響。
   static final _queues = <String, Future<void>>{};
 
+  // 單例 ownership：最後 open 嘅 handle 先係 owner，佢嘅命令先
+  // 派去原生；俾人搶走嘅舊 handle（詳情預開疊頁、預告片壓住
+  // 預開 session）play/pause/seek 一律唔派，唔好控制錯劇。
+  // _latest 係最後訂閱 EventChannel 嘅 handle：EventChannel
+  // handler 同原生 eventSink 都係單例，舊 handle dispose 時
+  // cancel 訂閱會連新 handle 嘅事件一齊熄，所以唔係 latest
+  // 嘅 handle dispose 唔可以 cancel；open 時唔係 latest 就
+  // 重新訂閱搶返事件流。
+  static final _owners = <String, _ChannelKernelHandle>{};
+  static final _latest = <String, _ChannelKernelHandle>{};
+
+  @override
+  bool get isCurrent =>
+      !_disposed &&
+      identical(_owners[_registryKey], this) &&
+      identical(_latest[_registryKey], this);
+
+  void _subscribe() {
+    _subscription = _eventSource().listen(
+      _onEvent,
+      onError: (Object error) => _errors.add(error.toString()),
+    );
+  }
+
   Future<void> _enqueue(Future<void> Function() operation) {
-    final next = (_queues[_channelName] ?? Future<void>.value())
+    final next = (_queues[_registryKey] ?? Future<void>.value())
         .catchError((Object _) {})
         .then((_) => operation());
-    _queues[_channelName] = next;
+    _queues[_registryKey] = next;
     return next;
   }
 
   final _states = StreamController<KernelState>.broadcast();
   final _errors = StreamController<String>.broadcast();
-  late final StreamSubscription<dynamic> _subscription;
+  late StreamSubscription<dynamic> _subscription;
   KernelState _state = const KernelState();
   bool _disposed = false;
 
@@ -587,6 +625,14 @@ abstract class _ChannelKernelHandle implements PlaybackKernelHandle {
     required double volume,
     required double rate,
   }) async {
+    // 搶返單例：owner 同事件流一齊攞返，唔好開咗自己嗰集但
+    // state 事件仲去緊另一個 handle（位置凍結、播完唔跳集）。
+    _owners[_registryKey] = this;
+    if (!identical(_latest[_registryKey], this)) {
+      _latest[_registryKey] = this;
+      unawaited(_subscription.cancel().catchError((Object _) {}));
+      _subscribe();
+    }
     _state = KernelState(
       position: Duration(milliseconds: (positionSeconds * 1000).round()),
       volume: volume,
@@ -613,34 +659,51 @@ abstract class _ChannelKernelHandle implements PlaybackKernelHandle {
     );
   }
 
-  @override
-  Future<void> play() => _invoke('play');
+  // 俾人搶走單例之後嘅命令一律唔派：舊 session 嘅 pause/seek
+  // 唔可以掂到而家播緊嗰劇。stop 同理（換集 _kStop 掃晒所有
+  // handle，唔可以停咗人哋嗰集）；自己係 owner 先停。
+  bool get _ownsPlayer => identical(_owners[_registryKey], this);
 
   @override
-  Future<void> pause() => _invoke('pause');
+  Future<void> play() => _ownsPlayer ? _invoke('play') : Future<void>.value();
 
   @override
-  Future<void> seek(Duration target) =>
-      _invoke('seek', {'positionMs': target.inMilliseconds});
+  Future<void> pause() => _ownsPlayer ? _invoke('pause') : Future<void>.value();
 
   @override
-  Future<void> setRate(double rate) => _invoke('setRate', {'rate': rate});
+  Future<void> seek(Duration target) => _ownsPlayer
+      ? _invoke('seek', {'positionMs': target.inMilliseconds})
+      : Future<void>.value();
 
   @override
-  Future<void> setVolume(double volume) =>
-      _invoke('setVolume', {'volume': volume / 100});
+  Future<void> setRate(double rate) =>
+      _ownsPlayer ? _invoke('setRate', {'rate': rate}) : Future<void>.value();
 
   @override
-  Future<void> stop() => _invoke('stop');
+  Future<void> setVolume(double volume) => _ownsPlayer
+      ? _invoke('setVolume', {'volume': volume / 100})
+      : Future<void>.value();
+
+  @override
+  Future<void> stop() => _ownsPlayer ? _invoke('stop') : Future<void>.value();
 
   @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
     // 原生 player 單例留返下個 session 重用，只 stop 唔 dispose；
-    // 經 queue 排喺新 session open 之前，唔會殺錯。
-    await _enqueue(() => _invoke('stop'));
-    await _subscription.cancel();
+    // 經 queue 排喺新 session open 之前，唔會殺錯。已經俾人
+    // 搶走就唔好 stop 人哋嗰集。
+    if (_ownsPlayer) {
+      _owners.remove(_registryKey);
+      await _enqueue(() => _invoke('stop'));
+    }
+    // 唔係 latest 唔可以 cancel：EventChannel handler 同原生
+    // sink 都係單例，cancel 會熄埋而家嗰個 handle 嘅事件流。
+    if (identical(_latest[_registryKey], this)) {
+      _latest.remove(_registryKey);
+      await _subscription.cancel();
+    }
     await _states.close();
     await _errors.close();
   }
@@ -655,14 +718,25 @@ class AvPlayerKernelHandle extends _ChannelKernelHandle {
   @override
   PlaybackKernel get kind => PlaybackKernel.avplayer;
 
+  /// 画面比例：Dart OverflowBox 已按 videoFit 定盒，stretch／
+  /// 4:3／16:9 盒比例唔等於片源比例，原生要 .resize 拉伸填盒，
+  /// 唔好 resizeAspectFill 裁切（同 mpv BoxFit.fill 口徑一致）。
+  Future<void> setVideoGravity({required bool stretch}) => _ownsPlayer
+      ? _invoke('setVideoGravity', {'stretch': stretch})
+      : Future<void>.value();
+
   /// AirPlay 路由選擇（AVRoutePickerView）。
-  Future<void> showRoutePicker() => _invoke('showRoutePicker');
+  Future<void> showRoutePicker() =>
+      _ownsPlayer ? _invoke('showRoutePicker') : Future<void>.value();
 
   /// 系統畫中畫 start/stop＋自動進入（iOS）。
-  Future<void> startPictureInPicture() => _invoke('startPictureInPicture');
-  Future<void> stopPictureInPicture() => _invoke('stopPictureInPicture');
-  Future<void> setAutoPictureInPicture(bool enabled) =>
-      _invoke('setAutoPictureInPicture', {'enabled': enabled});
+  Future<void> startPictureInPicture() =>
+      _ownsPlayer ? _invoke('startPictureInPicture') : Future<void>.value();
+  Future<void> stopPictureInPicture() =>
+      _ownsPlayer ? _invoke('stopPictureInPicture') : Future<void>.value();
+  Future<void> setAutoPictureInPicture(bool enabled) => _ownsPlayer
+      ? _invoke('setAutoPictureInPicture', {'enabled': enabled})
+      : Future<void>.value();
 }
 
 /// ExoPlayer 實作（channel `duanju/exoplayer`，viewType

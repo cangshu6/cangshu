@@ -51,3 +51,28 @@ BridgeEnsureAction bridgeEnsureAction({
   // 背景自動驗證關咗：唔彈驗證頁，但已保存登入嘅橋接恢復照做。
   return needsRestore ? BridgeEnsureAction.restore : BridgeEnsureAction.none;
 }
+
+/// 在途驗證 job 係咪覆蓋到另一個驗證請求嘅參數。
+///
+/// 同一源同時多個 ensureVerified 只跑一次驗證，但參數唔同唔可以
+/// 互相頂替：
+/// - restoreOnly 嘅 job 探到互動挑戰會安靜收起、唔彈驗證頁，
+///   覆蓋唔到需要 verify（彈頁）嘅請求；反過來 verify job
+///   覆蓋到 restore 請求。
+/// - registerBridgeOnNoChallenge=false 嘅 job 無挑戰嗰陣唔登記
+///   橋接，覆蓋唔到需要登記嘅請求；true 覆蓋到 false。
+/// 唔覆蓋嗰陣呼叫方要等在途 job 完，再重新評估自己仲需唔需要
+/// 跑（狀態可能已經俾在途 job 滿足咗）。
+bool verifyJobCovers({
+  required bool ongoingRestoreOnly,
+  required bool ongoingRegisterBridgeOnNoChallenge,
+  required bool restoreOnly,
+  required bool registerBridgeOnNoChallenge,
+}) {
+  if (!restoreOnly && ongoingRestoreOnly) return false;
+  if (registerBridgeOnNoChallenge &&
+      !ongoingRegisterBridgeOnNoChallenge) {
+    return false;
+  }
+  return true;
+}

@@ -122,6 +122,12 @@ List<SyncItem> mergeSyncItems(List<SyncItem> local, List<SyncItem> remote) {
   return byKey.values.toList();
 }
 
+/// 單項 data 超過 server 64KB 上限：推上去成批會俾拒，
+/// 之後每一輪同步都卡喺同一批。引擎推送前逐項隔離呢啲項，
+/// 其餘照推，唔好俾一項壞資料塞死成個同步。
+bool syncItemDataTooLarge(SyncItem item) =>
+    utf8.encode(jsonEncode(item.data)).length > 64 * 1024;
+
 /// Push 分批：每批 ≤[maxItems] 項且 JSON 估算 ≤[maxBytes]，
 /// 避免撞 server 的 1000 items / 2MB 上限。
 List<List<SyncItem>> chunkSyncItems(
@@ -194,7 +200,13 @@ class SyncMeta {
   /// 記錄一次使用者意圖改動。 [updatedAt] 唔傳就用嚴格遞增
   /// 發生器出新時間；history 用 WatchEntry 自身時間傳入。
   void touch(String collection, String id, {int? updatedAt, int? nowMs}) {
-    final ts = updatedAt ?? nextUpdatedAt(nowMs ?? 0);
+    var ts = updatedAt ?? nextUpdatedAt(nowMs ?? 0);
+    // 時間戳唔可以倒退：history 用 entry 自身時間 touch，
+    // 同步拉過較新記錄之後本地舊時間寫入若將書記改細，
+    // 之後較舊嘅遠端項會誤贏、覆蓋新資料；相等亦會俾
+    // server LWW 靜默丟棄。倒退/相等一律 bump 到既有+1。
+    final existing = localUpdatedAt(collection, id);
+    if (ts <= existing) ts = existing + 1;
     if (ts > lastIssuedMs) lastIssuedMs = ts;
     (items[collection] ??= {})[id] = ts;
     tombstones.removeWhere(

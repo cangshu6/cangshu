@@ -77,6 +77,11 @@ class _FakeNativeHandle implements PlaybackKernelHandle {
   @override
   final PlaybackKernel kind;
   bool failOpen = false;
+  bool current = true;
+  var opens = 0;
+
+  @override
+  bool get isCurrent => current;
   KernelState _state = const KernelState();
   final _states = StreamController<KernelState>.broadcast();
   final _errors = StreamController<String>.broadcast();
@@ -103,6 +108,7 @@ class _FakeNativeHandle implements PlaybackKernelHandle {
     required double volume,
     required double rate,
   }) async {
+    opens++;
     if (failOpen) throw StateError('native open failed');
     _state = KernelState(
       position: Duration(milliseconds: (positionSeconds * 1000).round()),
@@ -682,6 +688,73 @@ void main() {
     expect(session.routeNotice, zh('已自动切换到 mpv'));
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
   });
+  test('native buffering does not cancel a held boost', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final handle = _FakeNativeHandle(PlaybackKernel.avplayer);
+    final store = await openStore();
+    final (session, _) = await _open(
+      _PlaybackRepository(),
+      store,
+      nativeHandles: {PlaybackKernel.avplayer: handle},
+    );
+    handle.emit(
+      const KernelState(
+        position: Duration(seconds: 10),
+        duration: Duration(seconds: 100),
+        playing: true,
+        videoSize: Size(1920, 1080),
+      ),
+    );
+    await pumpEventQueue();
+    session.holdBoost();
+    expect(session.boosting, isTrue);
+    // 原生核 buffering：playing=false 但唔係暫停，boost 要留。
+    handle.emit(
+      const KernelState(
+        position: Duration(seconds: 10),
+        duration: Duration(seconds: 100),
+        playing: false,
+        buffering: true,
+        videoSize: Size(1920, 1080),
+      ),
+    );
+    await pumpEventQueue();
+    expect(session.boosting, isTrue);
+    // 真暫停先取消 boost。
+    handle.emit(
+      const KernelState(
+        position: Duration(seconds: 10),
+        duration: Duration(seconds: 100),
+        playing: false,
+        videoSize: Size(1920, 1080),
+      ),
+    );
+    await pumpEventQueue();
+    expect(session.boosting, isFalse);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+  });
+
+  test('starting after the native singleton was stolen reloads', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final handle = _FakeNativeHandle(PlaybackKernel.avplayer);
+    final repository = _PlaybackRepository();
+    final store = await openStore();
+    final (session, _) = await _open(
+      repository,
+      store,
+      autoplay: false,
+      nativeHandles: {PlaybackKernel.avplayer: handle},
+    );
+    final resolvedBefore = repository.resolved.length;
+    // 另一個 session 搶走原生單例之後，start 唔可以就咁 play
+    // 人哋嗰集，要重新載入自己嗰集。
+    handle.current = false;
+    session.start(0);
+    await pumpEventQueue();
+    expect(repository.resolved.length, greaterThan(resolvedBefore));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+  });
+
   testWidgets('settings sheet shows actual kernel and updates on fallback', (
     tester,
   ) async {

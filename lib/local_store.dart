@@ -1034,6 +1034,7 @@ class LocalStore extends ChangeNotifier {
     if (adult == null) return unknownVisible;
     return !adult;
   }
+
   List<SourceSite> get sources {
     final pinned = pinnedSources;
     final latency = sortSourcesByLatency ? sourceLatency : const {};
@@ -1906,10 +1907,9 @@ class LocalStore extends ChangeNotifier {
   /// 單條唔可以清走成份記錄）。
   List<String> get _storedRecentSearches {
     if (locked) return const [];
-    return _list(_userSettings['recentSearches'])
-        .whereType<String>()
-        .take(20)
-        .toList();
+    return _list(
+      _userSettings['recentSearches'],
+    ).whereType<String>().take(20).toList();
   }
 
   /// 綠色模式下成個「最近搜索」唔出（搜尋詞本身可能係成人
@@ -2534,9 +2534,9 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!isFavorite(id) || epoch != _epoch) return;
-      await _saveStates(
-        Map.of(_followStates)..[id] = _followStates[id]!.markRead(),
-      );
+      // 同步/備份嚟嘅收藏可能冇 followState：補建，唔好 ! 冧。
+      final state = _followStates[id] ?? FollowState.initial(_favorites[id]!);
+      await _saveStates(Map.of(_followStates)..[id] = state.markRead());
       _notify();
     });
   }
@@ -2545,7 +2545,7 @@ class LocalStore extends ChangeNotifier {
     final epoch = _epoch;
     return _queue(() async {
       if (!isFavorite(id) || epoch != _epoch) return;
-      final current = _followStates[id]!;
+      final current = _followStates[id] ?? FollowState.initial(_favorites[id]!);
       final updated = current.markSeriesSeasonRead(seasonId);
       if (identical(current, updated)) return;
       await _saveStates(Map.of(_followStates)..[id] = updated);
@@ -2652,7 +2652,8 @@ class LocalStore extends ChangeNotifier {
             favorites[drama.id] = merged;
             favoritesChanged = true;
           }
-          states[drama.id] = states[drama.id]!.observe(merged);
+          states[drama.id] = (states[drama.id] ?? FollowState.initial(merged))
+              .observe(merged);
         }
         if (history[drama.id] case final watched?) {
           final merged = watched.drama.merge(drama);
@@ -2882,13 +2883,17 @@ class LocalStore extends ChangeNotifier {
       data['sourceOrder'] = _backupSourceIds(order);
     }
     if (data['pinnedSources'] case final Object pinned) {
-      if (pinned is List && pinned.length <= 1000) {
-        data['pinnedSources'] = _backupSourceIds(pinned);
+      // 同 sourceOrder 一致：形狀壞就拒收，唔好原封不動存入
+      // 設定俾之後嘅讀取逐處兜。
+      if (pinned is! List || pinned.length > 1000) {
+        throw FormatException(zh('备份置顶站源无效'));
       }
+      data['pinnedSources'] = _backupSourceIds(pinned);
     }
     if (data['tabOrder'] case final Object order) {
       if (order is! List ||
           order.length > defaultTabOrder.length ||
+          order.toSet().length != order.length ||
           order.any(
             (name) => name is! String || !defaultTabOrder.contains(name),
           )) {
@@ -2902,10 +2907,19 @@ class LocalStore extends ChangeNotifier {
       data['modules'] = _backupSourceIds(modules);
     }
     if (data['schema'] == 2) {
+      if (data['library'] is! Map) {
+        throw FormatException(zh('备份记录无效'));
+      }
       _validateLibrary(data['library'] as Map);
     } else {
+      if (data['libraries'] is! Map) {
+        throw FormatException(zh('备份记录无效'));
+      }
       final libraries = data['libraries'] as Map;
       for (final profile in _readLegacyProfiles(data['profiles'])) {
+        if (libraries[profile.id] is! Map) {
+          throw FormatException(zh('备份记录无效'));
+        }
         _validateLibrary(libraries[profile.id] as Map);
       }
     }
@@ -2913,6 +2927,9 @@ class LocalStore extends ChangeNotifier {
   }
 
   void _validateLibrary(Map<dynamic, dynamic> library) {
+    if (library['history'] is! List || library['favorites'] is! List) {
+      throw FormatException(zh('备份记录无效'));
+    }
     final history = library['history'] as List,
         favorites = library['favorites'] as List;
     if (history.length > 300 || favorites.length > 20000) {
@@ -2959,6 +2976,30 @@ class LocalStore extends ChangeNotifier {
           item.tag.runes.length > 80) {
         throw FormatException(zh('备份收藏标签无效'));
       }
+    }
+    // 女優/演員追蹤之前完全冇驗證：壞行入到追劇頁先出事，
+    // 重複 id 令 counts 同 toggle 全部亂。驗證＋去重後先存。
+    if (library['actressFollows'] case final Object rawFollows) {
+      if (rawFollows is! List || rawFollows.length > 5000) {
+        throw FormatException(zh('备份追踪记录无效'));
+      }
+      final seen = <String>{};
+      final follows = <Map<String, dynamic>>[];
+      for (final row in rawFollows) {
+        final ActressFollow? follow;
+        try {
+          follow = ActressFollow.fromJson(row);
+        } catch (_) {
+          throw FormatException(zh('备份追踪记录无效'));
+        }
+        if (follow == null ||
+            follow.knownSlugs.length > 5000 ||
+            follow.newSlugs.length > 5000) {
+          throw FormatException(zh('备份追踪记录无效'));
+        }
+        if (seen.add(follow.id)) follows.add(follow.toJson());
+      }
+      library['actressFollows'] = follows;
     }
   }
 
@@ -3392,7 +3433,9 @@ class LocalStore extends ChangeNotifier {
                   final drama = Drama.fromJson(
                     Map<String, dynamic>.from(map['drama'] as Map),
                   );
-                  if (drama.id.isEmpty) break;
+                  // item id 同 drama id 對唔上就成項唔收：收咗
+                  // 之後 tombstone 用 item id 刪唔走，記錄永遠留低。
+                  if (drama.id.isEmpty || drama.id != item.id) break;
                   final previous = favorites[drama.id];
                   favorites[drama.id] = previous?.merge(drama) ?? drama;
                   favoritesChanged = true;
@@ -3410,6 +3453,7 @@ class LocalStore extends ChangeNotifier {
                   final entry = WatchEntry.fromJson(
                     Map<String, dynamic>.from(item.data as Map),
                   );
+                  if (entry.drama.id != item.id) break;
                   final previous = history[entry.drama.id];
                   history[entry.drama.id] = previous == null
                       ? entry
@@ -3434,6 +3478,10 @@ class LocalStore extends ChangeNotifier {
                   final drama = Drama.fromJson(
                     Map<String, dynamic>.from(item.data as Map),
                   );
+                  if (drama.id != parsed.dramaId ||
+                      drama.source != parsed.source) {
+                    break;
+                  }
                   final index = list.indexWhere((d) => d.id == drama.id);
                   if (index >= 0) {
                     list[index] = list[index].merge(drama);
@@ -3475,9 +3523,14 @@ class LocalStore extends ChangeNotifier {
                       userChanged = true;
                     }
                   case 'moduleSetting':
-                    final modules = {
-                      for (final entry in moduleSettingsMap.entries)
-                        entry.key: Map<String, dynamic>.from(entry.value),
+                    // 由今批已累積嘅 global 攞，唔好每次由舊
+                    // _settings 重建：同批多個模組設定會互相覆蓋，
+                    // 得最後一個留低。
+                    final modules = <String, Map<String, dynamic>>{
+                      for (final entry in _map(
+                        global['moduleSettings'] ?? moduleSettingsMap,
+                      ).entries)
+                        entry.key: Map<String, dynamic>.from(_map(entry.value)),
                     };
                     final values = modules[parsed.source] ??= {};
                     if (item.deleted) {
@@ -3488,7 +3541,14 @@ class LocalStore extends ChangeNotifier {
                     global['moduleSettings'] = modules;
                     globalChanged = true;
                   case 'favoriteTag':
-                    final tags = _allStoredFavoriteTags().toList();
+                    // 同 moduleSetting：由今批累積嘅 user 攞，
+                    // 同批多個標籤先唔會互相覆蓋。
+                    final tags = user.containsKey('favoriteTags')
+                        ? <FavoriteTag>[
+                            for (final row in _rows(user['favoriteTags']))
+                              FavoriteTag.fromJson(row),
+                          ]
+                        : _allStoredFavoriteTags().toList();
                     tags.removeWhere(
                       (tag) =>
                           tag.source == parsed.source && tag.tag == parsed.sub,

@@ -299,6 +299,21 @@ void main() {
     expect(controller.moving, isFalse);
   });
 
+  test('4x boost ticks from a 500ms native ticker are not jumps', () async {
+    var now = DateTime(2026);
+    final controller = _open(_DanmakuRepository(), now: () => now);
+    _update(controller, speed: 4);
+    await _flush();
+    final revision = controller.motionRevision;
+    // ExoPlayer ticker 500ms 一報，4 倍每報前進約 2000ms
+    // （連 jitter 2100）：唔可以誤判跳轉取消載入。
+    now = now.add(const Duration(milliseconds: 500));
+    _update(controller, position: 2100, speed: 4);
+    now = now.add(const Duration(milliseconds: 500));
+    _update(controller, position: 4200, speed: 4);
+    expect(controller.motionRevision, revision);
+  });
+
   test('long playback keeps only nearby windows', () async {
     final repository = _DanmakuRepository();
     final controller = _open(repository);
@@ -366,58 +381,66 @@ void main() {
     expect(controller.status, '已載入 1 條彈幕');
   });
 
-  test('repeated text within the merge window collapses into one entry',
-      () async {
-    final repository = _DanmakuRepository()
-      ..response = (request) => DanmakuPage(
-        episodeId: request.plan.danmakuId,
-        startMs: request.startMs,
-        nextMs: request.startMs + danmakuWindowMs,
-        items: [
-          DanmakuItem(id: 'a', text: '爷青回', timeMs: request.startMs),
-          DanmakuItem(id: 'b', text: '爷青回', timeMs: request.startMs + 3000),
-          DanmakuItem(id: 'c', text: '前排放板凳', timeMs: request.startMs + 4000),
-          DanmakuItem(id: 'd', text: '爷青回', timeMs: request.startMs + 8000),
-          DanmakuItem(id: 'e', text: '爷青回', timeMs: request.startMs + 12000),
-        ],
-      );
-    final controller = _open(repository)..setMergeWindow(DanmakuMerge.ten);
-    _update(controller);
-    await _flush();
-    expect(controller.items.map((item) => item.text), ['爷青回', '前排放板凳', '爷青回']);
-    expect(controller.items.map((item) => item.count), [3, 1, 1]);
-    expect(controller.items.first.timeMs, 0);
-    expect(controller.items.first.id, 'a#3');
-    expect(controller.itemCount, 5);
-    expect(controller.status, '已載入 5 條彈幕');
-  });
+  test(
+    'repeated text within the merge window collapses into one entry',
+    () async {
+      final repository = _DanmakuRepository()
+        ..response = (request) => DanmakuPage(
+          episodeId: request.plan.danmakuId,
+          startMs: request.startMs,
+          nextMs: request.startMs + danmakuWindowMs,
+          items: [
+            DanmakuItem(id: 'a', text: '爷青回', timeMs: request.startMs),
+            DanmakuItem(id: 'b', text: '爷青回', timeMs: request.startMs + 3000),
+            DanmakuItem(id: 'c', text: '前排放板凳', timeMs: request.startMs + 4000),
+            DanmakuItem(id: 'd', text: '爷青回', timeMs: request.startMs + 8000),
+            DanmakuItem(id: 'e', text: '爷青回', timeMs: request.startMs + 12000),
+          ],
+        );
+      final controller = _open(repository)..setMergeWindow(DanmakuMerge.ten);
+      _update(controller);
+      await _flush();
+      expect(controller.items.map((item) => item.text), [
+        '爷青回',
+        '前排放板凳',
+        '爷青回',
+      ]);
+      expect(controller.items.map((item) => item.count), [3, 1, 1]);
+      expect(controller.items.first.timeMs, 0);
+      expect(controller.items.first.id, 'a#3');
+      expect(controller.itemCount, 5);
+      expect(controller.status, '已載入 5 條彈幕');
+    },
+  );
 
-  test('the merge window applies to the whole span and can be switched off',
-      () async {
-    final repository = _DanmakuRepository()
-      ..response = (request) => DanmakuPage(
-        episodeId: request.plan.danmakuId,
-        startMs: request.startMs,
-        nextMs: request.startMs + danmakuWindowMs,
-        items: [
-          DanmakuItem(id: 'a', text: '好家伙', timeMs: request.startMs),
-          DanmakuItem(id: 'b', text: '好家伙', timeMs: request.startMs + 6000),
-          DanmakuItem(id: 'c', text: '好家伙', timeMs: request.startMs + 26000),
-        ],
-      );
-    final controller = _open(repository)..setMergeWindow(DanmakuMerge.thirty);
-    _update(controller);
-    await _flush();
-    expect(controller.items.map((item) => item.count), [3]);
+  test(
+    'the merge window applies to the whole span and can be switched off',
+    () async {
+      final repository = _DanmakuRepository()
+        ..response = (request) => DanmakuPage(
+          episodeId: request.plan.danmakuId,
+          startMs: request.startMs,
+          nextMs: request.startMs + danmakuWindowMs,
+          items: [
+            DanmakuItem(id: 'a', text: '好家伙', timeMs: request.startMs),
+            DanmakuItem(id: 'b', text: '好家伙', timeMs: request.startMs + 6000),
+            DanmakuItem(id: 'c', text: '好家伙', timeMs: request.startMs + 26000),
+          ],
+        );
+      final controller = _open(repository)..setMergeWindow(DanmakuMerge.thirty);
+      _update(controller);
+      await _flush();
+      expect(controller.items.map((item) => item.count), [3]);
 
-    controller.setMergeWindow(DanmakuMerge.ten);
-    expect(controller.items.map((item) => item.count), [2, 1]);
-    expect(controller.items.map((item) => item.text), ['好家伙', '好家伙']);
+      controller.setMergeWindow(DanmakuMerge.ten);
+      expect(controller.items.map((item) => item.count), [2, 1]);
+      expect(controller.items.map((item) => item.text), ['好家伙', '好家伙']);
 
-    controller.setMergeWindow(DanmakuMerge.off);
-    expect(controller.items, hasLength(3));
-    expect(controller.items.map((item) => item.id), ['a', 'b', 'c']);
-  });
+      controller.setMergeWindow(DanmakuMerge.off);
+      expect(controller.items, hasLength(3));
+      expect(controller.items.map((item) => item.id), ['a', 'b', 'c']);
+    },
+  );
 
   test('identical blocked words do not reload the layout', () async {
     final controller = _open(_DanmakuRepository());

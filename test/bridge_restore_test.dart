@@ -170,4 +170,55 @@ void main() {
       );
     });
   });
+  group('verifyJobCovers', () {
+    bool covers({
+      bool ongoingRestoreOnly = false,
+      bool ongoingRegister = false,
+      bool restoreOnly = false,
+      bool register = false,
+    }) => verifyJobCovers(
+      ongoingRestoreOnly: ongoingRestoreOnly,
+      ongoingRegisterBridgeOnNoChallenge: ongoingRegister,
+      restoreOnly: restoreOnly,
+      registerBridgeOnNoChallenge: register,
+    );
+
+    test('same parameters cover each other', () {
+      expect(covers(), isTrue);
+      expect(
+        covers(
+          ongoingRestoreOnly: true,
+          ongoingRegister: true,
+          restoreOnly: true,
+          register: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('restore-only job does not cover a verify request', () {
+      // restore job 探到挑戰唔彈頁，verify 請求等完要再評估。
+      expect(covers(ongoingRestoreOnly: true), isFalse);
+      // 反過來 verify job 覆蓋 restore 請求。
+      expect(covers(restoreOnly: true), isTrue);
+    });
+
+    test('no-register job does not cover a register request', () {
+      expect(covers(register: true), isFalse);
+      expect(covers(ongoingRegister: true), isTrue);
+      expect(
+        covers(
+          ongoingRestoreOnly: true,
+          ongoingRegister: true,
+          restoreOnly: true,
+          register: true,
+        ),
+        isTrue,
+      );
+      expect(
+        covers(ongoingRestoreOnly: true, ongoingRegister: true, register: true),
+        isFalse,
+      );
+    });
+  });
 }

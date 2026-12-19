@@ -80,16 +80,24 @@ class SourceCatalog {
   List<RankingBoard> get boards => _boards;
 
   List<CatalogCategory> get categories {
+    // 遠端分類按 id 去重，唔按顯示名：同名唔同 id 係兩個真分類
+    // （例如唔同 kind／唔同子站嘅「電影」），按名去重會靜默丟棄
+    // 後面嗰個，佢嘅內容永遠入唔到。重複 id 先至丟棄（tab 以 id
+    // 為鍵，第二個同 id 分類本身就入唔到）。顯示名集合只用嚟擋
+    // 本地桶同遠端分類重名（本地桶係由項目分類名衍生，遠端已有
+    // 同名分類就唔使再出一個）。
     final names = <String>{};
+    final ids = <String>{};
     final remote = [
       for (final category in _remote)
-        if (category.id.isNotEmpty && names.add(categoryName(category.name)))
+        if (category.id.isNotEmpty && ids.add(category.id))
           CatalogCategory(
             category.id,
             categoryName(category.name),
             kind: category.kind,
           ),
     ];
+    names.addAll(remote.map((category) => category.name));
     final topics = remote.any(
       (category) => category.id.startsWith(topicPrefix),
     );
@@ -210,6 +218,7 @@ class SourceCatalog {
     String query, {
     int page = 1,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   }) async {
     // 按需驗證（+210 第 9 項）：同 fetch 一樣，開模組搜尋嗰陣先驗。
     await repository.ensureVerified(source.id);
@@ -218,6 +227,7 @@ class SourceCatalog {
       query: query,
       page: page,
       filters: await _filtersAllowed() ? filters : const {},
+      tagSearch: tagSearch,
     );
     // 搜尋冇分類上下文：逐件已有 kind 照用；冇嘅按 item 分類名
     // 對返分類申報 kind 蓋章，唔好漫畫／小說搜尋結果當影片開。

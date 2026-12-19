@@ -330,10 +330,11 @@ func (cache *nativeComicCache) download(ctx context.Context, address, referer st
 	// mediaAuth 的模組時帶上授權頭；公開頁圖無授權模組，行為不變。
 	// 憑證攞唔到係設定問題，唔值得用 downloadWithRetry 重試三次，
 	// 直接當永久錯誤。
-	authorizer, authValue, err := cache.downloader.attachMediaAuthorization(request, referer)
+	authorizer, authHeader, authValue, err := cache.downloader.attachMediaAuthorization(request, referer)
 	if err != nil {
 		return nil, &comicPermanentError{err: fmt.Errorf("获取页面凭证失败: %w", err)}
 	}
+	guard := newRedirectAuthGuard(request.URL, authHeader, authValue)
 	base := cache.downloader.comicClient
 	if base == nil {
 		base = cache.downloader.client
@@ -343,6 +344,7 @@ func (cache *nativeComicCache) download(ctx context.Context, address, referer st
 		if len(via) >= 5 || !ValidNativeCoverURL(request.URL) {
 			return &comicPermanentError{err: errors.New("页面图片重定向地址无效")}
 		}
+		guard.apply(request)
 		if strings.TrimSpace(referer) != "" {
 			request.Header.Set("Referer", referer)
 		}
@@ -357,7 +359,8 @@ func (cache *nativeComicCache) download(ctx context.Context, address, referer st
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 		response.Body.Close()
 		authorizer.RejectMediaAuthorization(request.URL, authValue)
-		if _, _, err := cache.downloader.attachMediaAuthorization(request, referer); err != nil {
+		_, guard.header, guard.value, err = cache.downloader.attachMediaAuthorization(request, referer)
+		if err != nil {
 			return nil, &comicPermanentError{err: fmt.Errorf("获取页面凭证失败: %w", err)}
 		}
 		response, err = client.Do(request)
@@ -379,9 +382,17 @@ func (cache *nativeComicCache) download(ctx context.Context, address, referer st
 	if len(data) > nativeComicMaxBytes {
 		return nil, errComicImageTooLarge
 	}
-	// 同封面共用 decodeDownloadedImage：先解密先俾
-	// processComicImage 解碼驗證，加密頁圖唔會俾檔頭擋走。
-	data, _ = decodeDownloadedImage(data, decrypt)
+	// 同封面共用 decodeDownloadedImage：先解密先驗證檔頭，
+	// 解密失敗／唔係圖片即刻報錯，唔好將壞圖當成功交俾
+	// processComicImage（封面路一向咁做，呢度以前丟棄 valid
+	// 旗標，兩邊 fallback 唔一致）。錯誤係確定性嘅（同一 URL
+	// 重試都係同一份壞數據），用 permanent 唔好 downloadWithRetry
+	// 白等三次；processComicImage 嘅解碼驗證保留做第二道。
+	var valid bool
+	data, valid = decodeDownloadedImage(data, decrypt)
+	if !valid {
+		return nil, &comicPermanentError{err: errors.New("站源未返回有效页面图片")}
+	}
 	return data, nil
 }
 

@@ -43,6 +43,39 @@ func nativeCatalogKey(source, category string) string {
 	return source
 }
 
+// errFiltersUnsupported 用戶揀咗篩選、但站源唔支援嗰陣回呢個錯：
+// 唔好靜默跌回無篩選結果冒充已篩選。前端篩選列常駐喺錯誤狀態
+// 上方，用戶清走選擇（揀返「全部」）就恢復。
+var errFiltersUnsupported = errors.New("该站源不支持筛选，请清除筛选后重试")
+
+// nativeHasFilterPicks 報告 filters 入面有冇用戶篩選選擇。
+// folder 係文件夾導航鍵、唔係篩選，唔計。
+func nativeHasFilterPicks(filters map[string]string) bool {
+	for id, value := range filters {
+		if id != "folder" && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeProviderSupportsFilters 報告 provider 係咪真係收篩選選擇：
+// 目錄行 FilteredCataloger、搜尋行 FilteredSearcher／
+// FilteredWarningSearcher。JS 模組 provider 三樣都實作（選擇經
+// 第三參數傳俾模組）；冇實作嘅 provider 以前會靜默行無篩選路。
+func nativeProviderSupportsFilters(provider Provider, search bool) bool {
+	if provider == nil {
+		return false
+	}
+	if search {
+		_, plain := provider.(FilteredSearcher)
+		_, warning := provider.(FilteredWarningSearcher)
+		return plain || warning
+	}
+	_, ok := provider.(FilteredCataloger)
+	return ok
+}
+
 // nativeFilters returns the filter groups a module declares for one
 // catalog category. Modules without a filters export (or with a failing
 // one) yield an empty list, never an error, so the catalog UI can simply
@@ -67,6 +100,14 @@ func (engine *nativeEngine) nativeFilters(ctx context.Context, input nativeInput
 	}
 	filtered, ok := provider.(FilterProvider)
 	if !ok {
+		return []FilterGroup{}, nil
+	}
+	// 篩選列喺目錄同搜尋共用同一份 groups（搜尋以空分類問），
+	// 兩條路都要真係收選擇先顯示：淨係一邊支援就出死控件，
+	// 用戶揀咗都唔生效。唔支援就回空、UI 唔顯示篩選列，
+	// 同冇申報 filters 嘅模組一致。
+	if !nativeProviderSupportsFilters(provider, false) ||
+		!nativeProviderSupportsFilters(provider, true) {
 		return []FilterGroup{}, nil
 	}
 	groups, err := filtered.Filters(ctx, category)

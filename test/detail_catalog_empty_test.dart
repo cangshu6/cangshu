@@ -32,6 +32,7 @@ class _EmptyCatalogRepository extends FakeRepository {
     String lane = '',
     bool force = false,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   }) async {
     catalogCalls++;
     return CatalogPage(const [], page: page);
@@ -120,6 +121,7 @@ void main() {
     // 逐件 kind 明示優先，唔俾站源申報蓋過。
     expect(detailEpisodeUnit(drama(source: 'imagesrc', kind: 'video')), '集');
     expect(detailEpisodeUnit(drama(source: 'imagesrc', kind: 'comic')), '话');
+    expect(detailEpisodeUnit(drama(source: 'imagesrc', kind: 'novel')), '章');
     expect(detailEpisodeUnit(drama(source: 'comicsrc', kind: 'image')), '组');
     // 逐件 comic/novel 標記（冇 kind）。
     expect(detailEpisodeUnit(drama(comic: true)), '话');

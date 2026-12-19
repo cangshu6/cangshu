@@ -61,8 +61,7 @@ class DanmakuController extends ChangeNotifier {
   bool get canRetry => visible && _failures.isNotEmpty;
   List<String> get blockedWords => _words;
   DanmakuMerge get mergeWindow => _merge;
-  int get itemCount =>
-      items.fold<int>(0, (total, item) => total + item.count);
+  int get itemCount => items.fold<int>(0, (total, item) => total + item.count);
   int get blockedCount => _blocked;
   String get status {
     if (!_enabled) return zh('弹幕已关闭');
@@ -149,11 +148,15 @@ class DanmakuController extends ChangeNotifier {
         _anchorPosition + (_anchorMoving ? elapsed * _anchorRate : 0);
     final drift = !_seeking && (nextPosition - expected).abs() > 600;
     final durationChanged = nextDuration != durationMs && durationMs > 0;
+    // 跳轉門檻要跟倍速同採樣間隔：原生核 ticker 500ms 一報，
+    // 4 倍 boost 每報位置前進 2000ms，固定 2000 門檻會每 tick
+    // 誤判跳轉、取消載入緊嘅彈幕窗。預期前進量加 1 秒容差先算跳。
+    final expectedAdvance = _anchorMoving ? elapsed * _anchorRate : 0;
     final jumped =
         !_seeking &&
         (discontinuity ||
             nextPosition < positionMs ||
-            nextPosition - positionMs > 2000);
+            nextPosition - positionMs > 2000 + expectedAdvance);
     if (durationChanged) {
       _cancel();
       _pages.clear();

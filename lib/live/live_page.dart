@@ -184,7 +184,8 @@ class _LivePageState extends State<LivePage> {
       setState(() {
         if (append) {
           _loadingMore = false;
-          _hasMore = false;
+          // 續載失敗保留「加载更多」掣俾用戶重試同一頁，唔好
+          // 一次網絡失敗就當冇下一頁，要切分類先返嚟。
         } else {
           _loading = false;
           // 同一分类重新加载失败时保留上一次的内容，避免闪回空态。

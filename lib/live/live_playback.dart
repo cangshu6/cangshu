@@ -42,6 +42,8 @@ class LivePlaybackController extends ChangeNotifier {
   bool _loading = false;
   bool _buffering = false;
   bool _paused = false;
+  bool _resumeOnForeground = false;
+  DateTime? _framesAt;
   bool _disposed = false;
   String? _error;
 
@@ -125,6 +127,7 @@ class LivePlaybackController extends ChangeNotifier {
       player.stream.videoParams.listen((parameters) {
         final size = videoDisplaySize(parameters);
         if (_disposed || size == null) return;
+        if (!_frames) _framesAt = DateTime.now();
         _frames = true;
         _stall?.cancel();
         final ratio = size.width / size.height;
@@ -170,6 +173,14 @@ class LivePlaybackController extends ChangeNotifier {
     _route = 0;
     _error = null;
     if (!autoplay || channels.isEmpty) {
+      // 唔自動播唔等於繼續播上一台：停咗舊串流先。
+      _generation++;
+      _loading = false;
+      _paused = true;
+      _reconnect?.cancel();
+      _stall?.cancel();
+      unawaited(_player?.stop().catchError((Object _) {}));
+      unawaited(_keepAwake(false));
       notifyListeners();
       return;
     }
@@ -188,10 +199,16 @@ class LivePlaybackController extends ChangeNotifier {
     final channel = _channels[index.clamp(0, _channels.length - 1)];
     final source = _source;
     if (source == null) return;
-    if (!reconnect) _retries = 0;
+    if (!reconnect) {
+      _retries = 0;
+      // 用戶主動揀台／換線當想播；載入期間再撳暫停會改返
+      // _paused，open 嗰陣跟最新意圖，唔好播返出嚟。
+      _paused = false;
+      _resumeOnForeground = false;
+    }
     if (!reconnect && index != _index) _route = 0;
     final token = ++_generation;
-    _index = index;
+    _index = index.clamp(0, _channels.length - 1);
     _loading = true;
     if (!reconnect) _error = null;
     notifyListeners();
@@ -202,20 +219,21 @@ class LivePlaybackController extends ChangeNotifier {
       final plan = await _resolve(source, channel);
       if (_disposed || token != _generation) return;
       _frames = false;
+      _framesAt = null;
       await _applyUserAgent(plan.headers);
       await player.open(
         Media(
           plan.url,
           httpHeaders: plan.headers.isEmpty ? null : plan.headers,
         ),
+        play: !_paused,
       );
       if (_disposed || token != _generation) return;
       _loading = false;
       _error = null;
-      _paused = false;
       // 直播没有进度条提醒用户，屏幕自动熄灭会被当成「播放失败」，
-      // 起播成功后保持常亮，退出播放页时还原。
-      unawaited(_keepAwake(true));
+      // 起播成功后保持常亮，暫停／出錯／退出播放页时还原。
+      unawaited(_keepAwake(!_paused));
       _armStallWatch();
       notifyListeners();
     } catch (error) {
@@ -271,7 +289,7 @@ class LivePlaybackController extends ChangeNotifier {
 
   /// 切换到指定线路并重新播放。
   Future<void> playRoute(int route) {
-    _route = route < 0 ? 0 : route;
+    _route = route.clamp(0, routeCount - 1);
     return play(_index);
   }
 
@@ -288,8 +306,36 @@ class LivePlaybackController extends ChangeNotifier {
     final player = _player;
     if (player == null) return;
     _paused = !_paused;
+    _resumeOnForeground = false;
+    if (_paused) _reconnect?.cancel();
     unawaited(_paused ? player.pause() : player.play());
+    unawaited(_keepAwake(!_paused));
     notifyListeners();
+  }
+
+  /// 切背景暫停、返前台恢復（直播冇媒體控制／前景服務，
+  /// 背景繼續播只會俾系統殺或者無聲食流量）。用戶自己暫停
+  /// 過就唔自動恢復。
+  void setForeground(bool foreground) {
+    if (_disposed) return;
+    if (!foreground) {
+      if (!_paused && _player != null) {
+        _resumeOnForeground = true;
+        _paused = true;
+        _reconnect?.cancel();
+        unawaited(_player?.pause().catchError((Object _) {}));
+        unawaited(_keepAwake(false));
+        notifyListeners();
+      }
+      return;
+    }
+    if (_resumeOnForeground) {
+      _resumeOnForeground = false;
+      _paused = false;
+      unawaited(_player?.play().catchError((Object _) {}));
+      unawaited(_keepAwake(true));
+      notifyListeners();
+    }
   }
 
   /// 当前播放器音量（0~100）。与点播 PlaybackSession 同一语义：setVolume
@@ -333,9 +379,18 @@ class LivePlaybackController extends ChangeNotifier {
   void _onError(String message) {
     if (_disposed) return;
     _loading = false;
+    // 穩定播咗一陣先斷：重連次數重新計，唔好用返開播嗰陣
+    // 消耗咗嘅額度，播半個鐘斷一次就永遠唔重連。
+    final framesAt = _framesAt;
+    if (framesAt != null &&
+        DateTime.now().difference(framesAt) > const Duration(seconds: 30)) {
+      _retries = 0;
+    }
     _error = message.isEmpty ? zh('直播中断') : _friendlyError(message);
+    unawaited(_keepAwake(false));
     notifyListeners();
-    _scheduleReconnect();
+    // 用戶暫停緊就唔好自己重連播返；恢復播放時再出錯先重連。
+    if (!_paused) _scheduleReconnect();
   }
 
   /// 把 mpv 的底层报错翻译成用户能理解的提示。

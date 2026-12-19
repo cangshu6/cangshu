@@ -188,4 +188,43 @@ void main() {
     );
     expect(repository.filterRequests, isNotEmpty);
   });
+  test('module update invalidates filter groups and stale picks', () async {
+    installSourceFixture(hongguoOrigin: 'store');
+    addTearDown(installSourceFixture);
+    final repository = FakeRepository()
+      ..filterGroupList = const [
+        CatalogFilterGroup('year', '年份', [
+          CatalogFilterOption('', '全部'),
+          CatalogFilterOption('2024', '2024'),
+        ]),
+      ];
+    final explore = await _open(repository);
+    await pumpEventQueue();
+    expect(
+      [for (final group in explore.filterGroupsIn(explore.tab)) group.id],
+      ['year'],
+    );
+    explore.setFilterPick(explore.tab, 'year', '2024');
+    await pumpEventQueue();
+    expect(explore.filterPicksIn(explore.tab), {'year': '2024'});
+
+    // 模組更新：新版篩選組唔同咗，世代加一。舊 groups 即刻
+    // 唔顯示，唔鎖死；補攞後舊選擇（year）要清走。
+    repository.filterGroupList = const [
+      CatalogFilterGroup('sort', '排序', [
+        CatalogFilterOption('', '全部'),
+        CatalogFilterOption('hot', '最热'),
+      ]),
+    ];
+    repository.bumpCatalogEpoch('hongguo');
+    expect(explore.filterGroupsIn(explore.tab), isEmpty);
+
+    explore.select(explore.tab.id);
+    await pumpEventQueue();
+    expect(
+      [for (final group in explore.filterGroupsIn(explore.tab)) group.id],
+      ['sort'],
+    );
+    expect(explore.filterPicksIn(explore.tab), isEmpty);
+  });
 }

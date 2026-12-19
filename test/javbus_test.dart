@@ -63,15 +63,11 @@ void main() {
       );
       expect(versionBadgeLabels(drama(title: 'ABP-013 普通标题')), ['原版']);
       // badges 只寫原版但標題判到版本：以判到嘅為準，唔俾原版蓋過。
-      expect(
-        versionBadgeLabels(drama(title: 'ABP-013 无码破解', badges: ['原版'])),
-        ['无码破解'],
-      );
+      expect(versionBadgeLabels(drama(title: 'ABP-013 无码破解', badges: ['原版'])), [
+        '无码破解',
+      ]);
       // 單字破解係劇情字眼唔當版本；版本語境先算。
-      expect(
-        versionBadgeLabels(drama(title: 'TUE-163 强暴犯人破解自动上锁')),
-        ['原版'],
-      );
+      expect(versionBadgeLabels(drama(title: 'TUE-163 强暴犯人破解自动上锁')), ['原版']);
       expect(
         versionBadgeLabels(drama(title: 'ABP-013【破解】中文字幕')),
         containsAll(['无码破解', '中文字幕']),
@@ -116,7 +112,10 @@ void main() {
       );
       expect(
         versionBadgeLabels(
-          drama(title: 'SSIS-001 標題', sourceId: 'uncensored_content/1/SSIS-001'),
+          drama(
+            title: 'SSIS-001 標題',
+            sourceId: 'uncensored_content/1/SSIS-001',
+          ),
         ),
         ['无码'],
       );
@@ -134,8 +133,14 @@ void main() {
         codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://x', 'm|M|']),
         isNot(key),
       );
-      expect(codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://y']), isNot(key));
-      expect(codeVersionsCacheKey('SSIS-001', ['7mmtv|7MMTV|https://x']), isNot(key));
+      expect(
+        codeVersionsCacheKey('ABP-013', ['7mmtv|7MMTV|https://y']),
+        isNot(key),
+      );
+      expect(
+        codeVersionsCacheKey('SSIS-001', ['7mmtv|7MMTV|https://x']),
+        isNot(key),
+      );
     });
     test('女優顯示名只取第一個', () {
       expect(actressDisplayName('田中檸檬, 田中レモン, 楓カレン'), '田中檸檬');
@@ -157,16 +162,14 @@ void main() {
       expect(isLoginRequiredError(''), isFalse);
     });
     test('JavDB actor search 頭像精確別名配對', () {
-      const html = '<a href="/actors/Av2e"><img src="https://c0.jdbstatic.com/avatars/av/Av2e.jpg" title="三上悠亜, 三上悠亞"></a>'
+      const html =
+          '<a href="/actors/Av2e"><img src="https://c0.jdbstatic.com/avatars/av/Av2e.jpg" title="三上悠亜, 三上悠亞"></a>'
           '<a href="/actors/Xx"><img src="https://c0.jdbstatic.com/avatars/xx/Xx.jpg" title="三上悠"></a>';
       expect(
         CastAvatarResolver.parseJavdbActorAvatar(html, {'三上悠亞'}),
         'https://c0.jdbstatic.com/avatars/av/Av2e.jpg',
       );
-      expect(
-        CastAvatarResolver.parseJavdbActorAvatar(html, {'不存在'}),
-        isNull,
-      );
+      expect(CastAvatarResolver.parseJavdbActorAvatar(html, {'不存在'}), isNull);
     });
   });
 
@@ -220,6 +223,18 @@ void main() {
       expect(follow.hasNew, isFalse);
       expect(follow.knownSlugs, containsAll(['S-1', 'S-3', 'S-4']));
     });
+    test('空頁唔完成基準，之後真列表唔會成版假新作', () {
+      var follow = const ActressFollow(id: 'a', name: '甲');
+      follow = applyActressCheck(follow, const [], nowMs: 1);
+      expect(follow.baselineDone, isFalse);
+      follow = applyActressCheck(follow, ['S-1'], nowMs: 2);
+      expect(follow.baselineDone, isTrue);
+      expect(follow.hasNew, isFalse);
+      // 基準後空頁亦唔郁已知／新作。
+      follow = applyActressCheck(follow, const [], nowMs: 3);
+      expect(follow.knownSlugs, {'S-1'});
+      expect(follow.hasNew, isFalse);
+    });
     test('排序新作排前＋計數', () {
       final list = sortedActressFollows(const [
         ActressFollow(id: 'b', name: '乙'),
@@ -249,10 +264,7 @@ void main() {
       expect(ref.category, 'genre:abc');
       expect(parseJavbusRef('studio||制作商')!.category, isNull);
       expect(parseJavbusRef('高清'), isNull);
-      expect(
-        parseJavbusRef('fc2db-tag|tag1|タグ')!.category,
-        'fc2db-tag:tag1',
-      );
+      expect(parseJavbusRef('fc2db-tag|tag1|タグ')!.category, 'fc2db-tag:tag1');
       expect(
         parseJavbusRef('uncensored-genre|x|类别')!.category,
         'uncensored-genre:x',
@@ -460,10 +472,7 @@ void main() {
     expect(names, containsAll(['主題', '角色', '服裝', '體型', '行為', '玩法', '類別']));
     expect(names, isNot(contains('基本')));
     expect(names.first, '排序');
-    expect(
-      javbusFilterGroups(JavbusListKind.uncensored).first.name,
-      '排序',
-    );
+    expect(javbusFilterGroups(JavbusListKind.uncensored).first.name, '排序');
     expect(names, isNot(contains('年份')));
     expect(names, isNot(contains('時長')));
     // 登入牆項目未登入唔出：排行榜只有公開四項；登入後
@@ -474,11 +483,7 @@ void main() {
     expect(loggedRanks.length, 9);
     expect(
       loggedRanks.map((row) => row.$1),
-      containsAll([
-        'rank:playback',
-        'rank:top',
-        'rank:uncensored-daily',
-      ]),
+      containsAll(['rank:playback', 'rank:top', 'rank:uncensored-daily']),
     );
     // 年份／時長登入後先出篩選組；FC2 分類同篩選組合。
     final loggedNames = [
@@ -492,10 +497,7 @@ void main() {
     expect(loggedNames[1], '年份');
     expect(javbusCatalogCategory(JavbusListKind.fc2), 'fc2db');
     expect(
-      javbusCatalogCategory(
-        JavbusListKind.fc2,
-        picks: const {'sort': 'hot'},
-      ),
+      javbusCatalogCategory(JavbusListKind.fc2, picks: const {'sort': 'hot'}),
       'fc2db:hot',
     );
     expect(

@@ -437,6 +437,22 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get airPlayAvailable => _kernelKind == PlaybackKernel.avplayer;
 
+  /// AVPlayer 畫面比例：stretch／4:3／16:9 要原生拉伸填盒，
+  /// 其餘盒比例等於片源比例，fill 同 fit 一樣。每次 open 同
+  /// 換 fit 都要下發，唔好繼承上一 session／預告片嘅 gravity。
+  void _applyVideoGravity() {
+    final av = _av;
+    if (av == null || _kernelKind != PlaybackKernel.avplayer) return;
+    unawaited(
+      av.setVideoGravity(
+        stretch: switch (_videoFit) {
+          VideoFit.stretch || VideoFit.ratio4x3 || VideoFit.ratio16x9 => true,
+          _ => false,
+        },
+      ),
+    );
+  }
+
   Future<void> startSystemPictureInPicture() async {
     if (_kernelKind == PlaybackKernel.avplayer) {
       await _av?.startPictureInPicture();
@@ -496,11 +512,15 @@ class PlaybackSession extends ChangeNotifier {
     if (state.position > Duration.zero && _openedIndex == _index) {
       _resumePosition = state.position.inMilliseconds / 1000;
     }
-    if (_nativePlaying && !state.playing) {
+    // 原生核 buffering 時 playing=false，唔係用戶暫停：
+    // 長按倍速唔可以俾一次卡頓取消（mpv buffering 時 playing
+    // 保持 true，冇呢個問題）。
+    if (_nativePlaying && !state.playing && !state.buffering) {
       endBoost();
       _networkSpeed = 0;
     }
-    _nativePlaying = state.playing;
+    // buffering 當仲播緊追蹤，之後真暫停先識取消 boost。
+    _nativePlaying = state.playing || state.buffering;
     if (!state.completed) _nativeCompletedHandled = false;
     _sync();
     if (state.completed && !_nativeCompletedHandled) {
@@ -600,6 +620,7 @@ class PlaybackSession extends ChangeNotifier {
           volume: _volume,
           rate: _rate,
         );
+        _applyVideoGravity();
         _nativeOpen = true;
       } else {
         for (final native in _nativeHandles.values) {
@@ -1589,7 +1610,12 @@ class PlaybackSession extends ChangeNotifier {
     if (!_usable) return;
     final wasEngaged = _engaged;
     _engaged = true;
-    if (index != _index ||
+    // 原生單例俾另一個 session 搶走咗（詳情預開疊頁、預告片）：
+    // 底層 item 已經唔係呢集，唔可以就咁 play，重新載入呢集。
+    final stolen =
+        _kernelKind != PlaybackKernel.mpv && _nativeHandle?.isCurrent == false;
+    if (stolen ||
+        index != _index ||
         (position - _openedAt).abs() > .5 ||
         _error != null) {
       unawaited(play(index, position: position));
@@ -1642,6 +1668,12 @@ class PlaybackSession extends ChangeNotifier {
       _cancelResumeWatchdog();
       _pausedSince = DateTime.now();
       _scheduleStandbyIdle();
+    }
+    if (_playIntent &&
+        _kernelKind != PlaybackKernel.mpv &&
+        _nativeHandle?.isCurrent == false) {
+      unawaited(play(_index, position: currentPosition));
+      return;
     }
     if (_playIntent && kernelState.completed) {
       unawaited(play(_index));
@@ -1819,7 +1851,12 @@ class PlaybackSession extends ChangeNotifier {
         danmaku.endSeek(succeeded ? target : kernelState.position);
       }
     }
-    if (succeeded && ticket == _seekSequence) _watchSeek(target);
+    if (succeeded && ticket == _seekSequence) {
+      // seek 去邊就記邊（含 0）：之後回退／恢復唔好用 seek 前
+      // 嘅舊位置（position stream 對 0 唔更新 _resumePosition）。
+      _resumePosition = target.inMilliseconds / 1000;
+      _watchSeek(target);
+    }
     return succeeded;
   }
 
@@ -2078,12 +2115,14 @@ class PlaybackSession extends ChangeNotifier {
     if (value == _videoFit) return;
     final previous = _videoFit;
     _videoFit = value;
+    _applyVideoGravity();
     _notify();
     try {
       await _savePreferences(_preferences);
     } catch (_) {
       if (_videoFit == value) {
         _videoFit = previous;
+        _applyVideoGravity();
         _notify();
       }
       rethrow;
@@ -2323,6 +2362,9 @@ class PlaybackSession extends ChangeNotifier {
     }
     unawaited(_kernelStates.close());
     unawaited(_kernelErrors.close());
+    // 原生 autoPiP 旗跨 session 保留，唔熄嘅話下個 session
+    // 未經設定就會自動入 PiP（feed／電視／關閉設定都照入）。
+    unawaited(_av?.setAutoPictureInPicture(false));
     danmaku.dispose();
     _preloader.dispose();
     final session = _plan?.session ?? '';

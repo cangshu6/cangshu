@@ -325,7 +325,7 @@ function serialOf(vod) {
 function itemOf(vod) {
   var sourceId = str(vod.vod_id);
   var title = str(vod.vod_name).trim();
-  return {
+  var item = {
     id: host.dramaId(sourceId),
     source: host.source,
     sourceId: sourceId,
@@ -337,6 +337,23 @@ function itemOf(vod) {
     onlineDate: yearOf(vod),
     totalEpisode: serialOf(vod)
   };
+  // 列表帶演員名（站方有回 vod_actor 先有）：按演員名搜尋嗰陣
+  // 核心關鍵字過濾要查到演員欄，先唔會將站方搵到嘅結果誤殺。
+  var actorsText = str(vod.vod_actor).trim();
+  if (actorsText) {
+    var cast = [];
+    var names = actorsText.split(/[,，、\/]+/);
+    for (var a = 0; a < names.length && cast.length < 30; a++) {
+      var actorName = names[a].trim();
+      if (actorName) {
+        cast.push({ name: actorName });
+      }
+    }
+    if (cast.length > 0) {
+      item.cast = cast;
+    }
+  }
+  return item;
 }
 
 function pageOf(data, page) {

@@ -546,7 +546,11 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 呢度只影響導覽列同 build 入面嘅 _tab 兜底。
   bool _tabAvailable(AppTab tab) => switch (tab) {
     AppTab.explore || AppTab.mine => true,
-    AppTab.maccms => widget.store.syncState.paired,
+    // 綠色模式下全部影視庫源都係限制級被剔走時，成個 tab
+    // 冇源可用，收起唔好出空死頁（同直播冇內容收起一致）。
+    AppTab.maccms =>
+      widget.store.syncState.paired &&
+          macCmsVisibleSourceIds(widget.store).isNotEmpty,
     AppTab.live => _liveAvailable,
     AppTab.follow => true,
     AppTab.tmdb => tmdbVisible(sponsored: widget.store.syncState.sponsored),
@@ -665,7 +669,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (tab != _tab) return _select(tab);
     final navigator = _navigator;
     if (navigator != null && navigator.canPop()) {
-      return navigator.popUntil((route) => route.isFirst);
+      // 逐頁 maybePop 返根頁：popUntil 會繞過 PopScope（鎖定／
+      // 全屏播放頁俾側欄重撳直接彈走）；被否決就停，唔好硬彈。
+      unawaited(() async {
+        while (navigator.canPop()) {
+          if (!await navigator.maybePop()) break;
+        }
+      }());
+      return;
     }
     if (tab == AppTab.explore) return _explore.currentState?.reselect();
     for (final position in _tabScrolls[tab.index].positions) {
@@ -707,7 +718,12 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Future<void> _back() async {
     final navigator = _navigator;
-    if (navigator != null && await navigator.maybePop()) return;
+    if (navigator != null && navigator.canPop()) {
+      // maybePop 被 PopScope 否決（全屏先退全屏／鎖定唔俾走）：
+      // 停喺原地，唔好照切去發現／我的，否則一次返回做兩樣嘢。
+      await navigator.maybePop();
+      return;
+    }
     if (!mounted) return;
     final television = AppScope.of(context).television;
     if (_tab == AppTab.explore && (!television || _headerFocused)) {
@@ -736,12 +752,18 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
-    AppTab.maccms => ExplorePage(
-      key: _maccms,
-      store: widget.store,
-      sourceScope: macCmsVisibleSourceIds(widget.store),
-      scopeKey: macCmsScopeKey,
-    ),
+    // 未登入唔掛載影視庫頁：IndexedStack 全掛載之下 ExplorePage
+    // 一建構就載分類／列表，未登入都背景打 MacCMS 源；登入後
+    // 先掛載載入（同日本AV gate 唔過唔建構內容頁一致）。
+    AppTab.maccms =>
+      widget.store.syncState.paired
+          ? ExplorePage(
+              key: _maccms,
+              store: widget.store,
+              sourceScope: macCmsVisibleSourceIds(widget.store),
+              scopeKey: macCmsScopeKey,
+            )
+          : const Scaffold(body: SizedBox.shrink()),
     AppTab.live => LiveTabPage(store: widget.store),
     AppTab.follow => FollowPage(
       store: widget.store,

@@ -62,6 +62,7 @@ class ExoPlayerPlugin(private val context: Context) {
     private var hasSupportedVideoTrack = false
     private var errorReported = false
     private var generation = 0
+    private var openStartMs = 0L
 
     private val stateTicker = object : Runnable {
         override fun run() {
@@ -100,6 +101,9 @@ class ExoPlayerPlugin(private val context: Context) {
             // 有視頻軌但無一條 decoder 支援：唔好等死畫面，即報 error
             // 俾 Dart 回退 mpv。純音頻（無視頻軌）唔係錯誤，照播。
             if (hasVideoTrack && !hasSupportedVideoTrack) {
+                // 先停再報：唔停嘅話 Dart 回退 mpv 嗰陣呢邊音頻
+                // 仲播緊，雙路出聲。
+                player?.pause()
                 reportError("exoplayer_error decoder_unsupported")
             }
             emitState()
@@ -177,14 +181,19 @@ class ExoPlayerPlugin(private val context: Context) {
             views.remove(playerView)
             playerView.player = null
             playerView.keepScreenOn = false
-            // 仲有其他 view（例如迷你窗）就重新綁返，唔好黑畫面。
-            attachToViews()
+            // 仲有其他 view（例如 PiP 返嚟嘅主頁）要強制重綁：
+            // surface 之前綁咗去已 dispose 嗰個 view，剩低 view
+            // 嘅 player 指標冇變，唔 force 就永遠黑畫面。
+            attachToViews(force = true)
         }
     }
 
-    private fun attachToViews() {
+    private fun attachToViews(force: Boolean = false) {
         val current = player
         for (view in views) {
+            if (force && view.player === current && current != null) {
+                view.player = null
+            }
             if (view.player !== current) view.player = current
         }
         updateKeepScreenOn()
@@ -320,10 +329,9 @@ class ExoPlayerPlugin(private val context: Context) {
         errorReported = false
         exo.stop()
         exo.clearMediaItems()
-        exo.setMediaSource(
-            source,
+        openStartMs =
             (call.argument<Number>("startMs")?.toLong() ?: 0L).coerceAtLeast(0L)
-        )
+        exo.setMediaSource(source, openStartMs)
         exo.volume = (call.argument<Number>("volume")?.toFloat() ?: 1f)
             .coerceIn(0f, 1f)
         exo.setPlaybackSpeed(
@@ -355,8 +363,11 @@ class ExoPlayerPlugin(private val context: Context) {
                 return@postDelayed
             }
             if (!exo.playWhenReady) return@postDelayed
+            // 續播位本身唔係進度：由 600 秒續播、慢源仲 buffering
+            // 嗰陣 currentPosition 一開始就 >1000，唔可以當有進展
+            // 誤殺。要 READY 或者位置真係越過起播位先算。
             val progressing = exo.playbackState == Player.STATE_READY ||
-                exo.currentPosition > 1000
+                exo.currentPosition > openStartMs + 1000
             if (!progressing) return@postDelayed
             exo.pause()
             reportError("exoplayer_error no_first_frame")

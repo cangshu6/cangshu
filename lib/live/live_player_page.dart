@@ -45,7 +45,8 @@ class LivePlayerPage extends StatefulWidget {
   State<LivePlayerPage> createState() => _LivePlayerPageState();
 }
 
-class _LivePlayerPageState extends State<LivePlayerPage> {
+class _LivePlayerPageState extends State<LivePlayerPage>
+    with WidgetsBindingObserver {
   late final LivePlaybackController _playback;
   late final LiveGestureController _gestures;
   Timer? _hide;
@@ -71,6 +72,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _playback = LivePlaybackController(repository: widget.repository)
       ..addListener(_changed);
     _gestures = LiveGestureController(playback: _playback);
@@ -125,7 +127,21 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   }
 
   @override
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // inactive 係控制中心／來電過渡，唔停；真係入背景先停，
+    // 返前台由 controller 按之前意圖恢復。
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _playback.setForeground(false);
+    } else if (state == AppLifecycleState.resumed) {
+      _playback.setForeground(true);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
     _volumeClose?.cancel();
     _playback.removeListener(_changed);
@@ -631,8 +647,8 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
           !_playback.ready
               ? null
               : _desktop
-                  ? _toggleMute
-                  : () => _volumeOpen ? _closeVolume() : _openVolume(),
+              ? _toggleMute
+              : () => _volumeOpen ? _closeVolume() : _openVolume(),
         ),
       ),
     );

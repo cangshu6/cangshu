@@ -603,6 +603,13 @@ class _TmdbPageState extends State<TmdbPage> {
   var _lastKey = '';
 
   bool get _hasKey => widget.store.tmdbApiKey.trim().isNotEmpty;
+
+  /// TMDB 只贊助（試用唔計）：IndexedStack 全掛載之下本頁開 app
+  /// 就建構，未贊助唔可以背景載入內容（同日本AV gate 一致）；
+  /// 綠色模式唔收 TMDB，呢度唔睇 showAdultContent。
+  bool get _gateOpen =>
+      tmdbVisible(sponsored: widget.store.syncState.sponsored);
+  var _wasGateOpen = false;
   String get _mediaType => _section == 0 ? 'movie' : 'tv';
 
   /// 直圖／橫圖設定鍵：跟日本AV一樣按 section 分開記。
@@ -636,6 +643,7 @@ class _TmdbPageState extends State<TmdbPage> {
   void initState() {
     super.initState();
     _lastKey = widget.store.tmdbApiKey.trim();
+    _wasGateOpen = _gateOpen;
     _scroll.addListener(_maybeLoadMore);
     widget.store.addListener(_onStore);
     _reload();
@@ -643,6 +651,19 @@ class _TmdbPageState extends State<TmdbPage> {
 
   void _onStore() {
     if (!mounted) return;
+    if (_gateOpen != _wasGateOpen) {
+      _wasGateOpen = _gateOpen;
+      // 贊助生效先載入；失效就清走已載內容唔好留喺隱藏 tab。
+      if (_gateOpen) {
+        unawaited(_reload());
+        return;
+      }
+      _generation++;
+      _items.clear();
+      _people.clear();
+      _hasMore = false;
+      _error = null;
+    }
     final key = widget.store.tmdbApiKey.trim();
     if (key != _lastKey) {
       final wasEmpty = _lastKey.isEmpty;
@@ -683,7 +704,7 @@ class _TmdbPageState extends State<TmdbPage> {
     _items.clear();
     _people.clear();
     await _load(reset: true);
-    if (_section <= 2 && _hasKey) await _loadGenres();
+    if (_gateOpen && _section <= 2 && _hasKey) await _loadGenres();
   }
 
   /// 類型篩選清單：跟 generation＋mediaType，快速切電影／
@@ -718,7 +739,7 @@ class _TmdbPageState extends State<TmdbPage> {
   Future<void> _load({bool reset = false}) async {
     // reset（切換／刷新）唔俾舊載入擋：bump generation
     // 照行新請求，舊結果返嚟因 generation 唔同丟棄。
-    if (!_hasKey || (_loading && !reset)) return;
+    if (!_gateOpen || !_hasKey || (_loading && !reset)) return;
     final generation = reset ? ++_generation : _generation;
     setState(() {
       _loading = true;
@@ -789,6 +810,9 @@ class _TmdbPageState extends State<TmdbPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_gateOpen) {
+      return Scaffold(body: Center(child: Text(zh('暂无内容'))));
+    }
     if (!_hasKey) return _NoKeyGuide(store: widget.store);
     final form = AppScope.formFactorOf(context);
     // 頂欄同日本AV一致：PageHeader 標題左、右上搜尋 icon，
@@ -1604,12 +1628,22 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
                     if ((_detail?.trailerKey ?? '').isNotEmpty) ...[
                       const SizedBox(height: 12),
                       FilledButton.icon(
-                        onPressed: () => launchUrl(
-                          Uri.parse(
-                            'https://www.youtube.com/watch?v=${_detail!.trailerKey}',
-                          ),
-                          mode: LaunchMode.externalApplication,
-                        ),
+                        onPressed: () => unawaited(() async {
+                          var opened = false;
+                          try {
+                            opened = await launchUrl(
+                              Uri.parse(
+                                'https://www.youtube.com/watch?v=${_detail!.trailerKey}',
+                              ),
+                              mode: LaunchMode.externalApplication,
+                            );
+                          } catch (_) {}
+                          if (!opened && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(zh('无法打开预告片'))),
+                            );
+                          }
+                        }()),
                         icon: const Icon(Icons.play_arrow_rounded),
                         label: Text(zh('预告片')),
                       ),
@@ -2487,24 +2521,26 @@ class _ModuleVersionsSheetState extends State<_ModuleVersionsSheet> {
       while (index < sources.length) {
         final site = sources[index++];
         try {
-          final page = await repository
-              .catalog(
-                site.id,
-                query: widget.item.title,
-                page: 1,
-                lane: 'tmdb-versions',
-              )
-              .timeout(const Duration(seconds: 12));
-          final hits = page.items.where(
-            (drama) => tmdbVersionTitleMatches(
+          // 同名作品可能唔喺搜尋第一頁：逐頁搵，上限同短劇 ⇄
+          // 一致（sameTitleMaxSearchPages），唔淨查第一頁漏咗。
+          final found = await collectSameTitleHits(
+            fetch: (page) => repository.catalog(
+              site.id,
+              query: widget.item.title,
+              page: page,
+              lane: 'tmdb-versions',
+            ),
+            matches: (drama) => tmdbVersionTitleMatches(
               normalizeDramaTitle(drama.title),
               wanted,
               wantedOriginal,
             ),
+            pagedSearch: site.pagedSearch,
           );
-          if (mounted && generation == _generation && hits.isNotEmpty) {
+          if (!found.complete) errors++;
+          if (mounted && generation == _generation && found.hits.isNotEmpty) {
             setState(() {
-              for (final drama in hits) {
+              for (final drama in found.hits) {
                 _results.add(_VersionRow(site, drama));
               }
             });

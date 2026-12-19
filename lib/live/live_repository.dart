@@ -63,9 +63,7 @@ class LiveRepository {
     if (sources.isEmpty) return false;
     final results = await Future.wait([
       for (final source in sources)
-        _probeSource(
-          source,
-        ).timeout(perSourceTimeout, onTimeout: () => false),
+        _probeSource(source).timeout(perSourceTimeout, onTimeout: () => false),
     ]);
     return results.any((ok) => ok);
   }
@@ -73,9 +71,17 @@ class LiveRepository {
   Future<bool> _probeSource(LiveSource source) async {
     try {
       final platforms = await this.platforms(source);
-      if (platforms.isEmpty) return false;
-      final channels = await this.channels(source, platforms.first);
-      return channels.isNotEmpty;
+      // 淨試第一個分類會誤判：第一分類啱啱空／失效但其他
+      // 分類有頻道，成個直播 tab 俾收起。試頭三個分類。
+      for (final platform in platforms.take(3)) {
+        try {
+          final channels = await this.channels(source, platform);
+          if (channels.isNotEmpty) return true;
+        } catch (_) {
+          // 個別分類失敗試下一個，唔好成個源當冇內容。
+        }
+      }
+      return false;
     } catch (_) {
       return false;
     }
@@ -162,10 +168,7 @@ class LiveRepository {
     LiveSource source, {
     bool force = false,
   }) async {
-    final categories = await _modules.categories(
-      source.moduleId,
-      force: force,
-    );
+    final categories = await _modules.categories(source.moduleId, force: force);
     return [
       for (final category in categories)
         if (category.id.isNotEmpty)

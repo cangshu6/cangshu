@@ -20,6 +20,7 @@ class _SameTitleRepository extends FakeRepository {
     String lane = '',
     bool force = false,
     Map<String, String> filters = const {},
+    bool tagSearch = false,
   }) async {
     searched.add(source);
     return CatalogPage([

@@ -54,7 +54,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   final _errors = <int, String>{};
   final _fileSizes = <int, int>{};
   final _imageSizes = <int, Size>{};
-  final _loading = <int>{};
+  // 載入中頁碼 -> 所屬 generation：切組後舊載入完成唔可以
+  // 刪走新組同頁碼嘅載入標記。
+  final _loading = <int, int>{};
   final _queue = <int>[];
   final _canvasKeys = <int, GlobalKey<_ZoomableImageState>>{};
   int _activeLoads = 0;
@@ -199,7 +201,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   void _requestPage(int index, {bool priority = false}) {
     if (index < 0 || index >= _pages.length) return;
     if (_paths.containsKey(index) || _errors.containsKey(index)) return;
-    if (_loading.contains(index)) return;
+    if (_loading.containsKey(index)) return;
     _queue.remove(index);
     if (priority) {
       _queue.insert(0, index);
@@ -212,18 +214,19 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
   void _pumpQueue() {
     while (_activeLoads < _maxConcurrentLoads && _queue.isNotEmpty) {
       final index = _queue.removeAt(0);
-      if (_paths.containsKey(index) || _loading.contains(index)) continue;
-      _loading.add(index);
+      if (_paths.containsKey(index) || _loading.containsKey(index)) continue;
+      final generation = _generation;
+      _loading[index] = generation;
       _activeLoads++;
-      unawaited(_loadPage(index, _generation));
+      unawaited(_loadPage(index, generation, _pages[index]));
     }
   }
 
-  Future<void> _loadPage(int index, int generation) async {
+  Future<void> _loadPage(int index, int generation, ComicPage page) async {
     try {
       final path = await AppScope.of(
         context,
-      ).repository.comicPageImage(widget.drama, _pages[index]);
+      ).repository.comicPageImage(widget.drama, page);
       if (!mounted || generation != _generation) return;
       var bytes = 0;
       try {
@@ -246,9 +249,13 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       }
       setState(() => _errors[index] = message);
     } finally {
-      _loading.remove(index);
+      // 只刪自己 generation 嘅標記；但無論新舊 generation，
+      // 完成都釋放一個並發名額，必須 pump 而家嘅 queue——
+      // 切組時舊組 3 個載入佔滿名額，新組排隊等舊嘅完成，
+      // 舊 finally 唔 pump 嘅話新組永遠唔會開始載入。
+      if (_loading[index] == generation) _loading.remove(index);
       _activeLoads = math.max(0, _activeLoads - 1);
-      if (mounted && generation == _generation) _pumpQueue();
+      if (mounted) _pumpQueue();
     }
   }
 
@@ -910,10 +917,7 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 
   /// 頂欄：返回／張數／收藏／「···」。載入中或出錯嗰陣淨出
   /// 返回＋張數，唔好困住用戶冇得走。
-  Widget _topBar({
-    required bool canToggleLeft,
-    required bool canToggleRight,
-  }) {
+  Widget _topBar({required bool canToggleLeft, required bool canToggleRight}) {
     final ready = !_loadingPages && _error == null;
     final favorite = widget.store.isFavorite(widget.drama.id);
     return Row(
@@ -1249,6 +1253,9 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
       child: SizedBox(
         height: 68,
         child: ListView.separated(
+          // PageStorage 保存 scroll 位置：控制自動隱藏卸載縮圖條，
+          // 出返嚟唔跌返開頭，保持目前圖片位置。
+          key: const PageStorageKey("image-viewer-strip-scroll"),
           controller: _stripController,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -1304,7 +1311,8 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
               child: _pages.isEmpty
                   ? Center(child: Text(zh('暂时没有图片')))
                   : GridView.builder(
-                      key: const ValueKey('image-viewer-grid'),
+                      // PageStorage 保存位置：收起再展開唔跌返頂。
+                      key: const PageStorageKey('image-viewer-grid'),
                       controller: _gridController,
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1495,22 +1503,22 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
               if (!_menuOpen) _pokeControls();
             },
             child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _background(),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final size = Size(
-                    constraints.maxWidth,
-                    constraints.maxHeight,
-                  );
-                  if (_fullscreen || size.width < 760) {
-                    return _phoneLayout(size);
-                  }
-                  return _wideLayout(size.width);
-                },
-              ),
-            ],
+              fit: StackFit.expand,
+              children: [
+                _background(),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final size = Size(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
+                    );
+                    if (_fullscreen || size.width < 760) {
+                      return _phoneLayout(size);
+                    }
+                    return _wideLayout(size.width);
+                  },
+                ),
+              ],
             ),
           ),
         ),

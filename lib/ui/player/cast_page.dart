@@ -14,6 +14,7 @@ import 'player_surface.dart' show formatClock;
 bool get castSupported => !Platform.isIOS;
 
 Future<void> startCast(BuildContext context, PlaybackSession session) async {
+  final wasPlaying = !session.paused;
   session.pause();
   final navigator = Navigator.of(context);
   CastDevice? picked;
@@ -28,7 +29,13 @@ Future<void> startCast(BuildContext context, PlaybackSession session) async {
     ),
   );
   final device = picked;
-  if (device == null || !navigator.mounted) return;
+  if (device == null || !navigator.mounted) {
+    // 取消揀設備唔好留低暫停狀態：入嚟之前播緊就恢復。
+    if (wasPlaying && session.paused && session.ready) {
+      session.togglePlayback();
+    }
+    return;
+  }
   final result = await navigator.push<(int, double)>(
     MaterialPageRoute(
       builder: (_) => CastPage(session: session, device: device),

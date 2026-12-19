@@ -40,19 +40,24 @@ Future<void> checkModuleUpdatesAtStartup(
     final entries = (await gate.fetchIndex()).entries;
     // 先刷新權益快取，限制級更新唔會俾舊快取誤濾。
     await gate.refreshEntitlements();
-    updates = availableModuleUpdates(
-      installed,
-      entries,
-      // 「稍後」略過嘅批次同「不再提醒」一樣唔入啟動提示；
-      // 商店出再新版（版本唔同）先再提。模組頁一鍵更新唔受
-      // snooze 影響，嗰邊只尊重 ignored。
-      {...preferences.snoozed, ...preferences.ignored},
-    ).where(
-      (update) =>
-          gate.canDownload(update.latest) &&
-          // 綠色模式唔彈成人模組更新，同商店隱藏一致。
-          (store.showAdultContent || !update.module.adult),
-    ).toList();
+    updates =
+        availableModuleUpdates(
+              installed,
+              entries,
+              // 「稍後」略過嘅批次同「不再提醒」一樣唔入啟動提示；
+              // 商店出再新版（版本唔同）先再提。模組頁一鍵更新唔受
+              // snooze 影響，嗰邊只尊重 ignored。
+              {...preferences.snoozed, ...preferences.ignored},
+            )
+            .where(
+              (update) =>
+                  gate.canDownload(update.latest) &&
+                  // 綠色模式唔彈成人模組更新，同商店隱藏一致；
+                  // 新版改咗成人分類都要擋，唔好淨睇已安裝嗰個旗標。
+                  (store.showAdultContent ||
+                      (!update.module.adult && !update.latest.adult)),
+            )
+            .toList();
     _checked = true;
   } catch (_) {
     // 啟動嗰刻網絡未就緒之類嘅暫時失敗：30 秒後重試一次，
@@ -88,8 +93,8 @@ Future<void> checkModuleUpdatesAtStartup(
             for (final update in updates)
               Text(
                 update.module.version.isEmpty
-                    ? '${update.module.displayName}  → ${update.latest.version}'
-                    : '${update.module.displayName}  ${update.module.version} → ${update.latest.version}',
+                    ? '${zhContent(update.module.displayName)}  → ${update.latest.version}'
+                    : '${zhContent(update.module.displayName)}  ${update.module.version} → ${update.latest.version}',
               ),
           ],
         ),

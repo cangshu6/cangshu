@@ -298,6 +298,7 @@ class _FollowPageState extends State<FollowPage> {
         source: site,
         query: item.tag,
         scoped: true,
+        tagSearch: true,
       ),
     );
   }
@@ -1812,9 +1813,7 @@ class _FollowPageState extends State<FollowPage> {
               '部追剧',
             )
           : null,
-      icon: tabEmpty
-          ? Icons.bookmark_border_rounded
-          : Icons.search_off_rounded,
+      icon: tabEmpty ? Icons.bookmark_border_rounded : Icons.search_off_rounded,
     );
   }
 

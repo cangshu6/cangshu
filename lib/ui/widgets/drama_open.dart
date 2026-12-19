@@ -24,6 +24,7 @@ Future<void>? openDramaSearchIfMarked(
       source: site,
       query: drama.title,
       scoped: true,
+      tagSearch: true,
     ),
   );
 }

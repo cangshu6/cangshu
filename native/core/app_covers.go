@@ -993,15 +993,20 @@ func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, refere
 	// 模組媒體授權（同播放路徑一樣）：封面 URL 屬於申報
 	// mediaAuth 的模組（如 WebDAV）時帶上授權頭，AList 嗰類
 	// 要登入嘅伺服器先攞到海報；公開封面無授權模組，行為不變。
-	authorizer, authValue, err := cache.downloader.attachMediaAuthorization(request, referer)
+	authorizer, authHeader, authValue, err := cache.downloader.attachMediaAuthorization(request, referer)
 	if err != nil {
 		return nil, fmt.Errorf("获取海报凭证失败: %w", err)
 	}
+	// 授權頭唔跟 redirect 去第三方 host（見 redirectAuthGuard）；
+	// 呢度覆寫咗 base client 嘅 CheckRedirect，唔加 guard 就連
+	// X-Preview-Token 嘅跨 host 剝走都冇埋。
+	guard := newRedirectAuthGuard(request.URL, authHeader, authValue)
 	client := *cache.downloader.client
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !ValidNativeCoverURL(request.URL) {
 			return errors.New("海报重定向地址无效")
 		}
+		guard.apply(request)
 		request.Header.Set("Referer", referer)
 		return nil
 	}
@@ -1014,7 +1019,8 @@ func (cache *nativeCoverCache) downloadOnce(ctx context.Context, address, refere
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 		response.Body.Close()
 		authorizer.RejectMediaAuthorization(request.URL, authValue)
-		if _, _, err := cache.downloader.attachMediaAuthorization(request, referer); err != nil {
+		_, guard.header, guard.value, err = cache.downloader.attachMediaAuthorization(request, referer)
+		if err != nil {
 			return nil, fmt.Errorf("获取海报凭证失败: %w", err)
 		}
 		response, err = client.Do(request)
