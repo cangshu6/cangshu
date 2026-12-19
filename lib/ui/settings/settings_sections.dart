@@ -56,11 +56,13 @@ enum SettingsGroup {
   /// `_DetailHeader`, `SettingsTile`, `SettingsGroupItem`) reads this.
   String get label => zh(_label);
 
-  // 仓鼠版设置页不显示「账号同步」（用户）与「关于」（含版本/检查更新）入口；
-  // 分组与底层逻辑保留，仅隐藏 UI 入口。
+  // 仓鼠版设置页不显示「账号同步」（用户）、「关于」（含版本/检查更新）、
+  // 「演员资料」与「使用说明」入口；分组与底层逻辑保留，仅隐藏 UI 入口。
   bool get visible =>
       this != sync &&
       this != about &&
+      this != metadata &&
+      this != help &&
       (this != slacking || Platform.isWindows || Platform.isMacOS);
 }
 
