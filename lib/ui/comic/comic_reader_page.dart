@@ -32,17 +32,11 @@ class ComicReaderPage extends StatefulWidget {
 }
 
 class _ComicReaderPageState extends State<ComicReaderPage> {
-  // initialIndex 可能越界（集數縮水／空清單）：夾返入範圍，
-  // 空清單用 0，_loadChapter 會出錯誤狀態，唔好喺 build 爆。
-  late int _chapterIndex = widget.episodes.isEmpty
-      ? 0
-      : widget.initialIndex.clamp(0, widget.episodes.length - 1);
+  late int _chapterIndex = widget.initialIndex;
   List<ComicPage> _pages = const [];
   final _paths = <int, String>{};
   final _errors = <int, String>{};
-  // 載入中頁碼 -> 所屬 generation：換章後舊載入完成唔可以
-  // 刪走新章同頁碼嘅載入標記（會重複載入）。
-  final _loadingPages = <int, int>{};
+  final _loadingPages = <int>{};
   final _pageKeys = <int, GlobalKey>{};
   final _zoomedPages = <int>{};
   String? _error;
@@ -110,14 +104,6 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
 
   Future<void> _loadChapter({bool resume = false, int? keepPage}) async {
     final generation = ++_generation;
-    if (widget.episodes.isEmpty) {
-      setState(() {
-        _loading = false;
-        _error = zh('暂时没有可阅读的章节');
-        _pages = const [];
-      });
-      return;
-    }
     // keepPage == null 先係正常載入（開章／換章／手動重試）：重置
     // 404 自動刷新標記；keepPage 嗰次本身就係自動刷新，唔重置。
     if (keepPage == null) _urlRefreshDone = false;
@@ -138,16 +124,6 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       await repository.ensureVerified(widget.drama.source);
       final pages = await repository.comicPages(widget.drama, _episode);
       if (!mounted || generation != _generation) return;
-      if (pages.isEmpty) {
-        // 空話：出錯誤狀態俾用戶重試／換話。唔可以照行下面
-        // clamp(0, -1)（會拋 ArgumentError）或者淨係出空白頁。
-        setState(() {
-          _loading = false;
-          _pages = const [];
-          _error = zh('这一话暂时没有图片');
-        });
-        return;
-      }
       var startPage = 0;
       if (keepPage != null) {
         // 404 自動刷新：保留用戶而家睇緊嗰頁，唔好跳返第一頁。
@@ -169,6 +145,18 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       );
       _ensurePage(startPage);
       _prefetch(startPage);
+      // 预加载下一话的页图清单（核心有缓存，翻到下一话直接用；
+      // 失败静默，不影响当前阅读）。
+      if (_hasNext) {
+        unawaited(
+          repository
+              .comicPages(
+                widget.drama,
+                widget.episodes[_chapterIndex + 1],
+              )
+              .catchError((Object _) => const <ComicPage>[]),
+        );
+      }
       _saveProgress();
       if (!_paged && startPage > 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -193,9 +181,9 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
 
   Future<void> _ensurePage(int index) async {
     if (index < 0 || index >= _pages.length) return;
-    if (_paths.containsKey(index) || _loadingPages.containsKey(index)) return;
+    if (_paths.containsKey(index) || _loadingPages.contains(index)) return;
+    _loadingPages.add(index);
     final generation = _generation;
-    _loadingPages[index] = generation;
     try {
       final path = await AppScope.of(
         context,
@@ -219,7 +207,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       }
       setState(() => _errors[index] = message);
     } finally {
-      if (_loadingPages[index] == generation) _loadingPages.remove(index);
+      _loadingPages.remove(index);
     }
   }
 
@@ -876,9 +864,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                   children: [
                     Expanded(
                       child: Text(
-                        widget.episodes.isEmpty
-                            ? zhContent(widget.drama.title)
-                            : '${zhContent(widget.drama.title)} · ${zhContent(_episode.title)}',
+                        '${zhContent(widget.drama.title)} · ${zhContent(_episode.title)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
