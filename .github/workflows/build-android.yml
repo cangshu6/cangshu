@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-${{ github.ref }}
@@ -55,8 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "未配置签名 Secrets，拒绝发布 debug 签名的 APK。" >&2
-            exit 1
+            echo "未配置签名 Secrets，使用 debug 签名（个人自用版）。"
+            exit 0
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
@@ -72,10 +72,6 @@ jobs:
       - name: Build Android packages
         run: |
           python scripts/build_android.py --abi arm64-v8a
-          flutter clean
-          python scripts/build_android.py --abi armeabi-v7a
-          flutter clean
-          python scripts/build_android.py --abi x86_64
           df -h / | tail -1
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -89,8 +85,8 @@ jobs:
           set -euo pipefail
           expected=$(printf '%s' "$CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
           if [ -z "$expected" ]; then
-            echo "未设置仓库变量 SIGNING_CERT_SHA256，无法确认发布证书。" >&2
-            exit 1
+            echo "未设置 SIGNING_CERT_SHA256，跳过证书校验（debug 签名）。"
+            exit 0
           fi
           apksigner=$(find "${ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -n1 || true)
           if [ -z "$apksigner" ]; then
@@ -112,4 +108,11 @@ jobs:
           name: android
           path: dist/android/*
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 30
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: 凌浩影视 v1.0.0
+          body: 内置自有在线仓库（134 个站源），无需登录即可浏览下载。arm64-v8a，debug 签名自用版。
+          files: dist/android/*.apk
