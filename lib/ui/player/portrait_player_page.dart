@@ -4,16 +4,16 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
 
 import '../../local_store.dart';
 import '../../models.dart';
-import '../../onboarding_state.dart';
+
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../downloads/download_actions.dart';
-import '../onboarding/coach_mark.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
@@ -61,7 +61,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     with WidgetsBindingObserver {
   late final _pages = PageController(initialPage: _session.index);
   final List<StreamSubscription<dynamic>> _subscriptions = [];
-  Object? _bound;
+  Player? _bound;
   Timer? _hintTimer;
   String _hint = '';
   bool _scrolling = false;
@@ -77,7 +77,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   Timer? _idleTimer;
   bool _idle = false;
   bool _quietSwitch = false;
-
   /// 新手引導（+217）：高亮頂欄齒輪設定掣。
   final _coachGearKey = GlobalKey();
   late bool _lastPaused = _session.paused;
@@ -99,33 +98,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _session.addListener(_changed);
     _bind();
     _wake();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_maybeShowPlayerCoach());
-    });
   }
 
-  /// 新手引導（+217）：第一次豎屏播放高亮齒輪設定掣。
-  /// 出引導期間暫停控制列自動隱藏，收起後恢復計時。
-  Future<void> _maybeShowPlayerCoach() async {
-    if (!shouldShowCoach(
-      seen: widget.store.coachSeen(CoachTip.player),
-      television: AppScope.of(context).television,
-    )) {
-      return;
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 700));
-    if (!mounted || _session.locked) return;
-    _idleTimer?.cancel();
-    if (_idle) setState(() => _idle = false);
-    final shown = await showCoachMark(
-      context,
-      targetKey: _coachGearKey,
-      title: '播放設定在這裡',
-      body: '倍速、清晰度、彈幕開關都在齒輪按鈕內。',
-    );
-    if (shown) await widget.store.setCoachSeen(CoachTip.player);
-    if (mounted) _wake();
-  }
+  // 仓鼠：已移除新手引导（含首次播放锚定提示）。
 
   @override
   void dispose() {
@@ -153,14 +128,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       _session.setForeground(playerVisible(state));
 
   void _bind() {
-    final player = _session.kernelBinding;
+    final player = _session.player;
     if (identical(player, _bound)) return;
     _bound = player;
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
-    final stream = _session.kernelStreams;
+    final stream = player.stream;
     _subscriptions.add(
       stream.position.listen((position) {
         final target = _seekTarget;
@@ -888,9 +863,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                         color: Colors.white,
                       ),
                       Text(
-                        zh(
-                          '${_lockArmed ? '' : '下滑'}松手${locked ? '取消' : '锁定'} ${session.store.playbackPreferences.boostLabel}',
-                        ),
+                        zh('${_lockArmed ? '' : '下滑'}松手${locked ? '取消' : '锁定'} ${session.store.playbackPreferences.boostLabel}'),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 15,
@@ -1007,14 +980,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ],
           ),
         ),
-        if (session.airPlayAvailable)
-          IconButton(
-            onPressed: () => unawaited(session.showAirPlayPicker()),
-            icon: const Icon(Icons.airplay_rounded),
-            color: Colors.white,
-            tooltip: 'AirPlay',
-            style: IconButton.styleFrom(fixedSize: const Size.square(48)),
-          ),
         IconButton(
           key: _coachGearKey,
           onPressed: () => unawaited(_openSettings()),
@@ -1042,7 +1007,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         text: formatClock(Duration(milliseconds: value.round())),
         children: [
           TextSpan(
-            text: ' / ${formatClock(_session.kernelState.duration)}',
+            text: ' / ${formatClock(_session.player.state.duration)}',
             style: TextStyle(color: Colors.white.withValues(alpha: .6)),
           ),
         ],
@@ -1057,7 +1022,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   );
 
   void _seekBy(Duration offset) {
-    final state = _session.kernelState;
+    final state = _session.player.state;
     if (!_session.ready || state.duration <= Duration.zero) return;
     final target = (state.position.inMilliseconds + offset.inMilliseconds)
         .clamp(0, state.duration.inMilliseconds);
@@ -1084,7 +1049,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         child: Stack(
           alignment: Alignment.center,
           children: [
-            if (forward) Transform.flip(flipX: true, child: arrow) else arrow,
+            if (forward)
+              Transform.flip(flipX: true, child: arrow)
+            else
+              arrow,
             Text(
               '$seconds',
               style: const TextStyle(
@@ -1101,14 +1069,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   }
 
   Widget _progress(BuildContext context) => PlaybackProgressBuilder(
-    streams: _session.kernelStreams,
+    player: _session.player,
     active: _chromeShown,
     builder: _progressBar,
   );
 
   Widget _progressBar(BuildContext context) {
     final session = _session;
-    final state = session.kernelState;
+    final state = session.player.state;
     final duration = state.duration;
     final seekable = session.ready && duration > Duration.zero;
     final max = duration.inMilliseconds > 0
@@ -1421,42 +1389,42 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
           borderRadius: BorderRadius.circular(12),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: () {
-              Navigator.pop(context);
-              widget.onSeasons();
-            },
-            child: SizedBox(
-              height: 44,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
-                child: Row(
-                  spacing: 8,
-                  children: [
-                    Icon(Icons.layers_rounded, size: 18, color: colors.primary),
-                    Text(
-                      current?.label ?? zh('系列多季'),
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+          onTap: () {
+            Navigator.pop(context);
+            widget.onSeasons();
+          },
+          child: SizedBox(
+            height: 44,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+              child: Row(
+                spacing: 8,
+                children: [
+                  Icon(Icons.layers_rounded, size: 18, color: colors.primary),
+                  Text(
+                    current?.label ?? zh('系列多季'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '共 ${seasons.length} 季',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.onSurfaceVariant,
                       ),
                     ),
-                    Expanded(
-                      child: Text(
-                        '共 ${seasons.length} 季',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ],
-                ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
               ),
             ),
+          ),
           ),
         ),
       ),
@@ -1515,26 +1483,26 @@ class SeasonSheet extends StatelessWidget {
                     borderRadius: BorderRadius.circular(14),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                      onTap: current
-                          ? null
-                          : () {
-                              onSeason(season);
-                              Navigator.pop(context);
-                            },
-                      child: Center(
-                        child: Text(
-                          season.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: current
-                                ? colors.onPrimaryContainer
-                                : colors.onSurface,
-                          ),
+                    onTap: current
+                        ? null
+                        : () {
+                            onSeason(season);
+                            Navigator.pop(context);
+                          },
+                    child: Center(
+                      child: Text(
+                        season.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: current
+                              ? colors.onPrimaryContainer
+                              : colors.onSurface,
                         ),
                       ),
+                    ),
                     ),
                   ),
                 );
