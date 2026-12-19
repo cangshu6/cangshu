@@ -6,13 +6,8 @@ import 'models.dart';
 /// [LocalStore.macCmsServerSources] 快取；未攞過清單時用內置預設
 /// 五源（同核心預設一致，id 同舊內置模組時期相同，追劇/歷史
 /// 記錄照常對應）。
-const macCmsDefaultSourceIds = <String>[
-  'maccms-lzi',
-  'maccms-ffzy',
-  'maccms-bfzy',
-  'maccms-jszy',
-  'maccms-hnzy',
-];
+// 仓鼠：内置/服务器 MacCMS 源全部清除，无默认源。
+const macCmsDefaultSourceIds = <String>[];
 
 /// [LocalStore] 入面影視庫分頁自己嘅站源選擇鍵（同探索頁嘅
 /// 全域 `source` 分開，兩個分頁互不干擾）。
@@ -22,21 +17,7 @@ const macCmsScopeKey = 'maccms';
 /// 源取聯集（快取過時/部分、同步傳播舊清單都唔會令已註冊嘅源
 /// 消失；伺服器刪源時核心會註銷，聯集自動跟住收窄）。兩邊都冇
 /// 先用內置預設。
-List<String> macCmsSourceIds(LocalStore store) {
-  final ids = <String>[];
-  final seen = <String>{};
-  void add(String id) {
-    if (id.isNotEmpty && seen.add(id)) ids.add(id);
-  }
-
-  for (final source in store.macCmsServerSources) {
-    add(source['id'] as String? ?? '');
-  }
-  for (final site in SourceSite.values) {
-    if (site.macCms) add(site.id);
-  }
-  return ids.isEmpty ? macCmsDefaultSourceIds : ids;
-}
+List<String> macCmsSourceIds(LocalStore store) => const [];
 
 /// 呢個站源係咪 MacCMS 通用源（贊助播放閘門用）。
 bool isMacCmsSource(LocalStore store, String sourceId) =>

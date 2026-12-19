@@ -217,7 +217,7 @@ abstract class AppRepository {
       throw AppFailure(zh('当前环境不支持跨站源搜索'));
   Future<void> searchCancel(String id) async {}
   bool get supportsSourceManagement => false;
-  Future<List<SourceModule>> modules() async => const [];
+  Future<List<SourceModule>> modules({String scope = ''}) async => const [];
   Future<ModuleStore> moduleIndex() async =>
       throw AppFailure(zh('当前环境不支持模块商店'));
 
@@ -229,10 +229,14 @@ abstract class AppRepository {
     String url = '',
     String indexed = '',
     bool bundled = false,
+    String scope = '',
   }) async => throw AppFailure(zh('当前环境不支持安装模块'));
-  Future<String> installModule(String token, {String origin = ''}) async =>
-      throw AppFailure(zh('当前环境不支持安装模块'));
-  Future<void> uninstallModule(String id) async =>
+  Future<String> installModule(
+    String token, {
+    String origin = '',
+    String scope = '',
+  }) async => throw AppFailure(zh('当前环境不支持安装模块'));
+  Future<void> uninstallModule(String id, {String scope = ''}) async =>
       throw AppFailure(zh('当前环境不支持卸载模块'));
 
   /// 傳帳號模組密鑰（base64）俾核心解密加密派送的模組檔案；
@@ -1521,9 +1525,9 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<List<SourceModule>> modules() async {
+  Future<List<SourceModule>> modules({String scope = ''}) async {
     _adminPermission();
-    final result = await _call({'action': 'modules'});
+    final result = await _call({'action': 'modules', 'scope': scope});
     return [
       for (final row in result['items'] as List? ?? const [])
         SourceModule.fromJson(Map<String, dynamic>.from(row as Map)),
@@ -1556,6 +1560,7 @@ class NativeRepository extends AppRepository {
     String url = '',
     String indexed = '',
     bool bundled = false,
+    String scope = '',
   }) async {
     _adminPermission();
     return SourceModule.fromJson(
@@ -1565,17 +1570,23 @@ class NativeRepository extends AppRepository {
         'url': url,
         'source': indexed,
         'bundled': bundled,
+        'scope': scope,
       }),
     );
   }
 
   @override
-  Future<String> installModule(String token, {String origin = ''}) async {
+  Future<String> installModule(
+    String token, {
+    String origin = '',
+    String scope = '',
+  }) async {
     _adminPermission();
     final result = await _call({
       'action': 'installModule',
       'token': token,
       if (origin.isNotEmpty) 'origin': origin,
+      'scope': scope,
     });
     final source = result['source'] as String;
     // 模組裝完／更新完，清走該站源喺 Dart 側合併快取入面嘅舊
@@ -1588,9 +1599,13 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<void> uninstallModule(String id) async {
+  Future<void> uninstallModule(String id, {String scope = ''}) async {
     _adminPermission();
-    final result = await _call({'action': 'uninstallModule', 'source': id});
+    final result = await _call({
+      'action': 'uninstallModule',
+      'source': id,
+      'scope': scope,
+    });
     catalogUpdates.clearSource(id);
     bumpCatalogEpoch(id);
     _installSources(result['sources']);
@@ -1598,6 +1613,9 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<void> syncMacCmsSources(List<Map<String, dynamic>> sources) async {
+    // 仓鼠：服务器下发源已停用，不同步、不注册。
+    return;
+    // ignore: dead_code
     final result = await _call({
       'action': 'macCmsSources',
       'macCmsSources': sources,

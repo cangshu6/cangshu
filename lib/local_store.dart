@@ -9,7 +9,6 @@ import 'diary_service.dart';
 import 'download_preferences.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
-import 'javbus.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
@@ -761,15 +760,28 @@ class LocalStore extends ChangeNotifier {
   /// （搜尋仍可揀，見 [sources]）。
   // 仓鼠：漫画源只在仓鼠漫画子软件出现，影视发现页不列，
   // 两边源分开不串台。
-  List<SourceSite> get exploreSources => sources
-      .where(
-        (site) =>
-            !site.live &&
-            !site.macCms &&
-            !site.comic &&
-            !collapsedSources.contains(site.id),
-      )
-      .toList();
+  // 仓鼠：影视发现只列用户导入到影视的模块。内置/服务器源
+  // （MacCMS、日本AV tabOnly、origin=builtin、服务器清单 id）
+  // 全部过滤，没导入就是空；漫画源只在仓鼠漫画出现。
+  List<SourceSite> get exploreSources {
+    final serverIds = {
+      for (final source in macCmsServerSources)
+        source['id'] as String? ?? '',
+    }..remove('');
+    return sources
+        .where(
+          (site) =>
+              !site.live &&
+              !site.macCms &&
+              !site.tabOnly &&
+              site.origin != 'builtin' &&
+              !serverIds.contains(site.id) &&
+              !site.comic &&
+              site.scope != 'comic' &&
+              !collapsedSources.contains(site.id),
+        )
+        .toList();
+  }
   List<SourceSite> get permittedSources => [
     if (!locked) ...SourceSite.values,
   ];
@@ -795,6 +807,12 @@ class LocalStore extends ChangeNotifier {
 
   List<String> get sourceOrder =>
       _list(_settings['sourceOrder']).whereType<String>().toList();
+
+  /// 仓鼠：排序按子软件分开存（影视 sourceOrder / 漫画
+  /// sourceOrderComic），互不影响。
+  List<String> sourceOrderFor({required bool comic}) => comic
+      ? _list(_settings['sourceOrderComic']).whereType<String>().toList()
+      : sourceOrder;
 
   /// 源欄置頂：排喺所有站源最前（按清單次序）。
   List<String> get pinnedSources =>
@@ -862,14 +880,6 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> markVerified(String source) =>
       _markAuthStatus(source, 'verified');
-
-  /// 該站源曾登記 WebView 橋接（撞挑戰驗證）的時間；重啟後
-  /// restore 據此當 browserFetch 處理，唔再跌返直連撞牆。
-  DateTime? bridgeNeededAt(String source) =>
-      _authTime(source, 'bridgeNeeded');
-
-  Future<void> markBridgeNeeded(String source) =>
-      _markAuthStatus(source, 'bridgeNeeded');
   Future<void> markLoginSaved(String source) =>
       _markAuthStatus(source, 'loginSaved');
 
@@ -972,7 +982,7 @@ class LocalStore extends ChangeNotifier {
     return _setting('castAvatarCache', all);
   }
 
-  Future<void> setSourceOrder(List<String> order) {
+  Future<void> setSourceOrder(List<String> order, {bool comic = false}) {
     if (order.any((id) => !validSourceId(id))) {
       return Future.error(StateError(zh('站源无效')));
     }
@@ -980,8 +990,13 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       _requireWritable();
       if (epoch != _epoch) throw StateError(zh('数据已变更，请重试'));
-      final merged = {...order, ...sourceOrder}.take(100).toList();
-      await _saveSettings({..._settings, 'sourceOrder': merged});
+      final merged = {...order, ...sourceOrderFor(comic: comic)}
+          .take(100)
+          .toList();
+      await _saveSettings({
+        ..._settings,
+        comic ? 'sourceOrderComic' : 'sourceOrder': merged,
+      });
     });
   }
 
@@ -1222,28 +1237,6 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['themeMode'];
     return _themeModes.contains(value) ? value as String : 'system';
   }
-
-  /// 主題風格：'classic' 原版 / 'neon' 霓虹（預設）。
-  String get themeStyle {
-    final value = _settings['themeStyle'];
-    return value == 'classic' || value == 'neon' ? value as String : 'neon';
-  }
-
-  Future<void> setThemeStyle(String value) =>
-      value == 'classic' || value == 'neon'
-      ? _setting('themeStyle', value)
-      : Future.value();
-
-  /// 底部欄收納：各可收納 tab 係咪出現喺底部欄（預設出現），
-  /// 收納後改由「我的」頁入口行進入。存 settings 跟同步走。
-  bool get tabBarMaccms => _flag('tabBarMaccms', true);
-  bool get tabBarLive => _flag('tabBarLive', true);
-  bool get tabBarFollow => _flag('tabBarFollow', true);
-  bool get tabBarTmdb => _flag('tabBarTmdb', true);
-  bool get tabBarJavbus => _flag('tabBarJavbus', true);
-
-  Future<void> setTabBarShown(StowableTab tab, bool shown) =>
-      _setting(stowSettingKey(tab), shown);
 
   String get chineseScript {
     final value = _settings['chineseScript'];
@@ -2654,42 +2647,6 @@ class LocalStore extends ChangeNotifier {
 
   /// 全部安裝來源記錄（同步引擎解析可同步源集合用）。
   Map<String, String> get moduleOrigins => Map.unmodifiable(_moduleOrigins);
-
-  /// 已同步的模組 payload 記錄（同步引擎對賬用：已同步但本機
-  /// 未裝到的模組照留 payload，唔出墓碑刪其他裝置嗰份）。
-  Map<String, String> get syncedModulePayloads =>
-      Map.unmodifiable(_syncMeta.modulePayloads);
-
-  /// 成人旗標快照：安裝時記錄，之後卸載模組，綠色模式仍判斷
-  /// 到佢的記錄（下載/歷史等）。存 settings，裝置本地。
-  Map<String, bool> get _adultSnapshots => switch (_settings['adultSnapshots']) {
-    final Map raw => {
-      for (final entry in raw.entries)
-        if (entry.key is String && entry.value is bool)
-          entry.key as String: entry.value as bool,
-    },
-    _ => const {},
-  };
-
-  Future<void> recordAdultSnapshot(String id, bool adult) {
-    if (id.isEmpty || _adultSnapshots[id] == adult) return Future.value();
-    return _setting('adultSnapshots', {..._adultSnapshots, id: adult});
-  }
-
-  /// 綠色模式（showAdultContent 關）下該站源的記錄可唔可以
-  /// 顯示：成人源（連未申報 livePublic 的直播源）隱藏；源已
-  /// 卸載判斷唔到時用安裝時成人快照；再判斷唔到用
-  /// [unknownVisible]。綠色模式關閉時一律可見。
-  bool recordSourceVisible(String source, {bool unknownVisible = true}) {
-    if (showAdultContent) return true;
-    if (SourceSite.isKnown(source)) {
-      final site = SourceSite.byId(source);
-      return !(site.adult || (site.live && !site.livePublic));
-    }
-    final snapshot = _adultSnapshots[source];
-    if (snapshot != null) return !snapshot;
-    return unknownVisible;
-  }
 
   /// 模組清單變化時由引擎呼叫：以 payload JSON 做 diff，
   /// 有變才 touch（payload 存書記檔，下次 diff 用）。

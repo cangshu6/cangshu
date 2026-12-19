@@ -33,6 +33,7 @@ class SourceModule {
     this.installed = false,
     this.bundled = false,
     this.origin = '',
+    this.scope = '',
     this.previous = '',
     this.token = '',
     this.error = '',
@@ -79,6 +80,7 @@ class SourceModule {
     installed: json['installed'] == true,
     bundled: json['bundled'] == true,
     origin: json['origin'] as String? ?? '',
+    scope: json['scope'] as String? ?? '',
     encrypted: json['encrypted'] == true,
     previous: json['previous'] as String? ?? '',
     token: json['token'] as String? ?? '',
@@ -133,6 +135,7 @@ class SourceModule {
   /// 舊安裝未記錄，要按商店索引推斷。同步同篩選功能只支援
   /// store/builtin，本機側載（local）模組一律排除。
   final String origin;
+  final String scope;
 
   /// 檔案以帳號密鑰加密儲存（加密派送）：登入後先可用，登出後
   /// 顯示不可用。

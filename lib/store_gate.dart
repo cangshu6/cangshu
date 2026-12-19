@@ -220,6 +220,9 @@ class StoreGate {
   /// 實例化；加減改源即時生效，唔使出新版 app）。失敗靜默保留
   /// 快取；從未攞到就用核心內置預設五源。
   Future<void> fetchMacCmsSources() async {
+    // 仓鼠：服务器下发源已停用，不拉取、不注册任何源。
+    return;
+    // ignore: dead_code
     if (!loggedIn) return;
     try {
       final result = await _getJson('/maccms/sources');
