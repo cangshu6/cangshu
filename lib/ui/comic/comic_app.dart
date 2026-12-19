@@ -43,7 +43,7 @@ class _ComicAppPageState extends State<ComicAppPage> {
 
   List<String> get _comicSourceIds => [
     for (final site in widget.store.sources)
-      if (site.comic) site.id,
+      if (site.scope == 'comic' || (site.scope.isEmpty && site.comic)) site.id,
   ];
 
   int get _shelfUpdates => widget.store.favorites
@@ -400,7 +400,7 @@ class _ComicMinePage extends StatelessWidget {
           entry(
             Icons.settings_outlined,
             '设置',
-            () => openPage<void>(context, (_) => SettingsPage(store: store)),
+            () => openPage<void>(context, (_) => SettingsPage(store: store, comic: true)),
           ),
         ],
       ),
