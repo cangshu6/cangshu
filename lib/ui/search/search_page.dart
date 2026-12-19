@@ -34,7 +34,6 @@ class SearchPage extends StatefulWidget {
     required this.source,
     this.query = '',
     this.scoped = false,
-    this.tagSearch = false,
   });
   final LocalStore store;
   final SourceSite source;
@@ -44,10 +43,6 @@ class SearchPage extends StatefulWidget {
   /// 開頁只勾選 [source] 一個站源，唔跟全域持久化選擇；
   /// 會話內改勾選亦唔寫返全域設定，離開即棄。
   final bool scoped;
-
-  /// 標籤搜尋（openAsSearch 項目撳入）：搜尋請求帶 tagSearch
-  /// 標記俾模組，模組可按標籤而非關鍵字匹配。
-  final bool tagSearch;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -201,12 +196,7 @@ class _SearchPageState extends State<SearchPage> {
     _results?.dispose();
     final results = _results = DramaFeed(
       load: (page, _) =>
-          _catalog.search(
-            query,
-            page: page,
-            filters: _filterPicks,
-            tagSearch: widget.tagSearch,
-          ),
+          _catalog.search(query, page: page, filters: _filterPicks),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
     unawaited(_loadSearchFilters());
@@ -307,7 +297,6 @@ class _SearchPageState extends State<SearchPage> {
   /// MacCMS 詳情嘅標籤／換其他站源）就只列 MacCMS 源；開頁源
   /// 係模組源（發現／全域搜尋）就只列模組源，兩邊唔互通。
   List<SourceSite> get _pickerSources {
-    final macOnly = _source.macCms;
     // 仓鼠：漫画源与影视源分开，搜索选择器按开页源家族锁定，
     // 漫画搜索只列漫画源，影视搜索不列漫画源。
     final comicOnly = _source.comic;
@@ -316,8 +305,14 @@ class _SearchPageState extends State<SearchPage> {
       // 綠色模式（顯示成人內容關閉）：搜尋選擇器唔出 adult 源
       for (final site in widget.store.sources)
         if ((widget.store.showAdultContent || !site.adult) &&
-            site.macCms == macOnly &&
-            site.comic == comicOnly)
+            // 仓鼠：内置/服务器源（MacCMS、日本AV tabOnly、
+            // origin=builtin）一律不进搜索选源。
+            !site.macCms &&
+            !site.tabOnly &&
+            site.origin != 'builtin' &&
+            site.comic == comicOnly &&
+            (site.scope.isEmpty ||
+                site.scope == (comicOnly ? 'comic' : 'video')))
           site,
     ];
   }
