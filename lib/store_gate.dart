@@ -89,11 +89,11 @@ const _fileTimeout = Duration(seconds: 60);
 /// 免費模組內置後備名單（+202，唯一寫死名單嘅地方）：伺服器
 /// /entitlements 回 freeModuleIds 之前／未登入／從未攞到名單嗰陣
 /// 用。伺服器快取非空時以快取為準（見 [StoreGate.isFreeModule]）。
-/// 內置三個（baozimh／hongguo／kkys）全部免費；xbook 掛成人標記
+/// 內置兩個（baozimh／kkys）全部免費；xbook 掛成人標記
 /// 但照入名單，免費凌駕成人門檻。
 const fallbackFreeModuleIds = <String>{
   'fourkvm',
-  'guipian',
+  'xykk',
   'hanxiaoquan',
   'ikanbot',
   'baozimh',
@@ -102,7 +102,6 @@ const fallbackFreeModuleIds = <String>{
   'ptwxz',
   '69shuba',
   'wenku8',
-  'hongguo',
   'kkys',
 };
 

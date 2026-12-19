@@ -32,7 +32,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     (
       Icons.lock_open_rounded,
       '免費模組與贊助解鎖',
-      '註冊後可免費使用 12 個免費模組，其餘模組需贊助後使用。贊助一次，永久解鎖全部模組。',
+      '註冊後可免費使用 11 個免費模組，其餘模組需贊助後使用。贊助一次，永久解鎖全部模組。',
     ),
     (
       Icons.favorite_rounded,
