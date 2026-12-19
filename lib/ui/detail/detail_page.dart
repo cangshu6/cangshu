@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../cast_avatar.dart';
-import '../../javbus.dart';
 import '../../drama_details.dart';
 import '../../local_store.dart';
 import '../../maccms_sources.dart';
@@ -14,10 +13,8 @@ import '../../models.dart';
 import '../../same_title.dart';
 import '../../store_gate.dart';
 import '../app_scope.dart';
-import '../javbus/javbus_pages.dart';
 import '../redeem_dialog.dart';
 import '../comic/comic_reader_page.dart';
-import '../image/image_viewer_page.dart';
 import '../novel/novel_reader_page.dart';
 import '../downloads/download_picker_page.dart';
 import '../player/playback_handle.dart';
@@ -45,19 +42,6 @@ import 'season_strip.dart';
 import 'television_detail.dart';
 
 part 'detail_widgets.dart';
-
-/// 詳情「共 X 集／话／章」單位：逐件 kind 優先，冇申報先跟
-/// 站源級 comic／novel（同 _comic／_novel 判定一致）。
-/// _play 嘅 index 必須喺現有集數範圍內（刷新後集數可能縮水）。
-bool detailPlayIndexInRange(int index, int episodeCount) =>
-    index >= 0 && index < episodeCount;
-
-/// 圖片圖集路由：逐件 kind=image 明示優先；冇逐件 kind 時跟
-/// 站源 manifest 嘅 image 申報。explicit comic/video 唔會俾
-/// image 站源蓋過，混合模組逐件類型仍然準確。
-bool detailUsesImageViewer(Drama drama) => drama.usesImageViewer;
-
-String detailEpisodeUnit(Drama drama) => drama.episodeUnit;
 
 class _Metrics {
   const _Metrics({
@@ -192,13 +176,18 @@ const _pad = _Metrics(
   follow: 44,
 );
 
-/// 同番號版本下拉每項只顯示版本標籤：模組 badges 優先，冇
-/// badge 就按標題字眼判版本（無碼破解／去碼／中字…，見
-/// versionBadgeLabels），判唔到先「原版」。唔顯示完整劇名——
-/// 同一番號，劇名本身已經喺詳情頁上面。純函數，方便測試；
-/// 繁簡轉換由呼叫方經 zh() 做。
-String relatedVersionLabel(Drama version) =>
-    versionBadgeLabels(version).join('、');
+/// 同番號版本下拉每項只顯示版本標籤：有 badges 就用頓號連起
+/// （例如「中文字幕、無碼流出」），冇 badge 嘅顯示「原版」。
+/// 唔顯示完整劇名——同一番號，劇名本身已經喺詳情頁上面。
+/// 純函數，方便測試；繁簡轉換由呼叫方經 zh() 做。
+String relatedVersionLabel(Drama version) {
+  final badges = [
+    for (final badge in version.badges)
+      if (badge.trim().isNotEmpty) badge.trim(),
+  ];
+  if (badges.isEmpty) return '原版';
+  return badges.join('、');
+}
 
 /// ⇄ 下拉選單入面唔係跳去詳情頁嘅選項：而家只剩刷新最新集數。
 /// 「換其他站源」（開搜尋頁）已經刪走：短劇頁唔再經呢度開搜尋頁；
@@ -318,10 +307,9 @@ class _DetailPageState extends State<DetailPage> {
   String _keyedDrama = '';
   bool _expanded = false;
   // 跨模組同名劇：查到嘅快照（撳 ⇄ icon 彈下拉嗰陣用）；
-  // 懶載入：入詳情唔自動查全池（短劇源成池幾十個，一齊搜尋
-  // 拖慢詳情首屏，真機 A/B 證實），撳 ⇄ 先查、結果／集數撳完
-  // 先出（見 _showSameTitleMenu）。集數一樣等開下拉先懶補
-  // （見 _ensureSameTitleCounts）。
+  // 查詢唔喺入頁嗰陣即刻跑——等詳情本身載入完成＋首幀畫好先開始
+  // （見 _requestSameTitleLoad），集數唔喺入頁嗰陣補，等用戶開
+  // ⇄ 下拉先懶補（見 _ensureSameTitleCounts）。
   SameTitleSnapshot? _sameTitle;
   bool _sameTitleFilling = false;
   String _sameTitleKey = '';
@@ -331,6 +319,8 @@ class _DetailPageState extends State<DetailPage> {
   final _sameTitleLive = ValueNotifier<_SameTitleLiveState>(
     const _SameTitleLiveState(),
   );
+  // 自動觸發嘅同名查詢係咪已排／跑緊（入頁嗰陣只排一次）。
+  bool _sameTitleLoadPending = false;
   // 自動觸發嘅同番號版本查詢係咪已排／跑緊（入頁嗰陣只排一次）。
   bool _relatedVersionsLoadPending = false;
   // ⇄ 下拉開緊嗰陣為 true：搜尋進度返到有新命中結果未補集數
@@ -370,8 +360,10 @@ class _DetailPageState extends State<DetailPage> {
       widget.store,
       widget.drama,
     )..addListener(_detailsChanged);
-    // 同名查詢懶載入：入頁唔查，撳 ⇄ 先查（見 _showSameTitleMenu）。
-    // 同番號版本查詢（單一模組內）照舊延遲觸發，唔同入頁搶資源。
+    // 同名查詢同同番號版本查詢都唔好喺度即刻跑：等首幀畫好＋詳情本身
+    // 載入完成先開始，唔好同入頁搶網絡／CPU／Go 引擎（見
+    // _requestSameTitleLoad、_requestRelatedVersionsLoad）。
+    _requestSameTitleLoad();
     _requestRelatedVersionsLoad();
   }
 
@@ -385,27 +377,12 @@ class _DetailPageState extends State<DetailPage> {
     super.dispose();
   }
 
-  // 類型路由用合併後嘅 drama：入口項目可能冇逐件 kind（搜尋／
-  // 追劇／歷史入嚟），detail() 回傳先明示 comic/novel；淨睇
-  // widget.drama 會俾站源級 image 申報蓋過明示類型，開錯閱讀器。
-  // 合併規則保留入口明示 kind（detail 冇申報時唔丟失）。
-  Drama get _routingDrama => _details?.drama ?? widget.drama;
-
-  bool get _image => detailUsesImageViewer(_routingDrama);
-
-  // _comic 喺詳情頁代表「逐頁圖片內容」嘅共用閘門（唔自動播放、
-  // 唔預開播放器、經 _read 入閱讀介面）；_image 再分流去專用
-  // 圖片檢視器，其餘先係漫畫閱讀器。
   bool get _comic =>
-      _image ||
-      _routingDrama.isComicKind ||
-      (_routingDrama.kind.isEmpty &&
-          SourceSite.byId(_routingDrama.source).comic);
+      widget.drama.comic ||
+      SourceSite.byId(widget.drama.source).comic;
 
   bool get _novel =>
-      _routingDrama.isNovelKind ||
-      (_routingDrama.kind.isEmpty &&
-          SourceSite.byId(_routingDrama.source).novel);
+      widget.drama.novel || SourceSite.byId(widget.drama.source).novel;
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -429,13 +406,8 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _refresh() async {
     final details = _details!;
     await details.load();
-    // 下拉刷新：用戶之前撳過 ⇄ 查過呢套先重查最新集數（跳過
-    // 快取，背景跑）；未撳過唔好借刷新自動查全池，懶載入照舊。
-    if (_sameTitle != null &&
-        _sameTitleKey ==
-            '${details.drama.source}\n${details.drama.title.trim()}') {
-      unawaited(_loadSameTitle(force: true));
-    }
+    // 下拉刷新同時重查跨模組同名劇最新集數（跳過快取，背景跑）。
+    unawaited(_loadSameTitle(force: true));
     // 同番號版本一樣跳過快取重查。
     unawaited(_loadRelatedVersions(force: true));
     if (!mounted || details.error == null || details.episodes.isEmpty) return;
@@ -483,15 +455,10 @@ class _DetailPageState extends State<DetailPage> {
     final seasons = _details!.seasons;
     _handle?.session.syncSeasons(seasons);
     _watched?.session.syncSeasons(seasons);
-    // 換季／換劇（標題變咗）：同名快照作廢，唔自動重查——
-    // 懶載入，撳 ⇄ 先查新劇。淨係集數更新唔郁快照。
+    // 換季／換劇（標題變咗）先重查同名劇；淨係集數更新唔重查。
+    // 同名查詢照樣延遲觸發，唔好同換劇嗰下搶資源。
     final key = '${_details!.drama.source}\n${_details!.drama.title.trim()}';
-    if (key != _sameTitleKey && _sameTitle != null) {
-      _sameTitle = null;
-      _sameTitleKey = '';
-      _sameTitleGeneration++;
-      _sameTitleLive.value = const _SameTitleLiveState();
-    }
+    if (key != _sameTitleKey) _requestSameTitleLoad();
     // 換劇（drama id 變咗）先重查同番號版本；淨係集數更新唔重查。
     // 同名查詢一樣延遲觸發，唔好同換劇嗰下搶資源。
     if (_details!.drama.id != _relatedVersionsKey) {
@@ -593,21 +560,13 @@ class _DetailPageState extends State<DetailPage> {
     _watching = true;
     await Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
-        builder: (_) => _image
-            ? ImageViewerPage(
-                store: widget.store,
-                drama: details.drama,
-                episodes: details.episodes,
-                initialIndex: index,
-                resume: resume,
-              )
-            : ComicReaderPage(
-                store: widget.store,
-                drama: details.drama,
-                episodes: details.episodes,
-                initialIndex: index,
-                resume: resume,
-              ),
+        builder: (_) => ComicReaderPage(
+          store: widget.store,
+          drama: details.drama,
+          episodes: details.episodes,
+          initialIndex: index,
+          resume: resume,
+        ),
       ),
     );
     _watching = false;
@@ -633,17 +592,17 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 影視庫（MacCMS）係贊助功能：未贊助帳號只可睇海報/詳情，
   /// 播放要先解鎖（同限制級模組共用 adult 權益）。
-  bool _macCmsLocked(String source) =>
-      isMacCmsSource(widget.store, source) &&
-      !widget.store.syncState.adultUnlocked;
+  // 仓鼠：不再要求登录/赞助，MacCMS 源播放不锁。
+  bool _macCmsLocked(String source) => false;
 
   /// 呢個站源而家用得未（免費名單閘門唯一入口）：有權益任用，
   /// 否則只用到免費名單。經 [StoreGate.canUseModule]，唔好喺度
   /// 各自寫判斷。
-  bool _canUseModule(String source) => StoreGate(
-    widget.store,
-    AppScope.of(context).repository,
-  ).canUseModule(source);
+  bool _canUseModule(String source) =>
+      StoreGate(
+        widget.store,
+        AppScope.of(context).repository,
+      ).canUseModule(source);
 
   /// 已安裝限制級模組（manifest 申報 adult）：未贊助／試用已到期
   /// 唔播得（同 MacCMS 鎖定共用 adult 權益）。MacCMS 源唔係模組，
@@ -667,11 +626,6 @@ class _DetailPageState extends State<DetailPage> {
     bool fromAutoplay = false,
   }) async {
     final details = _details!;
-    // index 可能嚟自舊集數清單（刷新後集數縮水／resumeIndex
-    // 過時）：越界直接唔播，唔好喺 episodes[index] 炸。
-    if (!detailPlayIndexInRange(index, details.episodes.length)) {
-      return false;
-    }
     if (_moduleLocked(details.drama.source)) {
       // 下載／安裝嗰陣 needsRedeem 已經閘咗，呢度補返播放嗰陣
       // 嘅檢查：試用已到期但模組仲喺機入面，唔可以直接播。
@@ -715,11 +669,6 @@ class _DetailPageState extends State<DetailPage> {
         if (!redeemed || !mounted) return false;
       }
     }
-    // 上面權益刷新／兌換彈窗 await 期間集數可能已變，入
-    // 閱讀器前再驗一次 index。
-    if (!detailPlayIndexInRange(index, details.episodes.length)) {
-      return false;
-    }
     if (_comic) {
       await _read(index, resume: resume);
       return true;
@@ -747,9 +696,6 @@ class _DetailPageState extends State<DetailPage> {
         if (!redeemed || !mounted) return false;
       }
     }
-    if (!detailPlayIndexInRange(index, details.episodes.length)) {
-      return false;
-    }
     final episode = details.episodes[index];
     if (episode.vip &&
         SourceSite.byId(details.drama.source).vipPrompt &&
@@ -774,10 +720,6 @@ class _DetailPageState extends State<DetailPage> {
       return false;
     }
     if (!mounted || !details.allowed) return false;
-    // VIP 彈窗 await 期間集數可能已變，_startAt／_open 前再驗。
-    if (!detailPlayIndexInRange(index, details.episodes.length)) {
-      return false;
-    }
     final position = _startAt(index, resume: resume);
     final handle = _handle ?? _open(index, position: position);
     _handle = null;
@@ -828,51 +770,6 @@ class _DetailPageState extends State<DetailPage> {
   /// 撳演員：cast 帶 actor 參照（模組申報）→ 開該演員作品目錄；
   /// 冇 actor → 只搜該模組（同 tag 點擊一致嘅 scoped 搜尋）。
   void _openCast(Drama drama, CastMember member) {
-    // 日本AV可見（贊助＋非綠色）時，演員名先對 JavBus 女優：
-    // 精確唯一先入女優詳情，0／多個／查唔到跌返下面舊行為。
-    if (drama.source != 'javbus' && javbusGateOpen(widget.store)) {
-      unawaited(
-        tryOpenJavbusActressByName(context, widget.store, member.name).then((
-          opened,
-        ) {
-          if (!opened && mounted) _openCastLegacy(drama, member);
-        }),
-      );
-      return;
-    }
-    _openCastLegacy(drama, member);
-  }
-
-  /// 演員撳唔撳得：同 _openCast／_openCastLegacy 實際去向
-  /// 一致先包 InkWell，唔好有 ripple 但撳落去靜默冇反應。
-  /// 日本AV 女優對照開到時，即使舊路（搜尋／actor 目錄）唔通
-  /// 都值得撳；MacCMS／WebDAV 永遠只顯示。
-  bool _castTappable(Drama drama, CastMember member) {
-    if (isMacCmsSource(widget.store, drama.source)) return false;
-    if (_isWebdavSource(drama.source)) return false;
-    if (drama.source != 'javbus' &&
-        javbusGateOpen(widget.store) &&
-        member.name.trim().isNotEmpty) {
-      return true;
-    }
-    if (!widget.store.allowsSource(drama.source)) return false;
-    if (member.actor.trim().isNotEmpty) return true;
-    return SourceSite.byId(drama.source).onlineSearch &&
-        member.name.trim().isNotEmpty;
-  }
-
-  void _showCastUnavailable(Drama drama) {
-    if (!mounted) return;
-    final site = SourceSite.byId(drama.source);
-    final message = !widget.store.allowsSource(site.id)
-        ? '「${site.displayName}」当前不可用（可能已停用或未解锁），无法查看该演员的作品。'
-        : '「${site.displayName}」不支持按演员搜索，无法查看该演员的作品。';
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(persist: false, content: Text(zh(message))));
-  }
-
-  void _openCastLegacy(Drama drama, CastMember member) {
     // MacCMS 搜唔到演員，演員列只顯示（_castSection 已唔包撳壓，
     // 呢度再兜底一次）。
     if (isMacCmsSource(widget.store, drama.source)) return;
@@ -881,21 +778,11 @@ class _DetailPageState extends State<DetailPage> {
     if (_isWebdavSource(drama.source)) return;
     final ref = member.actor.trim();
     if (ref.isEmpty) {
-      // _openTag 本身靜默 return：呢度先講明點解開唔到，
-      // 唔好撳完冇反應（例如日本AV對照唔到又跌返嚟）。
-      final site = SourceSite.byId(drama.source);
-      if (!site.onlineSearch || !widget.store.allowsSource(site.id)) {
-        _showCastUnavailable(drama);
-        return;
-      }
       _openTag(drama, member.name);
       return;
     }
     final site = SourceSite.byId(drama.source);
-    if (!widget.store.allowsSource(site.id)) {
-      _showCastUnavailable(drama);
-      return;
-    }
+    if (!widget.store.allowsSource(site.id)) return;
     openPage<void>(
       context,
       (_) => ActorCatalogPage(
@@ -919,7 +806,6 @@ class _DetailPageState extends State<DetailPage> {
         source: site,
         query: query,
         scoped: true,
-        tagSearch: true,
       ),
     );
   }
@@ -1249,7 +1135,7 @@ class _DetailPageState extends State<DetailPage> {
                       FocusRing(
                         radius: m.button / 2,
                         child: IconButton.filledTonal(
-                          tooltip: zh('下载选${_routingDrama.episodeUnit}'),
+                          tooltip: zh('下载选集'),
                           onPressed: _ready ? _download : null,
                           style: IconButton.styleFrom(
                             minimumSize: Size.square(m.button),
@@ -1547,7 +1433,7 @@ class _DetailPageState extends State<DetailPage> {
     );
     final meta = [
       SourceSite.byId(drama.source).displayName,
-      if (drama.episodes > 0) '共 ${drama.episodes} ${detailEpisodeUnit(drama)}',
+      if (drama.episodes > 0) '共 ${drama.episodes} 集',
       if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
         drama.releaseLabel,
     ];
@@ -1568,8 +1454,7 @@ class _DetailPageState extends State<DetailPage> {
         Text(zhContent(meta.join(' · ')), style: sub(m.meta)),
         if (drama.score.isNotEmpty)
           Text(zh('评分 ${drama.score}'), style: sub(m.meta)),
-        if (drama.category.isNotEmpty)
-          Text(zhContent(drama.category), style: sub(m.meta)),
+        if (drama.category.isNotEmpty) Text(zhContent(drama.category), style: sub(m.meta)),
         if (drama.source == 'huangdou')
           Text(
             drama.vipStatus == null
@@ -1789,10 +1674,10 @@ class _DetailPageState extends State<DetailPage> {
   Widget _playButton(DramaDetails details, _Metrics m) {
     final label = _novel
         ? details.watch != null && details.episodes.isNotEmpty
-              ? zh('继续阅读 · 第 ${details.episodes[details.resumeIndex].number} 章')
+              ? zh(
+                  '继续阅读 · 第 ${details.episodes[details.resumeIndex].number} 章',
+                )
               : zh('开始阅读')
-        : _image
-        ? zh('开始观看')
         : _comic
         ? zh('开始阅读')
         : details.watch != null && details.episodes.isNotEmpty
@@ -1814,9 +1699,7 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         icon: Icon(
-          _image
-              ? Icons.photo_library_rounded
-              : _comic || _novel
+          _comic || _novel
               ? Icons.menu_book_rounded
               : Icons.play_arrow_rounded,
         ),
@@ -1845,7 +1728,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
       icon: const Icon(Icons.download_rounded),
-      label: Text(zh('下载选${_routingDrama.episodeUnit}')),
+      label: Text(zh('下载选集')),
     ),
   );
 
@@ -1887,8 +1770,6 @@ class _DetailPageState extends State<DetailPage> {
           ? '剧集信息暂时不可用'
           : _novel
           ? '暂时没有可阅读的章节'
-          : _image
-          ? '暂时没有可观看的图片组'
           : _comic
           ? '暂时没有可阅读的话数'
           : '暂时没有可播放的集数',
@@ -1905,24 +1786,17 @@ class _DetailPageState extends State<DetailPage> {
 
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
     final current = details.currentIndex;
-    final unit = detailEpisodeUnit(details.drama);
+    final unit = _novel ? '章' : _comic ? '话' : '集';
     final summary = [
       '${details.episodes.length} $unit',
-      if (current != null) '当前第 ${details.episodes[current].number} $unit',
+      if (current != null)
+        '当前第 ${details.episodes[current].number} $unit',
     ].join(' · ');
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          zh(
-            _novel
-                ? '选章'
-                : _image
-                ? '选组'
-                : _comic
-                ? '选话'
-                : '选集',
-          ),
+          zh(_novel ? '选章' : _comic ? '选话' : '选集'),
           style: TextStyle(fontSize: m.section, fontWeight: FontWeight.w700),
         ),
         const SizedBox(width: 8),
@@ -1965,6 +1839,9 @@ class _DetailPageState extends State<DetailPage> {
     // WebDAV 行專用鏈（gfriends → TMDB，冇就首字佔位）。
     final adult = SourceSite.isAdult(details.drama.source);
     final webdav = _isWebdavSource(details.drama.source);
+    // 影視庫（MacCMS）API 搜唔到演員，演員列只顯示、唔可撳。
+    // WebDAV 一樣：演員嚟自 .nfo，撳入去搜尋無意義，只顯示。
+    final macCms = isMacCmsSource(widget.store, details.drama.source);
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
@@ -2005,7 +1882,6 @@ class _DetailPageState extends State<DetailPage> {
                     final content = SizedBox(
                       width: 76,
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           ClipOval(
                             child: SizedBox(
@@ -2022,8 +1898,8 @@ class _DetailPageState extends State<DetailPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            zhContent(actressDisplayName(member.name)),
-                            maxLines: 2,
+                            zhContent(member.name),
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: TextStyle(
@@ -2045,12 +1921,8 @@ class _DetailPageState extends State<DetailPage> {
                         ],
                       ),
                     );
-                    // 撳唔到嘅演員只顯示，唔包 InkWell（冇 ripple
-                    // 死掣）：MacCMS／WebDAV、站源唔可用、冇 actor
-                    // 參照又唔支援搜尋，全部喺 _castTappable 判定。
-                    if (!_castTappable(details.drama, member)) {
-                      return content;
-                    }
+                    // MacCMS／WebDAV 演員只顯示，唔包 InkWell（冇撳壓效果）。
+                    if (macCms || webdav) return content;
                     return Material(
                       type: MaterialType.transparency,
                       child: InkWell(
@@ -2098,15 +1970,7 @@ class _DetailPageState extends State<DetailPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      zh(
-                        _novel
-                            ? '选章'
-                            : _image
-                            ? '选组'
-                            : _comic
-                            ? '选话'
-                            : '选集',
-                      ),
+                      zh(_novel ? '选章' : _comic ? '选话' : '选集'),
                       style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w700,
@@ -2151,7 +2015,10 @@ class _DetailPageState extends State<DetailPage> {
                           )
                         : null,
                     selected: isCurrent,
-                    selectedTileColor: glassCellColor(context, selected: true),
+                    selectedTileColor: glassCellColor(
+                      context,
+                      selected: true,
+                    ),
                     onTap: () {
                       _scaffoldKey.currentState?.closeEndDrawer();
                       unawaited(_play(index));
@@ -2189,28 +2056,17 @@ class _DetailPageState extends State<DetailPage> {
   /// 跨模組同名劇候選源：已安裝＋已啟用嘅短劇模組（store.sources
   /// 已經按 allowsSource 過濾：已安裝、已啟用、綠色模式合規），
   /// 有搜尋能力先問。包括目前模組，等快取一次過覆蓋全部模組；
-  /// 目前模組包埋喺清單入面，SameTitleFinder 按 excludeSourceId
-  /// 查詢同顯示都排除佢（自己源唔查唔列）；清單包埋佢先知邊個
-  /// 係自己源、快取覆蓋點計。來源一律由模組申報決定，唔寫死。
+  /// 目前模組由 SameTitleFinder 喺顯示嗰陣先濾走（excludeSourceId），
+  /// 唔喺度排除，否則唔同模組入去嘅快取 key／結果唔一致。
+  /// 來源一律由模組申報決定，唔寫死。
   List<SourceSite> get _sameTitleSources {
     return widget.store.sources
-        .where(
-          (site) =>
-              (site.shortDrama || site.hasShortDrama) &&
-              site.onlineSearch &&
-              // 綠色模式唔查唔列成人源：store.sources 本身
-              // 冇做綠色過濾（搜尋選擇器另有過濾），呢度要自己擋，
-              // 否則非成人短劇嘅 ⇄ 會列出成人模組結果。
-              widget.store.recordSourceVisible(site.id),
-        )
+        .where((site) => site.shortDrama && site.onlineSearch)
         .toList();
   }
 
-  /// 短劇同名搜觸發：shortDrama 模組全部作品；hasShortDrama
-  /// 正常模組淨短劇分類作品（見 SourceSite.isShortDramaWork）。
-  /// 本地 zip 安裝一樣觸發，唔使上架先得。
   bool _isShortDrama(DramaDetails details) =>
-      SourceSite.byId(details.drama.source).isShortDramaWork(details.drama);
+      SourceSite.byId(details.drama.source).shortDrama;
 
   /// ⇄ icon 嘅 tooltip：短劇頁開嘅係同名劇下拉選單，非短劇頁
   /// 申報咗 sameCodeVersions 嘅開同番號版本下拉選單。非短劇、
@@ -2218,13 +2074,12 @@ class _DetailPageState extends State<DetailPage> {
   /// 簡體原文，經 zh() 跟 app 繁簡設定轉換。
   String _swapTooltip(DramaDetails details) {
     if (_isShortDrama(details)) return zh('同名剧集');
-    return zh('搜寻模组现有');
+    return zh('同番号版本');
   }
 
-  /// ⇄ icon 係咪顯示：短劇頁懶載入——有其他短劇源可查就即刻
-  /// 顯示，唔等查詢、唔預先知有冇同名劇（數目／結果撳完先出，
-  /// 查完冇就下拉顯示未找到，唔係死掣）。非短劇頁申報咗
-  /// sameCodeVersions 嘅照舊：
+  /// ⇄ icon 係咪顯示：短劇頁只喺同名查詢完成、而且確實有其他
+  /// 模組同名劇嗰陣先顯示（見 _showSwapIcon 下面短劇分支嘅
+  /// 原有邏輯）。非短劇頁申報咗 sameCodeVersions 嘅一樣：
   /// 只喺版本查詢完成、而且確實有版本嗰陣先顯示；查詢未完成
   /// （_relatedVersions 仲係 null，或者 _relatedVersionsKey
   /// 唔係而家呢套劇）一律唔顯示，唔好未查完就閃現／消失；
@@ -2234,8 +2089,11 @@ class _DetailPageState extends State<DetailPage> {
   /// icon——原本「撳 ⇄ 開搜尋頁」嘅功能已刪走，唔保留。
   bool _showSwapIcon(DramaDetails details) {
     if (_isShortDrama(details)) {
-      return details.drama.title.trim().isNotEmpty &&
-          _sameTitleSources.any((site) => site.id != details.drama.source);
+      final drama = details.drama;
+      final key = '${drama.source}\n${drama.title.trim()}';
+      return _sameTitle != null &&
+          _sameTitleKey == key &&
+          _sameTitle!.matches.isNotEmpty;
     }
     if (SourceSite.byId(details.drama.source).sameCodeVersions) {
       final key = details.drama.id;
@@ -2258,9 +2116,29 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// 自動同名查詢：等首幀畫好＋詳情本身載入完成先開始，唔好喺
+  /// didChangeDependencies 即刻跑、唔好同入頁搶網絡／CPU／Go 引擎。
+  /// 詳情載入失敗都會將 loading 清走，唔會等死。換劇／換季嗰陣由
+  /// _detailsChanged 再排一次；排緊嗰陣唔重複排。
+  void _requestSameTitleLoad() {
+    if (_sameTitleLoadPending) return;
+    _sameTitleLoadPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(milliseconds: 300), () async {
+        while (mounted && _details!.loading) {
+          await Future.delayed(const Duration(milliseconds: 200));
+        }
+        if (!mounted) return;
+        _sameTitleLoadPending = false;
+        unawaited(_loadSameTitle());
+      });
+    });
+  }
+
   /// 自動同番號版本查詢：等首幀畫好＋詳情本身載入完成先開始，唔好喺
   /// didChangeDependencies 即刻跑、唔好同入頁搶網絡／CPU／Go 引擎。
-  /// 換劇嗰陣由 _detailsChanged 再排一次；排緊嗰陣唔重複排。
+  /// 同 _requestSameTitleLoad 一樣嘅延遲觸發寫法。換劇嗰陣由
+  /// _detailsChanged 再排一次；排緊嗰陣唔重複排。
   void _requestRelatedVersionsLoad() {
     if (_relatedVersionsLoadPending) return;
     _relatedVersionsLoadPending = true;
@@ -2288,7 +2166,9 @@ class _DetailPageState extends State<DetailPage> {
     if (details == null) return;
     final drama = details.drama;
     final title = drama.title.trim();
-    if (title.isEmpty || !_isShortDrama(details) || !details.allowed) {
+    if (title.isEmpty ||
+        !SourceSite.byId(drama.source).shortDrama ||
+        !details.allowed) {
       return;
     }
     final key = '${drama.source}\n$title';
@@ -2300,23 +2180,6 @@ class _DetailPageState extends State<DetailPage> {
     }
     final sources = _sameTitleSources;
     if (sources.isEmpty) return;
-    // fix25：持久快取灌入＋寫回（7 日，唔入同步）。
-    SameTitleFinder.onPersist = (cacheKey, snapshot) {
-      unawaited(
-        widget.store.saveSearchCacheEntry(
-          'sameTitle:$cacheKey',
-          snapshot.toCacheJson(),
-        ),
-      );
-    };
-    if (!force) {
-      SameTitleFinder.hydrate(
-        SameTitleFinder.cacheKey(title),
-        widget
-            .store
-            .searchCache['sameTitle:${SameTitleFinder.cacheKey(title)}'],
-      );
-    }
     final repository = AppScope.of(context).repository;
     final generation = ++_sameTitleGeneration;
     if (mounted) {
@@ -2333,10 +2196,10 @@ class _DetailPageState extends State<DetailPage> {
       final snapshot = await SameTitleFinder().find(
         title: title,
         sources: sources,
-        search: (sourceId, query, page) =>
-            repository.catalog(sourceId, query: query, page: page),
-        // 目前模組唔查唔列自己；快取覆蓋記低查過邊啲源，唔同
-        // 模組入去只補查未覆蓋嗰源，見到同一批其餘結果。
+        search: (sourceId, query) =>
+            repository.catalog(sourceId, query: query, page: 1),
+        // 目前模組唔列自己，但查詢同快取覆蓋全部模組，等唔同模組
+        // 入去見到同一批其餘結果。
         excludeSourceId: drama.source,
         onProgress: (progress) {
           if (!mounted || generation != _sameTitleGeneration) return;
@@ -2435,7 +2298,7 @@ class _DetailPageState extends State<DetailPage> {
     if (details == null) return;
     final drama = details.drama;
     if (drama.title.trim().isEmpty ||
-        _isShortDrama(details) ||
+        SourceSite.byId(drama.source).shortDrama ||
         !SourceSite.byId(drama.source).sameCodeVersions ||
         !details.allowed) {
       return;
@@ -2604,20 +2467,13 @@ class _DetailPageState extends State<DetailPage> {
   /// 唔閃爍。撳行跳去嗰模組詳情頁（replace，唔疊加）；最底強制
   /// 刷新（撳完選單唔關，繼續 live 更新）。
   /// 選單開住嗰陣快照過期會背景重查，舊數字繼續顯示住先。
-  /// 懶載入觸發點：未查過（入頁冇自動查）就而家先查全池，
-  /// 選單即刻開、顯示搜尋中，結果串流逐行入；查過就用快照，
-  /// 過期先背景重查。
   Future<void> _showSameTitleMenu(BuildContext buttonContext) async {
-    final details = _details;
-    final key = details == null
-        ? ''
-        : '${details.drama.source}\n${details.drama.title.trim()}';
-    final snapshot = _sameTitleKey == key ? _sameTitle : null;
-    if (snapshot == null) {
-      if (!_sameTitleLive.value.searching) {
-        unawaited(_loadSameTitle());
-      }
-    } else if (snapshot.isStale) {
+    final snapshot = _sameTitle;
+    final matches = snapshot?.matches ?? const <SameTitleMatch>[];
+    if (matches.isEmpty && !_sameTitleLive.value.searching) {
+      return;
+    }
+    if (snapshot != null && snapshot.isStale) {
       unawaited(_loadSameTitle(force: true));
     }
     _sameTitleMenuOpen = true;
@@ -2638,7 +2494,8 @@ class _DetailPageState extends State<DetailPage> {
       _SameTitlePopupRoute(
         anchor: anchor,
         live: _sameTitleLive,
-        builder: (context, state) => _sameTitleMenuContent(context, state),
+        builder: (context, state) =>
+            _sameTitleMenuContent(context, state),
       ),
     );
     _sameTitleMenuOpen = false;
@@ -2652,9 +2509,8 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     final snapshot = state.snapshot;
     final matches = snapshot?.matches ?? const <SameTitleMatch>[];
-    final maxHeight = (MediaQuery.sizeOf(context).height * 0.6)
-        .clamp(200.0, 480.0)
-        .toDouble();
+    final maxHeight =
+        (MediaQuery.sizeOf(context).height * 0.6).clamp(200.0, 480.0).toDouble();
     return Material(
       elevation: 8,
       borderRadius: BorderRadius.circular(12),
@@ -2670,7 +2526,11 @@ class _DetailPageState extends State<DetailPage> {
                 padding: EdgeInsets.zero,
                 children: [
                   for (final match in matches)
-                    _sameTitleMenuRow(match, snapshot!, state.fillingCounts),
+                    _sameTitleMenuRow(
+                      match,
+                      snapshot!,
+                      state.fillingCounts,
+                    ),
                   if (matches.isEmpty && !state.searching)
                     ListTile(title: Text(zh('未找到同名剧集'))),
                   if (state.searching)
@@ -2740,15 +2600,7 @@ class _DetailPageState extends State<DetailPage> {
     bool filling,
   ) {
     final episodes = match.knownEpisodes != null
-        ? zh(
-            '共 ${match.knownEpisodes} ${_novel
-                ? '章'
-                : _image
-                ? '组'
-                : _comic
-                ? '话'
-                : '集'}',
-          )
+        ? zh('共 ${match.knownEpisodes} 集')
         : filling
         ? zh('正在查询集数…')
         : zh('集数未知');
@@ -2993,3 +2845,4 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 }
+
