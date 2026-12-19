@@ -42,8 +42,14 @@ part 'modules_cards.dart';
 part 'modules_dialogs.dart';
 
 class ModulesPage extends StatefulWidget {
-  const ModulesPage({super.key, required this.store});
+  const ModulesPage({super.key, required this.store, this.comicOnly = false});
   final LocalStore store;
+
+  /// 仓鼠漫画版模块页：true 只列漫画源，false（影视版）排除
+  /// 漫画源，两边导入入口分开、不串台。手动导入逻辑共用；
+  /// 在漫画版导入非漫画源会装上但不在此列表显示（去影视版看），
+  /// 反之亦然。
+  final bool comicOnly;
 
   @override
   State<ModulesPage> createState() => _ModulesPageState();
@@ -956,8 +962,19 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
     final ids = [for (final module in modules) module.id];
     ids.insert(to, ids.removeAt(from));
-    setState(() => _moving = ids);
-    await saveSetting(context, () => _store.setSourceOrder(ids));
+    // 仓鼠：列表按影视/漫画过滤过，是全局顺序的子集；写回时把
+    // 新顺序合并进现有全局顺序，另一边的源位置不动。
+    final moving = ids.toSet();
+    final merged = <String>[];
+    var next = 0;
+    for (final id in [for (final site in SourceSite.allValues) site.id]) {
+      merged.add(moving.contains(id) ? ids[next++] : id);
+    }
+    for (; next < ids.length; next++) {
+      merged.add(ids[next]);
+    }
+    setState(() => _moving = merged);
+    await saveSetting(context, () => _store.setSourceOrder(merged));
     if (mounted) setState(() => _moving = null);
   }
 
@@ -1044,7 +1061,10 @@ class _ModulesPageState extends State<ModulesPage>
     final modules = switch (_modules) {
       final loaded? => visibleInstalledModules(
         _arranged(
-          loaded,
+          [
+            for (final module in loaded)
+              if (module.comic == widget.comicOnly) module,
+          ],
           _moving ?? [for (final site in SourceSite.allValues) site.id],
         ),
         showAdultContent: _showAdult,
