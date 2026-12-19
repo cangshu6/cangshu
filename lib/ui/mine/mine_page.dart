@@ -4,13 +4,10 @@ import 'package:flutter/services.dart';
 import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
-import '../../javbus.dart';
 import '../../local_store.dart';
-import '../../maccms_sources.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
 import '../downloads/downloads_page.dart';
-import '../javbus/javbus_pages.dart' show javbusGateOpen;
 import '../modules/auth_hub_page.dart';
 import '../modules/modules_page.dart';
 import '../shell/app_shell.dart';
@@ -28,7 +25,7 @@ class MinePage extends StatelessWidget {
     required this.merges,
     required this.entryFocus,
     required this.onExitUp,
-    required this.onOpenTab,
+    this.onBackToLobby,
   });
   final LocalStore store;
   final DownloadOverview downloads;
@@ -37,9 +34,8 @@ class MinePage extends StatelessWidget {
   final FocusNode entryFocus;
   final VoidCallback onExitUp;
 
-  /// 開收納 tab：交 shell 切換分頁（保留底部 bar／側欄），
-  /// 唔好 push 全屏頁蓋走導航，否則 tab 根頁冇返回掣會卡死。
-  final ValueChanged<AppTab> onOpenTab;
+  /// 四合一大厅模式：非空时在条目最前显示「返回大厅」。
+  final VoidCallback? onBackToLobby;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -63,87 +59,22 @@ class MinePage extends StatelessWidget {
     ),
   );
 
-  Widget _userCard(BuildContext context) =>
-      _SyncCard(store: store, onTap: () => openSyncAccount(context, store));
-
   void _openModules(BuildContext context) =>
       openPage<void>(context, (_) => ModulesPage(store: store));
 
   void _openSettings(BuildContext context) =>
       openPage<void>(context, (_) => SettingsPage(store: store));
 
-  /// 被收納嘅底部 tab 入口行：賬號同步下面、下載上面；
-  /// 本身唔可用（未登入影視庫／未贊助日本AV／綠色模式）唔出。
-  List<Widget> _stowedEntries(BuildContext context) {
-    final entries = <Widget>[];
-    void add(
-      StowableTab tab, {
-      required bool available,
-      required IconData icon,
-      required String title,
-      required VoidCallback onTap,
-      int badge = 0,
-    }) {
-      if (tabStowedEntry(
-        available: available,
-        showInBar: store.tabBarShown(tab),
-      )) {
-        entries.add(
-          _Entry(icon: icon, title: title, onTap: onTap, badge: badge),
-        );
-      }
-    }
-
-    add(
-      StowableTab.maccms,
-      // 同 shell 一致：綠色模式剔晒限制級源冇源可用就唔出入口。
-      available:
-          store.syncState.paired && macCmsVisibleSourceIds(store).isNotEmpty,
-      icon: Icons.video_library_outlined,
-      title: '影视库',
-      onTap: () => onOpenTab(AppTab.maccms),
-    );
-    add(
-      StowableTab.live,
-      available: true,
-      icon: Icons.live_tv_outlined,
-      title: '直播',
-      onTap: () => onOpenTab(AppTab.live),
-    );
-    add(
-      StowableTab.follow,
-      available: true,
-      icon: Icons.bookmark_border_rounded,
-      title: '追剧',
-      badge:
-          store.follows
-              .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
-              .length +
-          (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0),
-      onTap: () => onOpenTab(AppTab.follow),
-    );
-    add(
-      StowableTab.tmdb,
-      available: store.syncState.sponsored,
-      icon: Icons.movie_outlined,
-      title: 'TMDB',
-      onTap: () => onOpenTab(AppTab.tmdb),
-    );
-    add(
-      StowableTab.javbus,
-      available: javbusGateOpen(store),
-      icon: Icons.local_movies_outlined,
-      title: '日本AV',
-      onTap: () => onOpenTab(AppTab.javbus),
-    );
-    return entries;
-  }
-
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
     children: [
-      ..._stowedEntries(context),
+      if (onBackToLobby != null)
+        _Entry(
+          icon: Icons.grid_view_rounded,
+          title: '返回大厅',
+          onTap: onBackToLobby!,
+        ),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -158,7 +89,8 @@ class MinePage extends StatelessWidget {
       _Entry(
         icon: Icons.key_outlined,
         title: zh('登录与验证'),
-        onTap: () => openPage<void>(context, (_) => AuthHubPage(store: store)),
+        onTap: () =>
+            openPage<void>(context, (_) => AuthHubPage(store: store)),
       ),
       _Entry(
         icon: Icons.settings_outlined,
@@ -173,13 +105,18 @@ class MinePage extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 14,
-      children: [_userCard(context), _entries(context)],
+      children: [_entries(context)],
     ),
   );
 
   Widget _wide(BuildContext context) {
     final items = <Widget>[
-      ..._stowedEntries(context),
+      if (onBackToLobby != null)
+        _Entry(
+          icon: Icons.grid_view_rounded,
+          title: '返回大厅',
+          onTap: onBackToLobby!,
+        ),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -194,7 +131,8 @@ class MinePage extends StatelessWidget {
       _Entry(
         icon: Icons.key_outlined,
         title: zh('登录与验证'),
-        onTap: () => openPage<void>(context, (_) => AuthHubPage(store: store)),
+        onTap: () =>
+            openPage<void>(context, (_) => AuthHubPage(store: store)),
       ),
       _Entry(
         icon: Icons.settings_outlined,
@@ -209,7 +147,6 @@ class MinePage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 14,
         children: [
-          _userCard(context),
           GridView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -234,61 +171,38 @@ class MinePage extends StatelessWidget {
       televisionInset,
       27,
     );
-    final stowed = _stowedEntries(context);
     final page = SingleChildScrollView(
       padding: padding,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 14,
+      child: Row(
+        spacing: 20,
         children: [
-          Row(
-            spacing: 20,
-            children: [
-              Expanded(
-                child: _TelevisionEntry(
-                  icon: Icons.sync_rounded,
-                  primary: true,
-                  focusNode: entryFocus,
-                  title: '账号同步',
-                  subtitle: '多设备同步追剧与进度',
-                  onTap: () => openSyncAccount(context, store),
-                ),
+          if (onBackToLobby != null)
+            Expanded(
+              child: _TelevisionEntry(
+                icon: Icons.grid_view_rounded,
+                title: '返回大厅',
+                subtitle: '回到影视 / 漫画 / 音乐 / 小说大厅',
+                onTap: onBackToLobby!,
               ),
-              if (store.canDownload)
-                Expanded(
-                  child: _TelevisionEntry(
-                    icon: Icons.download_rounded,
-                    title: '下载',
-                    subtitle: '查看与管理下载',
-                    onTap: () => _openDownloads(context),
-                  ),
-                ),
-              Expanded(
-                child: _TelevisionEntry(
-                  icon: Icons.extension_outlined,
-                  title: '模块',
-                  subtitle: '安装与管理站源模块',
-                  onTap: () => _openModules(context),
-                ),
-              ),
-              Expanded(
-                child: _TelevisionEntry(
-                  icon: Icons.settings_outlined,
-                  title: '设置',
-                  subtitle: '外观、播放、站源与网络',
-                  onTap: () => _openSettings(context),
-                ),
-              ),
-            ],
-          ),
-          if (stowed.isNotEmpty)
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (final entry in stowed) SizedBox(width: 320, child: entry),
-              ],
             ),
+          Expanded(
+            child: _TelevisionEntry(
+              icon: Icons.extension_outlined,
+              primary: true,
+              focusNode: entryFocus,
+              title: '模块',
+              subtitle: '安装与管理站源模块',
+              onTap: () => _openModules(context),
+            ),
+          ),
+          Expanded(
+            child: _TelevisionEntry(
+              icon: Icons.settings_outlined,
+              title: '设置',
+              subtitle: '外观、播放、站源与网络',
+              onTap: () => _openSettings(context),
+            ),
+          ),
         ],
       ),
     );
@@ -311,83 +225,11 @@ class MinePage extends StatelessWidget {
   }
 }
 
-class _SyncCard extends StatelessWidget {
-  const _SyncCard({required this.store, required this.onTap});
-  final LocalStore store;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final engine = AppScope.of(context).syncEngine;
-    final paired = engine?.paired ?? false;
-    final card = InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          spacing: 14,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                color: colors.primaryContainer,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.sync_rounded,
-                size: 26,
-                color: colors.onPrimaryContainer,
-              ),
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 2,
-                children: [
-                  Text(
-                    zh('账号同步'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    zh(paired ? '已登入 · 轻点查看同步状态' : '未登入 · 轻点登入或建立帳號'),
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
-          ],
-        ),
-      ),
-    );
-    return FocusRing(
-      radius: 16,
-      child: GlassCard(borderRadius: BorderRadius.circular(16), child: card),
-    );
-  }
-}
-
 class _Entry extends StatelessWidget {
-  const _Entry({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-    this.badge = 0,
-  });
+  const _Entry({required this.icon, required this.title, required this.onTap});
   final IconData icon;
   final String title;
   final VoidCallback onTap;
-  final int badge;
 
   @override
   Widget build(BuildContext context) {
@@ -420,7 +262,6 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
               ),
-              if (badge > 0) Badge(label: Text(badge > 99 ? '99+' : '$badge')),
               Icon(
                 Icons.chevron_right_rounded,
                 size: 20,
@@ -526,3 +367,4 @@ class _TelevisionEntry extends StatelessWidget {
     );
   }
 }
+
