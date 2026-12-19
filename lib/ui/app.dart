@@ -9,19 +9,16 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import '../app_build.dart';
 import '../app_device.dart';
 import '../core_bridge.dart';
-import '../diary_service.dart';
-import '../explore_feed.dart';
 import '../web_verify.dart';
 import '../webview_bridge.dart';
 import '../local_store.dart';
-import '../onboarding_state.dart';
 import '../sync_engine.dart';
 import '../theme_color.dart';
 import '../zh_script.dart';
 import 'app_scope.dart';
 import 'cover_blur.dart';
 import 'device_registration.dart';
-import 'onboarding/onboarding_page.dart';
+import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
 import 'shell/window_title_bar.dart';
 import 'terms_page.dart';
@@ -31,7 +28,6 @@ import 'theme/system_color.dart';
 import 'users/unlock_page.dart';
 import 'widgets/focus_ring.dart';
 import 'widgets/glass.dart';
-import 'widgets/startup_splash.dart';
 
 class DuanjuApp extends StatefulWidget {
   const DuanjuApp({
@@ -63,18 +59,10 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   Color? _systemColor;
   int? _profileEpoch;
   var _television = false;
-  var _onboardingMarkScheduled = false;
   var _phone = false;
   Color? _windowBackground;
-  (Color, bool, bool, bool, bool)? _themeKey;
+  (Color, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
-
-  /// 啟動動畫：冷啟動蓋住主畫面 loading（唔露底、唔見閃源），
-  /// 初始源／模組清單就緒先淡出，上限逾時唔無限等。
-  final _splashStartedAt = DateTime.now();
-  var _splashVisible = true;
-  var _splashFading = false;
-  Timer? _splashTimer;
   late (ThemeData, ThemeData) _themes;
 
   @override
@@ -88,56 +76,6 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..addEarlyKeyEventHandler(_scrollPage)
       ..addLateKeyEventHandler(_escape);
     _loadSystemColor();
-    // 最短／上限兩個時間點重查淡出條件（就緒事件本身經
-    // store notify 觸發 rebuild，呢度只補時間到嘅情況）。
-    _splashTimer = Timer(startupSplashMinDuration, _recheckSplash);
-    Timer(startupSplashMaxDuration, _recheckSplash);
-    ExploreFeed.primaryCatalogReady.addListener(_recheckSplash);
-  }
-
-  void _recheckSplash() {
-    if (mounted && _splashVisible && !_splashFading) setState(() {});
-  }
-
-  void _maybeDismissSplash(LocalStore? store, bool television) {
-    if (!_splashVisible || _splashFading) return;
-    final shellVisible =
-        store != null &&
-        store.acceptedTerms >= termsVersion &&
-        !store.locked &&
-        !shouldShowOnboarding(
-          seenVersion: store.onboardingSeenVersion,
-          loggedIn: store.syncState.paired,
-          television: television,
-        );
-    final initialSource = store?.source ?? '';
-    final ready = startupSplashReady(
-      storeReady: store != null,
-      shellVisible: shellVisible,
-      // 註冊咗唔夠：等上次模組目錄分類載入完成先淡出，入 UI
-      // 直接係最後模組，唔見紅果閃跳；上限 8 秒超時照淡出。
-      initialSourceReady:
-          initialSource.isEmpty ||
-          ((store?.exploreSources.any((site) => site.id == initialSource) ??
-                  false) &&
-              ExploreFeed.primaryCatalogReady.value),
-      elapsed: DateTime.now().difference(_splashStartedAt),
-      bootstrapFailed: widget.bootstrapError != null,
-    );
-    if (!ready) return;
-    DiaryService.add(
-      zh(
-        '[App] 启动动画淡出，耗时 '
-        '${DateTime.now().difference(_splashStartedAt).inMilliseconds}ms，'
-        '初始源 $initialSource，目录就绪 '
-        '${ExploreFeed.primaryCatalogReady.value}',
-      ),
-    );
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _splashVisible && !_splashFading) {
-        setState(() => _splashFading = true);
-      }
-    });
   }
 
   @override
@@ -148,8 +86,6 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..removeEarlyKeyEventHandler(_scrollPage)
       ..removeLateKeyEventHandler(_escape);
     WidgetsBinding.instance.removeObserver(this);
-    _splashTimer?.cancel();
-    ExploreFeed.primaryCatalogReady.removeListener(_recheckSplash);
     super.dispose();
   }
 
@@ -341,24 +277,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     );
   }
 
-  /// 已登入老用戶升級 +217：教學同引導直接標記睇過，唔騷擾。
-  void _markOnboardingForExistingUser(LocalStore? store) {
-    if (store == null || _onboardingMarkScheduled) return;
-    if (!shouldMarkOnboardingSeenForExistingUser(
-      seenVersion: store.onboardingSeenVersion,
-      loggedIn: store.syncState.paired,
-    )) {
-      return;
-    }
-    _onboardingMarkScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(store.markOnboardingSeenForExistingUser().catchError((_) {}));
-    });
-  }
-
   Widget _application(LocalStore? store) {
     _resetRoutes(store);
-    _markOnboardingForExistingUser(store);
     final formFactor = switch (store?.displayMode) {
       'television' => FormFactor.television,
       'phone' => FormFactor.phone,
@@ -371,7 +291,6 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       unawaited(AppDevice.setTelevisionMode(television));
     }
     _television = television;
-    _maybeDismissSplash(store, television);
     if (store != null) {
       _coverBlur ??= store.blurCoversButton
           ? CoverBlur.values.byName(store.blurCoversLaunch)
@@ -386,17 +305,15 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final chineseScript = store?.chineseScript ?? 'traditional';
     ChineseScript.mode = chineseScript;
     final pureBlack = store?.pureBlack ?? false;
-    final neon = (store?.themeStyle ?? 'neon') == 'neon';
     final bundledFont = store?.useBundledFont ?? true;
-    if ((seed, television, pureBlack, bundledFont, neon) != _themeKey) {
-      _themeKey = (seed, television, pureBlack, bundledFont, neon);
+    if ((seed, television, pureBlack, bundledFont) != _themeKey) {
+      _themeKey = (seed, television, pureBlack, bundledFont);
       _themes = (
         AppTheme.build(
           seed,
           Brightness.light,
           television: television,
           bundledFont: bundledFont,
-          neon: neon,
         ),
         AppTheme.build(
           seed,
@@ -404,7 +321,6 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           television: television,
           pureBlack: pureBlack,
           bundledFont: bundledFont,
-          neon: neon,
         ),
       );
     }
@@ -468,9 +384,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                     // （DWM 邊框色＋未覆蓋 client area 填充色），主題
                     // 切換時原生邊框跟住變色，唔會露出系統灰帶。
                     if (WindowTitleBar.supported) {
-                      final background = Theme.of(
-                        context,
-                      ).scaffoldBackgroundColor;
+                      final background =
+                          Theme.of(context).scaffoldBackgroundColor;
                       if (background != _windowBackground) {
                         _windowBackground = background;
                         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -516,32 +431,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
                         data: glassTheme(Theme.of(context)),
                         child: GlassAmbientBackdrop(
                           pureBlack: pureBlack,
-                          child: Stack(
-                            children: [
-                              content,
-                              if (_splashVisible)
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    ignoring: _splashFading,
-                                    child: AnimatedOpacity(
-                                      opacity: _splashFading ? 0 : 1,
-                                      duration: const Duration(
-                                        milliseconds: 350,
-                                      ),
-                                      curve: Curves.easeOut,
-                                      onEnd: () {
-                                        if (mounted && _splashFading) {
-                                          setState(
-                                            () => _splashVisible = false,
-                                          );
-                                        }
-                                      },
-                                      child: const StartupSplash(),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
+                          child: content,
                         ),
                       ),
                     );
@@ -561,19 +451,24 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         ),
         LocalStore(acceptedTerms: < termsVersion) => TermsPage(store: store),
         LocalStore(locked: true) => UnlockPage(store: store),
-        // 新手教學（+217）：未睇過而且未登入先出；已登入老
-        // 用戶喺 _markOnboardingForExistingUser 直接標記睇過。
-        // 電視模式唔出，亦唔標記。
-        LocalStore()
-            when shouldShowOnboarding(
-              seenVersion: store.onboardingSeenVersion,
-              loggedIn: store.syncState.paired,
-              television: television,
-            ) =>
-          OnboardingPage(store: store),
-        _ => DeviceRegistrationGate(
-          store: store,
-          child: AppShell(key: _shellKey(store.profileEpoch), store: store),
+        // 仓鼠：已移除新手引导，条款/解锁之后直接进大厅。
+        // 四合一大厅：打开软件先到大厅，点「影视」才推入影视
+        // 子软件（原 AppShell，底部页签与导航栈原样保留），
+        // 返回大厅即弹出该路由。漫画 / 音乐 / 小说在大厅内
+        // 各自推入占位页。
+        _ => LobbyPage(
+          onOpenVideo: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => DeviceRegistrationGate(
+                store: store,
+                child: AppShell(
+                  key: _shellKey(store.profileEpoch),
+                  store: store,
+                  onBackToLobby: () => _navigator.currentState?.pop(),
+                ),
+              ),
+            ),
+          ),
         ),
       },
     );
