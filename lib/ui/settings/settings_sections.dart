@@ -624,8 +624,11 @@ class SettingsSection extends StatelessWidget {
     ResourceSettings settings,
     bool editable,
   ) {
+    // 只列已安装模块：核心 MacCMS 默认源（量子/非凡等资源站）
+    // 不是用户安装的模块，不显示单独代理设置。
     final groups = <String, String>{
-      for (final site in SourceSite.allValues) site.groupId: site.displayGroupName,
+      for (final site in SourceSite.allValues)
+        if (!site.macCms) site.groupId: site.displayGroupName,
     };
     if (groups.isEmpty) return const [];
     return [
