@@ -1,4 +1,4 @@
-package com.guoapp
+package com.hopeapp
 
 import io.flutter.embedding.android.FlutterActivity
 import com.ryanheise.audioservice.AudioServiceActivity
