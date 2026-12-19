@@ -16,18 +16,18 @@ Future<String?> applyModuleInstall(
   SourceModule module, {
   bool enable = true,
   String origin = '',
+  String scope = '',
 }) async {
-  final id = await repository.installModule(module.token, origin: origin);
+  final id = await repository.installModule(
+    module.token,
+    origin: origin,
+    scope: scope.isNotEmpty ? scope : module.scope,
+  );
   // 記錄安裝來源（store/builtin/local）：同步同篩選功能只支援
   // store/builtin，本機側載模組一律排除。核心亦會寫一份 sidecar。
   if (origin.isNotEmpty) {
     await store.recordModuleOrigin(id, origin);
   }
-  // 成人旗標快照：之後卸載模組，綠色模式仍判斷到佢的記錄。
-  await store.recordAdultSnapshot(
-    id,
-    module.adult || (module.live && !module.livePublic),
-  );
   if (enable && !module.installed) {
     await store.setSourceEnabled(id, true);
   }

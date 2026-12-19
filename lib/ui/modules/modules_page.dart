@@ -139,6 +139,7 @@ const _tabLabels = ['已安装', '手动'];
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
+  String get _scope => widget.comicOnly ? 'comic' : 'video';
   late final _tabs = TabController(length: _tabLabels.length, vsync: this)
     ..addListener(_tabChanged);
   List<SourceModule>? _modules;
@@ -295,7 +296,7 @@ class _ModulesPageState extends State<ModulesPage>
 
   Future<void> _refresh() async {
     try {
-      final modules = await _repository.modules();
+      final modules = await _repository.modules(scope: _scope);
       if (mounted) {
         setState(() {
           _modules = modules;
@@ -390,7 +391,7 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<String?> _applyInstall(SourceModule module, {String origin = ''}) =>
-      applyModuleInstall(_repository, _store, module, origin: origin);
+      applyModuleInstall(_repository, _store, module, origin: origin, scope: _scope);
 
   Future<void> _installAll(List<ModuleIndexEntry> entries) async {
     final gate = _gate;
@@ -469,6 +470,7 @@ class _ModulesPageState extends State<ModulesPage>
     if (files.length == 1) {
       await _install(
         await _repository.prepareModule(
+          scope: _scope,
           file: await _pickedFileLocation(files.single, 0),
         ),
         origin: 'local',
@@ -487,6 +489,7 @@ class _ModulesPageState extends State<ModulesPage>
           final index = queue.indexWhere((file) => file.name == name);
           final file = queue.removeAt(index < 0 ? 0 : index);
           final module = await _repository.prepareModule(
+            scope: _scope,
             file: await _pickedFileLocation(
               file,
               files.length - queue.length,
@@ -523,7 +526,7 @@ class _ModulesPageState extends State<ModulesPage>
       if (!dropped.toLowerCase().endsWith('.zip')) continue;
       await _run(() async {
         await _install(
-          await _repository.prepareModule(file: dropped),
+          await _repository.prepareModule(file: dropped, scope: _scope),
           origin: 'local',
         );
       });
@@ -551,7 +554,7 @@ class _ModulesPageState extends State<ModulesPage>
     if (addresses.length == 1) {
       await _run(
         () async => _install(
-          await _repository.prepareModule(url: addresses.single),
+          await _repository.prepareModule(url: addresses.single, scope: _scope),
           origin: 'local',
         ),
       );
@@ -565,7 +568,7 @@ class _ModulesPageState extends State<ModulesPage>
         builder: (_) => _BatchAddressInstallDialog(
           addresses: addresses,
           installOne: (address) async {
-            final module = await _repository.prepareModule(url: address);
+            final module = await _repository.prepareModule(url: address, scope: _scope);
             final warning = await _applyInstall(module, origin: 'local');
             return warning ?? zh('${module.displayName} 已安装');
           },
@@ -613,7 +616,7 @@ class _ModulesPageState extends State<ModulesPage>
     if (_repository.supportsDownloads && SourceSite.isAvailable(module.id)) {
       await _repository.controlDownloads('pauseSource', id: module.id);
     }
-    await _repository.uninstallModule(module.id);
+    await _repository.uninstallModule(module.id, scope: _scope);
     _show(zh('${module.displayName} 已卸载'));
   });
 
@@ -821,7 +824,7 @@ class _ModulesPageState extends State<ModulesPage>
             SourceSite.isAvailable(module.id)) {
           await _repository.controlDownloads('pauseSource', id: module.id);
         }
-        await _repository.uninstallModule(module.id);
+        await _repository.uninstallModule(module.id, scope: _scope);
       }
       _selected.removeAll(targets.map((module) => module.id));
       _show(zh('已卸载 ${targets.length} 个模块'));
@@ -962,19 +965,12 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
     final ids = [for (final module in modules) module.id];
     ids.insert(to, ids.removeAt(from));
-    // 仓鼠：列表按影视/漫画过滤过，是全局顺序的子集；写回时把
-    // 新顺序合并进现有全局顺序，另一边的源位置不动。
-    final moving = ids.toSet();
-    final merged = <String>[];
-    var next = 0;
-    for (final id in [for (final site in SourceSite.allValues) site.id]) {
-      merged.add(moving.contains(id) ? ids[next++] : id);
-    }
-    for (; next < ids.length; next++) {
-      merged.add(ids[next]);
-    }
-    setState(() => _moving = merged);
-    await saveSetting(context, () => _store.setSourceOrder(merged));
+    // 仓鼠：排序按子软件分开存，只写本边顺序。
+    setState(() => _moving = ids);
+    await saveSetting(
+      context,
+      () => _store.setSourceOrder(ids, comic: widget.comicOnly),
+    );
     if (mounted) setState(() => _moving = null);
   }
 
@@ -1063,7 +1059,7 @@ class _ModulesPageState extends State<ModulesPage>
         _arranged(
           [
             for (final module in loaded)
-              if (module.comic == widget.comicOnly) module,
+              if (module.scope == _scope) module,
           ],
           _moving ?? [for (final site in SourceSite.allValues) site.id],
         ),
