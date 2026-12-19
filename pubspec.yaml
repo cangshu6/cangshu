@@ -37,6 +37,10 @@ dependencies:
   flutter_inappwebview: 6.1.5
   lpinyin: ^2.0.3
   wakelock_plus: ^1.8.0
+  flutter_js: ^0.8.5
+  just_audio: ^0.10.4
+  audio_service: ^0.18.18
+  encrypt: ^5.0.3
   desktop_drop: ^0.8.4
 
 dev_dependencies:
