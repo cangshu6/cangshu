@@ -19,6 +19,7 @@ import 'app_scope.dart';
 import 'cover_blur.dart';
 import 'device_registration.dart';
 import 'comic/comic_app.dart';
+import 'music/music_app.dart';
 import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
 import 'shell/window_title_bar.dart';
@@ -473,6 +474,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           onOpenComic: () => _navigator.currentState?.push(
             MaterialPageRoute<void>(
               builder: (_) => ComicAppPage(store: store),
+            ),
+          ),
+          onOpenMusic: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const MusicAppPage(),
             ),
           ),
         ),
