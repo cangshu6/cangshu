@@ -46,34 +46,16 @@ func validModuleOrigin(origin string) bool {
 // 其餘讀安裝時寫低的 sidecar；冇記錄回空字串（舊安裝，由
 // Dart 側按商店索引推斷）。
 func (d *Downloader) moduleOrigin(id string) string {
-	if isBundledModule(id) {
-		return moduleOriginBuiltin
-	}
-	raw, err := os.ReadFile(filepath.Join(d.moduleRoot(), id, moduleOriginFile))
-	if err != nil {
-		return ""
-	}
-	origin := strings.TrimSpace(string(raw))
-	if validModuleOrigin(origin) {
-		return origin
+	for _, scope := range moduleScopes {
+		raw, err := os.ReadFile(filepath.Join(d.moduleScopeRoot(scope), id, moduleOriginFile))
+		if err != nil {
+			continue
+		}
+		if origin := strings.TrimSpace(string(raw)); validModuleOrigin(origin) {
+			return origin
+		}
 	}
 	return ""
-}
-
-// moduleFiltersAllowed 篩選功能只支援商店/內置模組：origin
-// 明確係 store/builtin 先容許，空（冇 sidecar 記錄）同 local
-// 一律唔容許——本地模組漏咗 origin 唔可以漏出篩選
-// （2026-12-16 小鸭看看）。影視庫同日本AV係第一方源，
-// 來源當 builtin，照常可用。
-func (d *Downloader) moduleFiltersAllowed(id string) bool {
-	if isMacCmsSource(id) || isJavBusSource(id) {
-		return true
-	}
-	switch d.moduleOrigin(id) {
-	case moduleOriginStore, moduleOriginBuiltin:
-		return true
-	}
-	return false
 }
 
 var modulePackageToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -115,6 +97,8 @@ type nativeModuleInfo struct {
 	// zip 或 URL 側載）。空字串代表舊安裝未記錄，由 Dart 側按商店
 	// 索引推斷。同步同篩選功能只支援 store/builtin。
 	Origin    string `json:"origin,omitempty"`
+	// Scope 是子软件命名空间（video/comic/...）：物理分开存放。
+	Scope string `json:"scope,omitempty"`
 	Encrypted bool   `json:"encrypted,omitempty"`
 	Previous  string `json:"previous,omitempty"`
 	Token     string `json:"token,omitempty"`
@@ -128,41 +112,48 @@ func moduleInfo(manifest ModuleManifest) nativeModuleInfo {
 		BrowserFetch: manifest.BrowserFetch, VerifyURL: strings.TrimSpace(manifest.VerifyURL), CoverAspect: normalizeCoverAspect(manifest.CoverAspect), Live: manifest.Live, LivePublic: manifest.Live && manifest.LivePublic, BaseURL: manifest.BaseURL}
 }
 
-func (engine *nativeEngine) modules() ([]nativeModuleInfo, error) {
-	entries, err := os.ReadDir(engine.downloader.moduleRoot())
-	if errors.Is(err, os.ErrNotExist) {
-		return []nativeModuleInfo{}, nil
-	}
-	if err != nil {
-		return nil, err
+func (engine *nativeEngine) modules(scope string) ([]nativeModuleInfo, error) {
+	// 仓鼠：按子软件 scope 列已安装模块；scope 空才列全部（同步用）。
+	scopes := moduleScopes
+	if validModuleScope(scope) {
+		scopes = []string{scope}
 	}
 	items := []nativeModuleInfo{}
-	for _, entry := range entries {
+	for _, sc := range scopes {
+		entries, err := os.ReadDir(engine.downloader.moduleScopeRoot(sc))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		dir := filepath.Join(engine.downloader.moduleRoot(), entry.Name())
+		dir := filepath.Join(engine.downloader.moduleScopeRoot(sc), entry.Name())
 		manifestBytes, _ := os.ReadFile(filepath.Join(dir, moduleManifest))
 		encrypted := isEncryptedModuleFile(manifestBytes)
 		module, err := readModule(dir)
 		if err != nil {
-			items = append(items, nativeModuleInfo{ID: entry.Name(), Name: entry.Name(), Bundled: isBundledModule(entry.Name()), Origin: engine.downloader.moduleOrigin(entry.Name()), Encrypted: encrypted, Error: err.Error()})
+			items = append(items, nativeModuleInfo{ID: entry.Name(), Name: entry.Name(), Origin: engine.downloader.moduleOrigin(entry.Name()), Scope: sc, Encrypted: encrypted, Error: err.Error()})
 			continue
 		}
 		info := moduleInfo(module.manifest)
 		info.Installed = true
-		info.Bundled = isBundledModule(entry.Name())
+		info.Scope = sc
 		info.Origin = engine.downloader.moduleOrigin(entry.Name())
 		info.Encrypted = encrypted
 		if !registeredProviderSource(module.manifest.ID) {
 			info.Error = "模块未能加载，详见诊断日志"
 		}
-		items = append(items, info)
+			items = append(items, info)
+		}
 	}
 	return items, nil
 }
 
-func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, indexed string, bundled bool) (nativeModuleInfo, error) {
+func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, indexed string, bundled bool, scope string) (nativeModuleInfo, error) {
 	var raw []byte
 	var err error
 	switch {
@@ -219,13 +210,14 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 	if err := os.WriteFile(filepath.Join(folder, info.Token+".zip"), raw, 0o600); err != nil {
 		return nativeModuleInfo{}, err
 	}
-	if installed, err := readModule(filepath.Join(engine.downloader.moduleRoot(), module.manifest.ID)); err == nil {
+	info.Scope = normalizeModuleScope(scope, &module.manifest)
+	if installed, err := readModule(filepath.Join(engine.downloader.moduleScopeRoot(info.Scope), module.manifest.ID)); err == nil {
 		info.Installed, info.Previous = true, installed.manifest.Version
 	}
 	return info, nil
 }
 
-func (engine *nativeEngine) installModule(token string, origin string) (map[string]any, error) {
+func (engine *nativeEngine) installModule(token string, origin string, scope string) (map[string]any, error) {
 	// 注意：裝完／更新完，動作分派（app_runtime）會呼叫
 	// clearSourceCatalogCache 清走該站源嘅目錄快取；直接呼叫
 	// 呢個函數（例如測試）唔會自動清，須自行呼叫。
@@ -257,7 +249,8 @@ func (engine *nativeEngine) installModule(token string, origin string) (map[stri
 		return nil, err
 	}
 	id := module.manifest.ID
-	if err := d.writeModuleLocked(id, manifest, code); err != nil {
+	scope = normalizeModuleScope(scope, &module.manifest)
+	if err := d.writeModuleLocked(scope, id, manifest, code); err != nil {
 		return nil, err
 	}
 	// 記錄安裝來源（同步同篩選功能只支援 store/builtin）。
@@ -266,44 +259,49 @@ func (engine *nativeEngine) installModule(token string, origin string) (map[stri
 	if !validModuleOrigin(origin) {
 		origin = moduleOriginLocal
 	}
-	if err := os.WriteFile(filepath.Join(d.moduleRoot(), id, moduleOriginFile), []byte(origin), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d.moduleScopeRoot(scope), id, moduleOriginFile), []byte(origin), 0o600); err != nil {
 		return nil, err
 	}
 	if err := d.markBundledRemoved(id, false); err != nil {
 		return nil, err
 	}
 	_ = os.Remove(staged)
-	d.replaceModuleLocked(module)
+	d.replaceModuleLocked(scope, module)
 	if !registeredProviderSource(id) {
 		return nil, errors.New("模块已写入但未能加载，详见诊断日志")
 	}
 	return map[string]any{"source": id, "sources": engine.sourceList()}, nil
 }
 
-func (engine *nativeEngine) uninstallModule(name string) (map[string]any, error) {
+func (engine *nativeEngine) uninstallModule(name string, scope string) (map[string]any, error) {
 	if name == "" || !filepath.IsLocal(name) || filepath.Base(name) != name || strings.HasPrefix(name, ".") {
 		return nil, errors.New("模块标识无效")
 	}
 	// 内置模块随安装包派送，唔可以卸载（同步刪除計劃都唔會生效），
 	// 用戶只可以喺模組頁停用。
-	if isBundledModule(name) {
-		return nil, errors.New("内置模块不能卸载，可以在模块页停用")
-	}
+	// 仓鼠：没有内置模块，全部可卸载；只删当前子软件那一份。
 	d := engine.downloader
 	loadedModules.Lock()
 	defer loadedModules.Unlock()
-	if err := os.RemoveAll(filepath.Join(d.moduleRoot(), name)); err != nil {
+	if !validModuleScope(scope) {
+		scope = d.moduleScopeOf(name)
+	}
+	scope = normalizeModuleScope(scope, nil)
+	if err := os.RemoveAll(filepath.Join(d.moduleScopeRoot(scope), name)); err != nil {
 		return nil, err
 	}
 	if err := d.markBundledRemoved(name, true); err != nil {
 		return nil, err
 	}
-	d.reloadModuleLocked(name)
+	d.reloadModuleLocked(scope, name)
 	return map[string]any{"sources": engine.sourceList()}, nil
 }
 
-func (d *Downloader) writeModuleLocked(id string, manifest, code []byte) error {
-	root := d.moduleRoot()
+func (d *Downloader) writeModuleLocked(scope string, id string, manifest, code []byte) error {
+	root := d.moduleScopeRoot(scope)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
 	temporary := filepath.Join(root, "."+id+".installing")
 	if err := os.RemoveAll(temporary); err != nil {
 		return err

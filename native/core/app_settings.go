@@ -118,6 +118,7 @@ type proxyRouter struct {
 	systemRead     time.Time
 	systemOverride bool
 	record         func(diagnosticEvent)
+	scopeOf        func(string) string
 	pacFailures    map[string]time.Time
 }
 
@@ -126,12 +127,23 @@ func (router *proxyRouter) proxy(request *http.Request) (*url.URL, error) {
 		return nil, nil
 	}
 	group := ""
+	scope := ""
 	if source, _ := request.Context().Value(proxySourceKey{}).(string); source != "" {
 		group = proxyGroup(source)
+		// 仓鼠：代理按子软件隔离，键为 scope:group（漫画 comic、
+		// 其余 video）；旧无前缀键作兼容回退。
+		scope = moduleScopeVideo
+		if router.scopeOf != nil {
+			if found := router.scopeOf(canonicalProviderSource(source)); found != "" {
+				scope = found
+			}
+		}
 	}
 	router.mu.RLock()
 	mode, manual := router.mode, router.manual
-	if route, ok := router.sources[group]; ok {
+	if route, ok := router.sources[scope+":"+group]; ok && group != "" {
+		mode, manual = route.mode, route.manual
+	} else if route, ok := router.sources[group]; ok {
 		mode, manual = route.mode, route.manual
 	}
 	router.mu.RUnlock()

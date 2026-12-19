@@ -55,6 +55,8 @@ type nativeSourceInfo struct {
 	// TabOnly 標記只喺專屬 tab 出現嘅核心內建源（JavBus 日本AV）：
 	// 前端唔將佢放入探索頁來源清單/模組頁。
 	TabOnly bool `json:"tabOnly,omitempty"`
+	// Scope 是子软件命名空间（video/comic/...）。
+	Scope string `json:"scope,omitempty"`
 }
 
 func (engine *nativeEngine) sourceList() []nativeSourceInfo {
@@ -69,9 +71,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 		origin := engine.downloader.moduleOrigin(id)
 		// MacCMS 伺服器站源唔係模組，但屬第一方管理：來源當
 		// builtin，前端篩選等 store/builtin 限定功能照常可用。
-		if isMacCmsSource(id) || isJavBusSource(id) {
-			origin = moduleOriginBuiltin
-		}
+		// 仓鼠：内置/服务器源已停用注册，这里只剩用户导入模块。
 		info := nativeSourceInfo{
 			ID: id, Name: descriptor.Name, Description: descriptor.Description,
 			Group: descriptor.Group, GroupName: descriptor.GroupName, EntryName: descriptor.EntryName,
@@ -84,6 +84,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 			Origin:   origin,
 			MacCms:   isMacCmsSource(id),
 			TabOnly:  descriptor.TabOnly,
+			Scope:    engine.downloader.moduleScopeOf(id),
 		}
 		_, search := providerAs[Searcher](p)
 		_, warningSearch := providerAs[WarningSearcher](p)

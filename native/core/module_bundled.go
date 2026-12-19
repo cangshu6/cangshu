@@ -71,23 +71,7 @@ func isBundledModule(id string) bool {
 }
 
 func (d *Downloader) installBundledModulesLocked() {
-	modules, failures := readBundledModules()
-	for _, err := range failures {
-		d.recordModuleFailure("", err)
-	}
-	removed := d.removedBundledModules()
-	for id, module := range modules {
-		if removed[id] {
-			continue
-		}
-		if installed, err := readModule(filepath.Join(d.moduleRoot(), id)); err == nil &&
-			!newerModuleVersion(module.manifest.Version, installed.manifest.Version) {
-			continue
-		}
-		if err := d.writeModuleLocked(id, module.raw, module.code); err != nil {
-			d.recordModuleFailure(id, err)
-		}
-	}
+	// 仓鼠：不预装任何内置模块，没导入就是空。
 }
 
 func (d *Downloader) removedBundledModules() map[string]bool {
@@ -151,12 +135,6 @@ func newerModuleVersion(candidate, current string) bool {
 }
 
 func bundledIndexEntries() []moduleIndexEntry {
-	modules, _ := readBundledModules()
-	entries := make([]moduleIndexEntry, 0, len(modules))
-	for _, module := range modules {
-		entries = append(entries, moduleIndexEntry{ID: module.manifest.ID, Name: module.manifest.Name, Version: module.manifest.Version,
-			Description: module.manifest.Description, API: module.manifest.API, Adult: *module.manifest.Adult, Comic: module.manifest.Comic, Image: module.manifest.Image, Novel: module.manifest.Novel, ShortDrama: module.manifest.ShortDrama, ShortVideo: module.manifest.ShortVideo, Bundled: true})
-	}
-	sort.Slice(entries, func(a, b int) bool { return entries[a].ID < entries[b].ID })
-	return entries
+	// 仓鼠：无内置模块索引。
+	return []moduleIndexEntry{}
 }

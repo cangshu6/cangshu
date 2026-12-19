@@ -162,6 +162,8 @@ type nativeInput struct {
 	// Origin 是 installModule 動作的安裝來源（store/builtin/local），
 	// 由 Dart 按安裝路徑傳入，核心寫入模組目錄 sidecar。
 	Origin string `json:"origin"`
+	// Scope 是子软件命名空间（video/comic/...），模块物理分开存放。
+	Scope string `json:"scope"`
 	// ModuleKey 是帳號模組密鑰（base64，setModuleKey 動作）：解密
 	// 加密派送的限制級模組檔案，空字串清除（登出）。
 	ModuleKey string `json:"moduleKey"`
@@ -478,6 +480,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	d := &Downloader{cfg: cfg, providerHosts: map[string]string{}, proxyRouter: router,
 		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory)}
 	router.record = d.recordDiagnostic
+	router.scopeOf = d.moduleScopeOf
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: bundledRootCAs()}
 	transport.MaxIdleConnsPerHost = 8
@@ -507,8 +510,8 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 		engine.defaultDownloads = filepath.Clean(downloads)
 	}
 	d.loadModules()
-	engine.loadMacCmsSources()
-	engine.registerJavBusSource()
+	// 仓鼠：不注册任何内置/服务器源（MacCMS 默认源、日本AV 等
+	// 全部停用），没导入就是空。
 	engine.loadResourceSettings()
 	engine.loadModuleSettings()
 	d.loadRankingCache()
@@ -626,16 +629,16 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "cachedRecommendations":
 		return engine.cachedRecommendations(nativeActionSource(input), input.Category)
 	case "modules":
-		items, err := engine.modules()
+		items, err := engine.modules(input.Scope)
 		return map[string]any{"items": items}, err
 	case "moduleIndex":
 		return engine.moduleStore(ctx)
 	case "bundledIndex":
 		return map[string]any{"items": bundledIndexEntries()}, nil
 	case "prepareModule":
-		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled)
+		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled, input.Scope)
 	case "installModule":
-		result, err := engine.installModule(input.Token, input.Origin)
+		result, err := engine.installModule(input.Token, input.Origin, input.Scope)
 		if err == nil {
 			// 模組裝完／更新完，清走該站源嘅目錄快取，等新版唔會
 			// 繼承舊版合併返嚟嘅集數／徽章（見 clearSourceCatalogCache）。
@@ -645,7 +648,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		return result, err
 	case "uninstallModule":
-		result, err := engine.uninstallModule(input.Source)
+		result, err := engine.uninstallModule(input.Source, input.Scope)
 		if err == nil {
 			engine.clearSourceCatalogCache(input.Source)
 		}
@@ -664,8 +667,6 @@ func nativeDispatch(input nativeInput) (any, error) {
 		// 動態註冊會被 taken 檢查跳過，之後目錄刪咗又會俾尾段
 		// 註銷，成個 session 冇咗啲源。重載後重新註冊一次
 		// （Replace 冪等），保證影視庫站源齊全。
-		engine.loadMacCmsSources()
-		engine.registerJavBusSource()
 		return map[string]any{"ok": true, "sources": engine.sourceList()}, nil
 	case "sourceDevices":
 		return engine.sourceDevices(ctx, nativeActionSource(input), input.Command == "register")
@@ -688,7 +689,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "moduleSettings":
 		return map[string]any{"ok": true}, engine.syncModuleSettings(input.ModuleSettings)
 	case "macCmsSources":
-		engine.syncMacCmsSources(input.MacCmsSources)
+		// 仓鼠：服务器下发源已停用，忽略清单，不注册任何源。
 		return map[string]any{"ok": true, "sources": engine.sourceList()}, nil
 	case "webViewBridge":
 		return engine.setWebViewBridge(input.Index, input.URL, input.Source, input.Token, input.Device), nil

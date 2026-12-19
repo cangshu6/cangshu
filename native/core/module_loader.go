@@ -286,45 +286,56 @@ func (module *jsModule) allowsHost(host string) bool {
 func (d *Downloader) loadModules() {
 	loadedModules.Lock()
 	defer loadedModules.Unlock()
-	// 原地逐個 Replace，唔再先全部 Unregister：全量重載（例如
-	// setModuleKey 喺冷啟動觸發）期間註冊表唔會出現空窗，否則
-	// 並行嘅 catalog/categories 請求會撞「當前版本不包含此站源」
-	// 而且冇自動重試（2026-12-04 更新後首次開 KKYS 分類頁實證）。
-	// 載入失敗或目錄已刪嘅模組留到最後先 Unregister。
-	d.installBundledModulesLocked()
-	d.removeLegacyMacCmsModules()
-	entries, err := os.ReadDir(d.moduleRoot())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		d.recordModuleFailure("", err)
-		return
-	}
+	// 仓鼠：不预装任何内置模块（bundled 已清空且不再自动安装），
+	// 不注册 MacCMS/日本AV 等内置源；只加载用户导入的模块。
+	// 旧平铺目录先按 comic 申報迁移进 scope 目录。
+	d.migrateLegacyModulesLocked()
 	seen := map[string]bool{}
-	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-			if d.registerModuleLocked(entry.Name()) {
-				seen[entry.Name()] = true
+	seenIDs := map[string]bool{}
+	for _, scope := range moduleScopes {
+		entries, err := os.ReadDir(d.moduleScopeRoot(scope))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+				if d.registerModuleLocked(scope, entry.Name()) {
+					seen[scope+"/"+entry.Name()] = true
+					seenIDs[entry.Name()] = true
+				}
 			}
 		}
 	}
-	for id := range loadedModules.ids {
-		if !seen[id] {
-			Unregister(id)
-			delete(loadedModules.ids, id)
+	for key := range loadedModules.ids {
+		if !seen[key] {
+			id := key[strings.LastIndex(key, "/")+1:]
+			if !seenIDs[id] {
+				Unregister(id)
+			}
+			delete(loadedModules.ids, key)
 		}
 	}
 }
 
 func (d *Downloader) moduleRoot() string { return filepath.Join(d.cfg.dataDir, moduleDirectory) }
 
-func (d *Downloader) reloadModuleLocked(id string) {
-	if _, err := os.Stat(filepath.Join(d.moduleRoot(), id)); err != nil {
-		if loadedModules.ids[id] {
-			Unregister(id)
-			delete(loadedModules.ids, id)
+func (d *Downloader) reloadModuleLocked(scope string, id string) {
+	scope = normalizeModuleScope(scope, nil)
+	key := scope + "/" + id
+	if _, err := os.Stat(filepath.Join(d.moduleScopeRoot(scope), id)); err != nil {
+		delete(loadedModules.ids, key)
+		// 同 id 在其他子软件还有一份时，注册表切回那一份；
+		// 都没有才注销。两边存储互不影响。
+		for _, other := range moduleScopes {
+			if other != scope && loadedModules.ids[other+"/"+id] {
+				d.registerModuleLocked(other, id)
+				return
+			}
 		}
+		Unregister(id)
 		return
 	}
-	module, err := readModule(filepath.Join(d.moduleRoot(), id))
+	module, err := readModule(filepath.Join(d.moduleScopeRoot(scope), id))
 	if err == nil && module.manifest.ID != id {
 		err = fmt.Errorf("模块文件夹名应与标识 %q 一致", module.manifest.ID)
 	}
@@ -335,10 +346,10 @@ func (d *Downloader) reloadModuleLocked(id string) {
 		d.recordModuleFailure(id, err)
 		return
 	}
-	d.replaceModuleLocked(module)
+	d.replaceModuleLocked(scope, module)
 }
 
-func (d *Downloader) replaceModuleLocked(module *jsModule) {
+func (d *Downloader) replaceModuleLocked(scope string, module *jsModule) {
 	id := module.manifest.ID
 	var state json.RawMessage
 	if previous, ok := d.provider(id); ok {
@@ -347,7 +358,7 @@ func (d *Downloader) replaceModuleLocked(module *jsModule) {
 		}
 	}
 	Replace(module.descriptor(), module.provider)
-	loadedModules.ids[id] = true
+	loadedModules.ids[normalizeModuleScope(scope, nil)+"/"+id] = true
 	if len(state) > 0 {
 		if next, ok := d.provider(id); ok {
 			if stateful, ok := providerAs[CatalogStateful](next); ok {
@@ -357,8 +368,9 @@ func (d *Downloader) replaceModuleLocked(module *jsModule) {
 	}
 }
 
-func (d *Downloader) registerModuleLocked(name string) bool {
-	module, err := readModule(filepath.Join(d.moduleRoot(), name))
+func (d *Downloader) registerModuleLocked(scope string, name string) bool {
+	scope = normalizeModuleScope(scope, nil)
+	module, err := readModule(filepath.Join(d.moduleScopeRoot(scope), name))
 	if err == nil && module.manifest.ID != name {
 		err = fmt.Errorf("模块文件夹名应与标识 %q 一致", module.manifest.ID)
 	}
@@ -369,10 +381,8 @@ func (d *Downloader) registerModuleLocked(name string) bool {
 		d.recordModuleFailure(name, err)
 		return false
 	}
-	// Replace 而非 Register：loadModules 原地重載時舊註冊仲喺度，
-	// Replace 喺同一把鎖入面原子換走，冇空窗；未註冊過都照樣入。
 	Replace(module.descriptor(), module.provider)
-	loadedModules.ids[module.manifest.ID] = true
+	loadedModules.ids[scope+"/"+module.manifest.ID] = true
 	return true
 }
 

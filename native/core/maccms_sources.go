@@ -32,13 +32,7 @@ type macCmsSourceSpec struct {
 	Adult bool   `json:"adult"`
 }
 
-var macCmsDefaultSources = []macCmsSourceSpec{
-	{ID: "maccms-lzi", Name: "量子资源", API: "https://cj.lziapi.com/api.php/provide/vod/"},
-	{ID: "maccms-ffzy", Name: "非凡资源", API: "https://cj.ffzyapi.com/api.php/provide/vod/"},
-	{ID: "maccms-bfzy", Name: "暴风资源", API: "https://bfzyapi.com/api.php/provide/vod/"},
-	{ID: "maccms-jszy", Name: "极速资源", API: "https://jszyapi.com/api.php/provide/vod/"},
-	{ID: "maccms-hnzy", Name: "红牛资源", API: "https://www.hongniuzy2.com/api.php/provide/vod/"},
-}
+var macCmsDefaultSources = []macCmsSourceSpec{} // 仓鼠：内置 MacCMS 源全部清除
 
 // 舊內置模組 id（+175–+177 以 bundled 模組形式出貨）：遷移時
 // 刪除落盤目錄，改由上面嘅動態註冊接管（id 不變）。
@@ -154,41 +148,14 @@ func (engine *nativeEngine) registerMacCmsSources(specs []macCmsSourceSpec) {
 // loadMacCmsSources 冷啟動註冊：用上次伺服器清單（持久化檔案），
 // 冇就用內置預設五源。喺 loadModules 之後行（遷移已刪舊模組目錄）。
 func (engine *nativeEngine) loadMacCmsSources() {
-	specs := macCmsDefaultSources
-	if data, err := os.ReadFile(filepath.Join(engine.directory, macCmsSourcesFile)); err == nil {
-		var saved []macCmsSourceSpec
-		if json.Unmarshal(data, &saved) == nil {
-			valid := make([]macCmsSourceSpec, 0, len(saved))
-			for _, spec := range saved {
-				if spec, ok := validMacCmsSpec(spec); ok {
-					valid = append(valid, spec)
-				}
-			}
-			if len(valid) > 0 {
-				specs = valid
-			}
-		}
-	}
-	engine.registerMacCmsSources(specs)
+	// 仓鼠：内置/服务器 MacCMS 源全部清除，不注册任何源。
 }
 
 // syncMacCmsSources 接收 Dart 同步入嚟嘅伺服器清單：持久化＋重新
 // 註冊。空清單當冇收到（保留現行註冊，唔好因為一次空回應成個
 // 影視庫消失）。
 func (engine *nativeEngine) syncMacCmsSources(specs []macCmsSourceSpec) {
-	valid := make([]macCmsSourceSpec, 0, len(specs))
-	for _, spec := range specs {
-		if spec, ok := validMacCmsSpec(spec); ok {
-			valid = append(valid, spec)
-		}
-	}
-	if len(valid) == 0 {
-		return
-	}
-	if data, err := json.Marshal(valid); err == nil {
-		_ = os.WriteFile(filepath.Join(engine.directory, macCmsSourcesFile), data, 0o600)
-	}
-	engine.registerMacCmsSources(valid)
+	// 仓鼠：服务器下发源已停用，忽略清单。
 }
 
 // removeLegacyMacCmsModules 遷移：刪除舊版落盤嘅內置 MacCMS 模組
