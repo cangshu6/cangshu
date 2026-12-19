@@ -26,13 +26,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
   static const _slides = [
     (
       Icons.grid_view_rounded,
-      '歡迎使用 Hopeapp',
+      '歡迎使用仓鼠',
       '內容由模組提供。先到模組商店下載模組，即可開始觀看影片、漫畫與小說。',
     ),
     (
-      Icons.lock_open_rounded,
-      '免費模組與贊助解鎖',
-      '註冊後可免費使用 12 個免費模組，其餘模組需贊助後使用。贊助一次，永久解鎖全部模組。',
+      Icons.timer_outlined,
+      '註冊即享 3 日試用',
+      '試用期內可試用全部模組。試用結束後保留 12 個免費模組，其餘模組需贊助後使用。2026 年 12 月 31 日起，新註冊帳號不再提供試用期。',
     ),
     (
       Icons.favorite_rounded,
