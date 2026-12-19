@@ -53,7 +53,8 @@ class _DownloadsPageState extends State<DownloadsPage>
   late final _tabs = TabController(length: 3, vsync: this)
     ..addListener(_tabChanged);
   final _sources = ['', '', ''];
-  bool _comicKind = false;
+  // 仓鼠：下载页只留影片，漫画下载不在此显示。
+  static const _comicKind = false;
   Set<String>? _selection;
   bool _busy = false;
   final _enteredJobs = <Object>{};
@@ -112,22 +113,16 @@ class _DownloadsPageState extends State<DownloadsPage>
     if (result.failures.isNotEmpty && mounted) {
       showMessage(
         context,
-        zh(
-          '${result.failures.length} ${uniformEpisodeUnit(jobs.map((job) => job.drama))}未能处理：${result.failures.values.first}',
-        ),
+        zh('${result.failures.length} 集未能处理：${result.failures.values.first}'),
       );
     }
   });
 
   Future<void> _cancel(Set<String> ids) async {
-    final unit = uniformEpisodeUnit([
-      for (final job in _kindJobs)
-        if (ids.contains(job.id)) job.drama,
-    ]);
     if (ids.isEmpty ||
         !await confirmRemoval(
           context,
-          title: '取消下载 ${ids.length} $unit？',
+          title: '取消下载 ${ids.length} 集？',
           message: '已下载的部分会一起删除。',
           action: '取消下载',
         ) ||
@@ -138,10 +133,8 @@ class _DownloadsPageState extends State<DownloadsPage>
     if (mounted) setState(() => _selection = null);
   }
 
-  // 三個 tab 一律行顯示用任務：綠色模式成人下載成條隱藏
-  // （chips/tab 數量跟住），背景下載照行。
   List<DownloadJob> get _kindJobs => [
-    for (final job in widget.downloads.visibleJobs)
+    for (final job in widget.downloads.jobs)
       if (job.comic == _comicKind) job,
   ];
 
@@ -298,14 +291,8 @@ class _DownloadsPageState extends State<DownloadsPage>
     icon: icon ? Icons.check_box_outlined : null,
   );
 
-  String _selectedTitle(Set<String> selection) {
-    if (_downloadedTab) return zh('已选择 ${selection.length} 部');
-    final unit = uniformEpisodeUnit([
-      for (final job in _kindJobs)
-        if (selection.contains(job.id)) job.drama,
-    ]);
-    return zh('已选择 ${selection.length} $unit');
-  }
+  String _selectedTitle(Set<String> selection) =>
+      zh('已选择 ${selection.length} ${_downloadedTab ? '部' : '集'}');
 
   Widget _clearMerges({bool icon = true}) => _textButton(
     '清除已结束',
@@ -342,8 +329,7 @@ class _DownloadsPageState extends State<DownloadsPage>
         !await confirmRemoval(
           context,
           title: '删除 ${items.length} 部剧？',
-          message:
-              '共 ${ids.length} ${uniformEpisodeUnit(items.map((item) => item.drama))}，文件会一起删除。',
+          message: '共 ${ids.length} 集，视频文件会一起删除。',
           action: '删除',
         ) ||
         !mounted) {
@@ -418,29 +404,6 @@ class _DownloadsPageState extends State<DownloadsPage>
     );
   }
 
-  Widget _kindSelector(double inset) => Padding(
-    padding: EdgeInsets.fromLTRB(inset, 8, inset, 0),
-    child: SegmentedButton<bool>(
-      segments: [
-        ButtonSegment(
-          value: false,
-          icon: const Icon(Icons.movie_rounded, size: 18),
-          label: const Text('影片'),
-        ),
-        ButtonSegment(
-          value: true,
-          icon: const Icon(Icons.menu_book_rounded, size: 18),
-          label: Text(zh('漫画')),
-        ),
-      ],
-      selected: {_comicKind},
-      onSelectionChanged: (values) => setState(() {
-        _comicKind = values.first;
-        _selection = null;
-      }),
-    ),
-  );
-
   Widget _tabBar(double inset) {
     final jobs = _kindJobs;
     final pending = pendingDownloads(jobs).length;
@@ -449,7 +412,6 @@ class _DownloadsPageState extends State<DownloadsPage>
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _kindSelector(inset),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: inset),
           child: TabBar(
@@ -468,9 +430,9 @@ class _DownloadsPageState extends State<DownloadsPage>
               Tab(text: pending == 0 ? zh('下载中') : zh('下载中 $pending')),
               Tab(text: downloaded == 0 ? zh('已下载') : zh('已下载 $downloaded')),
               Tab(
-                text: _visibleMergeActive == 0
+                text: widget.merges.active == 0
                     ? zh('合并')
-                    : zh('合并 $_visibleMergeActive'),
+                    : zh('合并 ${widget.merges.active}'),
               ),
             ],
           ),
@@ -786,34 +748,12 @@ class _DownloadsPageState extends State<DownloadsPage>
   }
 
   String? _missingHint(BuildContext context) => missingSourceHint(
-    {
-      // 綠色模式：成人/判斷唔到嘅缺源下載唔入提示數量。
-      for (final entry
-          in AppScope.of(context).repository.missingSourceDownloads().entries)
-        if (widget.store.recordSourceVisible(
-          entry.key,
-          unknownVisible: false,
-        ))
-          entry.key: entry.value,
-    },
+    AppScope.of(context).repository.missingSourceDownloads(),
     '集下载',
   );
 
-  /// 合併任務顯示清單：綠色模式成人源合併任務成條隱藏。
-  List<MergeTask> get _visibleMergeTasks => [
-    for (final task in widget.merges.tasks.reversed)
-      if (widget.store.recordSourceVisible(
-        task.drama.source,
-        unknownVisible: false,
-      ))
-        task,
-  ];
-
-  int get _visibleMergeActive =>
-      _visibleMergeTasks.where((task) => !task.finished).length;
-
   Widget _mergeList(BuildContext context) {
-    final tasks = _visibleMergeTasks;
+    final tasks = widget.merges.tasks.reversed.toList();
     if (tasks.isEmpty) {
       return const StatusView(
         title: '没有合并任务',
@@ -899,11 +839,9 @@ class _DownloadsPageState extends State<DownloadsPage>
                 coverAspect: widget.store.coverCardAspect,
                 progress: null,
                 caption:
-                    '${item.episodes.length} ${item.episodeUnit} · ${formatBytes(item.bytes)}',
+                    '${item.episodes.length} 集 · ${formatBytes(item.bytes)}',
                 tag: zhContent(SourceSite.byId(item.drama.source).displayName),
-                badge: item.pending > 0
-                    ? zh('${item.pending} ${item.episodeUnit}下载中')
-                    : null,
+                badge: item.pending > 0 ? zh('${item.pending} 集下载中') : null,
                 selected: view.selection?.contains(item.drama.id),
                 onTap: view.selection != null
                     ? () => _toggle(item.drama.id)
@@ -970,7 +908,7 @@ class _JobRow extends StatelessWidget {
     };
     final secondary = TextStyle(fontSize: 12, color: colors.onSurfaceVariant);
     final title =
-        '${job.drama.title} 第 ${job.episode.number} ${job.episodeUnit}';
+        '${job.drama.title} 第 ${job.episode.number} ${job.comic ? '话' : '集'}';
     return Semantics(
       label: zh('$title，$state${detail.isEmpty ? '' : '，$detail'}'),
       checked: selected,
@@ -1020,7 +958,7 @@ class _JobRow extends StatelessWidget {
                                 ),
                               ),
                               Text(
-                                zh('第 ${job.episode.number} ${job.episodeUnit}'),
+                                zh('第 ${job.episode.number} ${job.comic ? '话' : '集'}'),
                                 style: TextStyle(
                                   fontSize: 14,
                                   color: colors.onSurfaceVariant,
