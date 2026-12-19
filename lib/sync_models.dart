@@ -54,6 +54,8 @@ const syncExcludedGlobalKeys = {
   // 伺服器派落嚟嘅 MacCMS 清單快取：每部裝置開 app 自己攞，
   // 同步傳播只會將舊/部分清單蓋過新清單（影視庫源消失）。
   'maccmsServerSources',
+  // 成人旗標快照：裝置本地記錄，唔同步。
+  'adultSnapshots',
 };
 
 /// 單用戶設定入面唔同步的 key（裝置級：當前探索來源、搜尋記錄）。
