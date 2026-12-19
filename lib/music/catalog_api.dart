@@ -1,0 +1,832 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../app_http.dart';
+import 'music_models.dart';
+
+/// 五平台 catalog（照慕夏思路）：酷狗 / 酷我 / QQ / 网易 / 咪咕
+/// 公开接口直连，负责搜索、热门歌单、排行榜、歌单详情、歌词。
+/// 播放链接不在这里取——由用户导入的 LX 音源脚本解析。
+///
+/// 云端实测（2026-12-20）：酷狗/酷我/网易搜索与歌单通，QQ 歌单广场
+/// 通、搜索接口云出口返回空（真机网络可能正常），咪咕搜索需签名头
+/// 暂未通。失败时抛错，UI 显示并可切平台。
+class MusicPlatform {
+  const MusicPlatform(this.id, this.name);
+  final String id;
+  final String name;
+}
+
+const musicPlatforms = <MusicPlatform>[
+  MusicPlatform('kg', '酷狗'),
+  MusicPlatform('kw', '酷我'),
+  MusicPlatform('tx', 'QQ'),
+  MusicPlatform('wy', '网易'),
+  MusicPlatform('mg', '咪咕'),
+];
+
+String platformName(String id) => musicPlatforms
+    .firstWhere((p) => p.id == id, orElse: () => MusicPlatform(id, id))
+    .name;
+
+class CatalogApi {
+  CatalogApi._();
+  static final CatalogApi instance = CatalogApi._();
+
+  static const _ua =
+      'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+
+  Future<Object?> _request(
+    String url, {
+    String method = 'GET',
+    Map<String, String> headers = const {},
+    String? body,
+  }) async {
+    final client = HttpClient(context: appSecurityContext)
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..userAgent = _ua;
+    try {
+      final request = await client.openUrl(method, Uri.parse(url));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      headers.forEach(request.headers.set);
+      if (body != null) {
+        request.headers.contentType = ContentType.json;
+        request.write(body);
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      final text = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 200) {
+        throw Exception('接口 HTTP ${response.statusCode}');
+      }
+      final start = text.indexOf('{');
+      if (start < 0) throw Exception('接口返回异常');
+      return jsonDecode(text.substring(start));
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  String _cover(Object? raw, {int size = 400}) {
+    var url = '${raw ?? ''}';
+    if (url.isEmpty) return '';
+    url = url.replaceAll('{size}', '$size');
+    if (url.startsWith('http://')) url = 'https://${url.substring(7)}';
+    return url;
+  }
+
+  int _int(Object? value) =>
+      value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+
+  // ---------- 搜索 ----------
+
+  Future<List<MusicSong>> search(
+    String platform,
+    String keyword, {
+    int page = 1,
+  }) => switch (platform) {
+    'kw' => _searchKw(keyword, page),
+    'tx' => _searchTx(keyword, page),
+    'wy' => _searchWy(keyword, page),
+    'mg' => _searchMg(keyword, page),
+    _ => _searchKg(keyword, page),
+  };
+
+  Future<List<MusicSong>> _searchKg(String keyword, int page) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/search/song?format=json'
+      '&keyword=${Uri.encodeQueryComponent(keyword)}'
+      '&page=$page&pagesize=30&showtype=1',
+    );
+    return _kgSongs(json);
+  }
+
+  List<MusicSong> _kgSongs(Object? json) {
+    final info = _infoList(json);
+    return [
+      for (final item in info)
+        if (item is Map) _kgSong(item.cast<String, dynamic>()),
+    ].where((song) => song.hash.isNotEmpty).toList();
+  }
+
+  List<dynamic> _infoList(Object? json) {
+    if (json is Map) {
+      final data = json['data'];
+      if (data is Map && data['info'] is List) return data['info'] as List;
+      if (json['info'] is List) return json['info'] as List;
+    }
+    return const [];
+  }
+
+  MusicSong _kgSong(Map<String, dynamic> item) {
+    final hash = '${item['hash'] ?? ''}'.toLowerCase();
+    final trans = item['trans_param'];
+    final cover = trans is Map ? trans['union_cover'] : item['imgurl'];
+    final filename = '${item['filename'] ?? ''}';
+    var name = '${item['songname'] ?? ''}';
+    var singer = '${item['singername'] ?? ''}';
+    if (name.isEmpty && filename.contains(' - ')) {
+      final parts = filename.split(' - ');
+      singer = parts.first;
+      name = parts.sublist(1).join(' - ');
+    }
+    if (singer.isEmpty && item['authors'] is List) {
+      singer = [
+        for (final author in item['authors'] as List)
+          if (author is Map) '${author['author_name'] ?? ''}',
+      ].where((s) => s.isNotEmpty).join('、');
+    }
+    return MusicSong(
+      id: 'kg:$hash',
+      name: name,
+      singer: singer,
+      albumName: '${item['album_name'] ?? ''}',
+      albumId: '${item['album_id'] ?? ''}',
+      durationSeconds: _int(item['duration']),
+      coverUrl: _cover(cover),
+      source: 'kg',
+      hash: hash,
+      hash320: '${item['320hash'] ?? ''}'.toLowerCase(),
+      hashFlac: '${item['sqhash'] ?? ''}'.toLowerCase(),
+      albumAudioId: '${item['album_audio_id'] ?? ''}',
+      types: {
+        if (_int(item['filesize']) > 0) '128k': _int(item['filesize']),
+        if (_int(item['320filesize']) > 0) '320k': _int(item['320filesize']),
+        if (_int(item['sqfilesize']) > 0) 'flac': _int(item['sqfilesize']),
+      },
+    );
+  }
+
+  Future<List<MusicSong>> _searchKw(String keyword, int page) async {
+    final json = await _request(
+      'http://search.kuwo.cn/r.s?client=kt'
+      '&all=${Uri.encodeQueryComponent(keyword)}&pn=${page - 1}&rn=30'
+      '&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1'
+      '&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012'
+      '&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1',
+    );
+    if (json is! Map || json['abslist'] is! List) return const [];
+    return [
+      for (final item in json['abslist'] as List)
+        if (item is Map) _kwSong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  MusicSong _kwSong(Map<String, dynamic> item) {
+    final rid = '${item['MUSICRID'] ?? item['DC_TARGETID'] ?? ''}'
+        .replaceAll('MUSIC_', '');
+    // MINFO: level:ff,bitrate:2000,format:flac,size:34.55Mb;...
+    final types = <String, int>{};
+    for (final part in '${item['MINFO'] ?? ''}'.split(';')) {
+      final fields = {
+        for (final kv in part.split(','))
+          if (kv.contains(':')) kv.split(':').first: kv.split(':').last,
+      };
+      final sizeMb = double.tryParse(
+        (fields['size'] ?? '').replaceAll('Mb', ''),
+      );
+      if (sizeMb == null) continue;
+      final bytes = (sizeMb * 1024 * 1024).round();
+      switch (fields['level']) {
+        case 's':
+          types['128k'] = bytes;
+        case 'p':
+          types['320k'] = bytes;
+        case 'ff':
+          types['flac'] = bytes;
+      }
+    }
+    final albumId = '${item['ALBUMID'] ?? ''}';
+    return MusicSong(
+      id: 'kw:$rid',
+      name: '${item['SONGNAME'] ?? item['NAME'] ?? ''}',
+      singer: '${item['ARTIST'] ?? ''}',
+      albumName: '${item['ALBUM'] ?? ''}',
+      albumId: albumId,
+      durationSeconds: _int(item['DURATION']),
+      coverUrl: albumId.isEmpty
+          ? ''
+          : 'https://img4.kuwo.cn/star/albumcover/500/'
+                '${item['web_albumpic_short'] ?? ''}',
+      source: 'kw',
+      platformId: rid,
+      types: types,
+    );
+  }
+
+  Future<List<MusicSong>> _searchTx(String keyword, int page) async {
+    final json = await _request(
+      'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?ct=24'
+      '&qqmusic_ver=1298&new_json=1&remoteplace=txt.yqq.song'
+      '&t=0&aggr=1&cr=1&catZhida=1&lossless=0&flag_qc=0&p=$page&n=30'
+      '&w=${Uri.encodeQueryComponent(keyword)}&g_tk=5381&loginUin=0'
+      '&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0'
+      '&platform=yqq.json&needNewCode=0',
+      headers: const {'Referer': 'https://y.qq.com/'},
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final song = data is Map ? data['song'] : null;
+    final list = song is Map ? song['list'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map) _txSong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  MusicSong _txSong(Map<String, dynamic> item) {
+    final mid = '${item['mid'] ?? item['songmid'] ?? ''}';
+    final album = item['album'];
+    final albumMid = album is Map ? '${album['mid'] ?? ''}' : '';
+    final file = item['file'];
+    int sizeOf(String key) => file is Map ? _int(file[key]) : 0;
+    return MusicSong(
+      id: 'tx:$mid',
+      name: '${item['name'] ?? item['songname'] ?? ''}',
+      singer: [
+        for (final singer in (item['singer'] as List? ?? const []))
+          if (singer is Map) '${singer['name'] ?? ''}',
+      ].where((s) => s.isNotEmpty).join('、'),
+      albumName: album is Map ? '${album['name'] ?? ''}' : '',
+      albumId: albumMid,
+      durationSeconds: _int(item['interval']),
+      coverUrl: albumMid.isEmpty
+          ? ''
+          : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg',
+      source: 'tx',
+      platformId: mid,
+      mediaMid: file is Map ? '${file['media_mid'] ?? ''}' : '',
+      types: {
+        if (sizeOf('size_128mp3') > 0) '128k': sizeOf('size_128mp3'),
+        if (sizeOf('size_320mp3') > 0) '320k': sizeOf('size_320mp3'),
+        if (sizeOf('size_flac') > 0) 'flac': sizeOf('size_flac'),
+        if (sizeOf('size_hires') > 0) 'flac24bit': sizeOf('size_hires'),
+      },
+    );
+  }
+
+  Future<List<MusicSong>> _searchWy(String keyword, int page) async {
+    final json = await _request(
+      'https://music.163.com/api/cloudsearch/pc'
+      '?s=${Uri.encodeQueryComponent(keyword)}&type=1'
+      '&offset=${(page - 1) * 30}&limit=30',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map) return const [];
+    final result = json['result'];
+    final songs = result is Map ? result['songs'] : null;
+    if (songs is! List) return const [];
+    return [
+      for (final item in songs)
+        if (item is Map) _wySong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  MusicSong _wySong(Map<String, dynamic> item) {
+    final id = '${item['id'] ?? ''}';
+    final album = item['al'] ?? item['album'];
+    final privilege = item['privilege'];
+    final maxBr = privilege is Map ? _int(privilege['maxbr']) : 0;
+    return MusicSong(
+      id: 'wy:$id',
+      name: '${item['name'] ?? ''}',
+      singer: [
+        for (final artist in (item['ar'] ?? item['artists'] ?? const [])
+            as List)
+          if (artist is Map) '${artist['name'] ?? ''}',
+      ].where((s) => s.isNotEmpty).join('、'),
+      albumName: album is Map ? '${album['name'] ?? ''}' : '',
+      albumId: album is Map ? '${album['id'] ?? ''}' : '',
+      durationSeconds: (_int(item['dt'] ?? item['duration']) / 1000).round(),
+      coverUrl: album is Map ? _cover(album['picUrl']) : '',
+      source: 'wy',
+      platformId: id,
+      types: {
+        if (maxBr >= 128000) '128k': 0,
+        if (maxBr >= 320000) '320k': 0,
+        if (maxBr >= 999000) 'flac': 0,
+      },
+    );
+  }
+
+  Future<List<MusicSong>> _searchMg(String keyword, int page) async {
+    // 咪咕接口需签名头，云端实测未通；按 LX 宿主常见头尽力请求，
+    // 失败抛错由 UI 提示切平台。
+    final json = await _request(
+      'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do'
+      '?isCopyright=1&isCorrect=1'
+      '&searchSwitch=${Uri.encodeQueryComponent('{"song":1}')}'
+      '&pageSize=30&text=${Uri.encodeQueryComponent(keyword)}'
+      '&pageNo=$page&sort=0&sid=USS',
+      headers: const {
+        'channel': '0146921',
+        'uid': '1234',
+        'version': '7.0.0',
+      },
+    );
+    if (json is! Map) return const [];
+    final data = json['songResultData'];
+    final list = data is Map ? data['resultList'] : null;
+    if (list is! List) {
+      throw Exception('咪咕搜索暂不可用（接口签名限制），请切其他平台');
+    }
+    final songs = <MusicSong>[];
+    for (final group in list) {
+      final items = group is List ? group : [group];
+      for (final item in items) {
+        if (item is! Map) continue;
+        final copyrightId = '${item['copyrightId'] ?? ''}';
+        if (copyrightId.isEmpty) continue;
+        songs.add(
+          MusicSong(
+            id: 'mg:$copyrightId',
+            name: '${item['name'] ?? item['songName'] ?? ''}',
+            singer: [
+              for (final singer in (item['singers'] as List? ?? const []))
+                if (singer is Map) '${singer['name'] ?? ''}',
+            ].where((s) => s.isNotEmpty).join('、'),
+            albumName: '${item['album'] ?? ''}',
+            durationSeconds: _int(item['duration']),
+            coverUrl: _cover(
+              (item['imgItems'] as List?)?.firstOrNull is Map
+                  ? ((item['imgItems'] as List).first as Map)['img']
+                  : null,
+            ),
+            source: 'mg',
+            platformId: copyrightId,
+          ),
+        );
+      }
+    }
+    return songs;
+  }
+
+  // ---------- 热门歌单 ----------
+
+  Future<List<MusicPlaylist>> hotPlaylists(
+    String platform, {
+    int page = 1,
+  }) => switch (platform) {
+    'kw' => _hotKw(page),
+    'tx' => _hotTx(page),
+    'wy' => _hotWy(page),
+    'mg' => _hotMg(page),
+    _ => _hotKg(page),
+  };
+
+  Future<List<MusicPlaylist>> _hotKg(int page) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/tag/specialList?tagid=0&sort=3'
+      '&page=$page&pagesize=30&showtype=10&version=9108&plat=0',
+    );
+    return [
+      for (final item in _infoList(json))
+        if (item is Map)
+          MusicPlaylist(
+            id: '${item['specialid'] ?? ''}',
+            name: '${item['specialname'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            playCount: _int(item['playcount']),
+            songCount: _int(item['songcount']),
+            intro: '${item['intro'] ?? ''}',
+            platform: 'kg',
+          ),
+    ].where((playlist) => playlist.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicPlaylist>> _hotKw(int page) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
+      '?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30&order=hot',
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final list = data is Map ? data['data'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicPlaylist(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['img']),
+            playCount: _int(item['listencnt']),
+            songCount: _int(item['total']),
+            intro: '${item['desc'] ?? ''}',
+            platform: 'kw',
+          ),
+    ].where((playlist) => playlist.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicPlaylist>> _hotTx(int page) async {
+    final sin = (page - 1) * 30;
+    final json = await _request(
+      'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg'
+      '?picmid=1&rnd=0.1&g_tk=5381&loginUin=0&hostUin=0&format=json'
+      '&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json'
+      '&needNewCode=0&categoryId=10000000&sortId=5&sin=$sin&ein=${sin + 29}',
+      headers: const {'Referer': 'https://y.qq.com/'},
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicPlaylist(
+            id: '${item['dissid'] ?? ''}',
+            name: '${item['dissname'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            playCount: _int(item['listennum']),
+            intro: '${item['introduction'] ?? ''}',
+            platform: 'tx',
+          ),
+    ].where((playlist) => playlist.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicPlaylist>> _hotWy(int page) async {
+    final json = await _request(
+      'https://music.163.com/api/playlist/list'
+      '?cat=${Uri.encodeQueryComponent('全部')}&order=hot&limit=30'
+      '&offset=${(page - 1) * 30}',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map || json['playlists'] is! List) return const [];
+    return [
+      for (final item in json['playlists'] as List)
+        if (item is Map)
+          MusicPlaylist(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['coverImgUrl']),
+            playCount: _int(item['playCount']),
+            songCount: _int(item['trackCount']),
+            intro: '${item['description'] ?? ''}',
+            platform: 'wy',
+          ),
+    ].where((playlist) => playlist.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicPlaylist>> _hotMg(int page) async =>
+      throw Exception('咪咕歌单暂不可用（接口签名限制），请切其他平台');
+
+  // ---------- 排行榜 ----------
+
+  Future<List<MusicRank>> ranks(String platform) => switch (platform) {
+    'kw' => _ranksKw(),
+    'tx' => _ranksTx(),
+    'wy' => _ranksWy(),
+    'mg' => _ranksMg(),
+    _ => _ranksKg(),
+  };
+
+  Future<List<MusicRank>> _ranksKg() async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/rank/list?version=9108&plat=0'
+      '&showtype=2&parentid=0&withsong=0&with_res_tag=1',
+    );
+    final ranks = <MusicRank>[];
+    void collect(List<dynamic> items) {
+      for (final item in items) {
+        if (item is! Map) continue;
+        final id = '${item['id'] ?? item['rankid'] ?? ''}';
+        final name = '${item['rankname'] ?? ''}';
+        if (id.isNotEmpty && name.isNotEmpty) {
+          ranks.add(
+            MusicRank(
+              id: id,
+              name: name,
+              coverUrl: _cover(item['imgurl'] ?? item['banner_9']),
+              intro: '${item['intro'] ?? ''}',
+            ),
+          );
+        }
+        if (item['children'] is List) collect(item['children'] as List);
+      }
+    }
+
+    collect(_infoList(json));
+    return ranks;
+  }
+
+  Future<List<MusicRank>> _ranksKw() async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
+      '?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=1&order=hot',
+    );
+    // 酷我榜单走 wapi bang 接口，结构多变；给固定常用榜 id 兜底。
+    if (json == null) return const [];
+    return const [
+      MusicRank(id: '93', name: '酷我飙升榜'),
+      MusicRank(id: '17', name: '酷我新歌榜'),
+      MusicRank(id: '16', name: '酷我热歌榜'),
+      MusicRank(id: '158', name: '抖音热歌榜'),
+      MusicRank(id: '284', name: '酷我热评榜'),
+    ];
+  }
+
+  Future<List<MusicRank>> _ranksTx() async {
+    final json = await _request(
+      'https://c.y.qq.com/v8/fcg-bin/fcg_myqq_toplist.fcg'
+      '?g_tk=5381&uin=0&format=json&inCharset=utf-8&outCharset=utf-8'
+      '&notice=0&platform=h5&needNewCode=1',
+      headers: const {'Referer': 'https://y.qq.com/'},
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final list = data is Map ? data['topList'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicRank(
+            id: '${item['id'] ?? ''}',
+            name: '${item['topTitle'] ?? ''}',
+            coverUrl: _cover(item['picUrl']),
+          ),
+    ].where((rank) => rank.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicRank>> _ranksWy() async {
+    final json = await _request(
+      'https://music.163.com/api/toplist',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map || json['list'] is! List) return const [];
+    return [
+      for (final item in json['list'] as List)
+        if (item is Map)
+          MusicRank(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['coverImgUrl']),
+            intro: '${item['description'] ?? ''}',
+          ),
+    ].where((rank) => rank.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicRank>> _ranksMg() async =>
+      throw Exception('咪咕排行榜暂不可用（接口签名限制），请切其他平台');
+
+  Future<List<MusicSong>> rankSongs(
+    String platform,
+    String rankId, {
+    int page = 1,
+  }) => switch (platform) {
+    'kw' => _rankSongsKw(rankId, page),
+    'tx' => _rankSongsTx(rankId, page),
+    'wy' => playlistSongs('wy', rankId, page: page),
+    'mg' => _ranksMg().then((_) => const <MusicSong>[]),
+    _ => _rankSongsKg(rankId, page),
+  };
+
+  Future<List<MusicSong>> _rankSongsKg(String rankId, int page) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/rank/song?version=9108&ranktype=1'
+      '&plat=0&pagesize=100&area_code=1&page=$page&rankid=$rankId'
+      '&with_res_tag=1',
+    );
+    return _kgSongs(json);
+  }
+
+  Future<List<MusicSong>> _rankSongsKw(String rankId, int page) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/bang/bang/musicList'
+      '?bangId=$rankId&pn=$page&rn=100&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final list = data is Map ? data['musicList'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicSong(
+            id: 'kw:${item['rid'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            singer: '${item['artist'] ?? ''}',
+            albumName: '${item['album'] ?? ''}',
+            albumId: '${item['albumid'] ?? ''}',
+            durationSeconds: _int(item['duration']),
+            coverUrl: _cover(item['pic'] ?? item['albumpic']),
+            source: 'kw',
+            platformId: '${item['rid'] ?? ''}',
+          ),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  Future<List<MusicSong>> _rankSongsTx(String rankId, int page) async {
+    final json = await _request(
+      'https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg'
+      '?g_tk=5381&uin=0&format=json&inCharset=utf-8&outCharset=utf-8'
+      '&notice=0&platform=h5&needNewCode=1&tpl=3&page=detail&type=top'
+      '&topid=$rankId&song_begin=${(page - 1) * 100}&song_num=100',
+      headers: const {'Referer': 'https://y.qq.com/'},
+    );
+    if (json is! Map || json['songlist'] is! List) return const [];
+    return [
+      for (final item in json['songlist'] as List)
+        if (item is Map && item['data'] is Map)
+          _txSong((item['data'] as Map).cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  // ---------- 歌单详情 ----------
+
+  Future<List<MusicSong>> playlistSongs(
+    String platform,
+    String playlistId, {
+    int page = 1,
+  }) => switch (platform) {
+    'kw' => _playlistSongsKw(playlistId, page),
+    'tx' => _playlistSongsTx(playlistId, page),
+    'wy' => _playlistSongsWy(playlistId, page),
+    'mg' => _hotMg(page).then((_) => const <MusicSong>[]),
+    _ => _playlistSongsKg(playlistId, page),
+  };
+
+  Future<List<MusicSong>> _playlistSongsKg(String id, int page) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/special/song?specialid=$id'
+      '&page=$page&pagesize=100&plat=0&version=9108&area_code=1'
+      '&with_res_tag=1',
+    );
+    return _kgSongs(json);
+  }
+
+  Future<List<MusicSong>> _playlistSongsKw(String id, int page) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/playlist/playListInfo'
+      '?pid=$id&pn=$page&rn=100&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final list = data is Map ? data['musicList'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicSong(
+            id: 'kw:${item['rid'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            singer: '${item['artist'] ?? ''}',
+            albumName: '${item['album'] ?? ''}',
+            albumId: '${item['albumid'] ?? ''}',
+            durationSeconds: _int(item['duration']),
+            coverUrl: _cover(item['pic'] ?? item['albumpic']),
+            source: 'kw',
+            platformId: '${item['rid'] ?? ''}',
+          ),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  Future<List<MusicSong>> _playlistSongsTx(String id, int page) async {
+    final json = await _request(
+      'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
+      '?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=$id'
+      '&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8'
+      '&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0',
+      headers: const {
+        'Referer': 'https://y.qq.com/n/yqq/playlist/$id.html',
+      },
+    );
+    if (json is! Map || json['cdlist'] is! List) return const [];
+    final cdlist = json['cdlist'] as List;
+    if (cdlist.isEmpty || cdlist.first is! Map) return const [];
+    final songlist = (cdlist.first as Map)['songlist'];
+    if (songlist is! List) return const [];
+    return [
+      for (final item in songlist)
+        if (item is Map) _txSong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  Future<List<MusicSong>> _playlistSongsWy(String id, int page) async {
+    final json = await _request(
+      'https://music.163.com/api/v6/playlist/detail?id=$id&n=1000',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map) return const [];
+    final playlist = json['playlist'];
+    final tracks = playlist is Map ? playlist['tracks'] : null;
+    if (tracks is! List) return const [];
+    return [
+      for (final item in tracks)
+        if (item is Map) _wySong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  // ---------- 歌词 ----------
+
+  /// 歌词：酷狗 lyrics 接口优先，lrclib 兜底。拿不到返回空串。
+  Future<String> lyric(MusicSong song) async {
+    final kg = await _lyricKg(song);
+    if (kg.isNotEmpty) return kg;
+    return _lyricLrclib(song);
+  }
+
+  Future<String> _lyricKg(MusicSong song) async {
+    try {
+      final keyword = Uri.encodeQueryComponent(
+        '${song.singer} - ${song.name}',
+      );
+      final search = await _request(
+        'http://lyrics.kugou.com/search?ver=1&man=yes&client=mobi'
+        '&keyword=$keyword&duration=${song.durationSeconds * 1000}'
+        '&hash=${song.hash}',
+      );
+      if (search is! Map) return '';
+      final candidates = search['candidates'];
+      if (candidates is! List || candidates.isEmpty) return '';
+      final first = candidates.first;
+      if (first is! Map) return '';
+      final download = await _request(
+        'http://lyrics.kugou.com/download?ver=1&client=pc'
+        '&id=${first['id']}&accesskey=${first['accesskey']}'
+        '&fmt=lrc&charset=utf8',
+      );
+      if (download is Map && download['content'] is String) {
+        return utf8.decode(base64Decode(download['content'] as String));
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  Future<String> _lyricLrclib(MusicSong song) async {
+    try {
+      final json = await _request(
+        'https://lrclib.net/api/get'
+        '?track_name=${Uri.encodeQueryComponent(song.name)}'
+        '&artist_name=${Uri.encodeQueryComponent(song.singer)}'
+        '&duration=${song.durationSeconds}',
+      );
+      if (json is Map && json['syncedLyrics'] is String) {
+        return json['syncedLyrics'] as String;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  // ---------- 歌单导入识别 ----------
+
+  /// 识别粘贴的歌单链接/ID，返回 (平台, 歌单id)；识别不了返回 null。
+  /// 支持网易/QQ/酷狗/酷我链接与纯 ID（纯 ID 按 [fallbackPlatform]）。
+  (String, String)? parsePlaylistImport(
+    String input, {
+    String fallbackPlatform = 'kg',
+  }) {
+    final text = input.trim();
+    if (text.isEmpty) return null;
+    String? pick(List<RegExp> patterns) {
+      for (final pattern in patterns) {
+        final match = pattern.firstMatch(text);
+        if (match != null) return match.group(1);
+      }
+      return null;
+    }
+
+    if (text.contains('music.163.com') || text.contains('163cn')) {
+      final id = pick([RegExp(r'playlist[/\?#&]id=(\d+)'), RegExp(r'playlist/(\d+)')]);
+      if (id != null) return ('wy', id);
+    }
+    if (text.contains('y.qq.com') || text.contains('qq.com')) {
+      final id = pick([
+        RegExp(r'playlist/(\d+)'),
+        RegExp(r'dissid=(\d+)'),
+        RegExp(r'id=(\d+)'),
+      ]);
+      if (id != null) return ('tx', id);
+    }
+    if (text.contains('kuwo.cn')) {
+      final id = pick([
+        RegExp(r'playlist_detail/(\d+)'),
+        RegExp(r'pid=(\d+)'),
+        RegExp(r'id=(\d+)'),
+      ]);
+      if (id != null) return ('kw', id);
+    }
+    if (text.contains('kugou.com')) {
+      final id = pick([
+        RegExp(r'specialid[=/](\d+)'),
+        RegExp(r'special/single/(\d+)'),
+        RegExp(r'collection_3_\d+_(\d+)_\d+'),
+        RegExp(r'[?&]id=(\d+)'),
+        RegExp(r'songlist/(\d+)'),
+      ]);
+      if (id != null) return ('kg', id);
+    }
+    if (RegExp(r'^\d+$').hasMatch(text)) return (fallbackPlatform, text);
+    return null;
+  }
+
+  bool looksLikeKugouCode(String input) =>
+      RegExp(r'^[A-Za-z0-9]{6,12}$').hasMatch(input.trim()) &&
+      !RegExp(r'^\d+$').hasMatch(input.trim());
+}
