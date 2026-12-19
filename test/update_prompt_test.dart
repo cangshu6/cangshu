@@ -8,6 +8,23 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'support/fakes.dart';
 
+/// 有齊四平台資產嘅更新：平台閘門（冇本平台包唔彈提示）
+/// 喺 macOS/Windows CI 上先行得到，Linux 本地平台名係空會跳過。
+const _updateWithAssets = AppUpdate(
+  version: '2.0.3+224',
+  url: '',
+  assets: [
+    AppUpdateAsset(
+      name: 'hopeapp-2.0.3-windows-x64-setup.exe',
+      url: '',
+      size: 1,
+    ),
+    AppUpdateAsset(name: 'hopeapp-2.0.3-arm64-v8a.apk', url: '', size: 1),
+    AppUpdateAsset(name: 'hopeapp-2.0.3-ios-unsigned.ipa', url: '', size: 1),
+    AppUpdateAsset(name: 'hopeapp-2.0.3-macos-universal.dmg', url: '', size: 1),
+  ],
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -51,7 +68,7 @@ void main() {
     final store = await openStore();
     debugUpdateCheckerOverride = (current) async {
       expect(current, '2.0.2+223');
-      return const AppUpdate(version: '2.0.3+224', url: '');
+      return _updateWithAssets;
     };
     await pumpHome(
       tester,
@@ -80,8 +97,7 @@ void main() {
 
   testWidgets('啟動靜默檢查：有新版彈提示，失敗唔彈唔拋', (tester) async {
     final store = await openStore();
-    debugUpdateCheckerOverride = (_) async =>
-        const AppUpdate(version: '2.0.3+224', url: '');
+    debugUpdateCheckerOverride = (_) async => _updateWithAssets;
     await pumpHome(
       tester,
       store,
