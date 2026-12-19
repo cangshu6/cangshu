@@ -9,7 +9,7 @@ void main() {
   testWidgets('大厅显示五大类五张封面卡片', (tester) async {
     var openedVideo = false;
     await tester.pumpWidget(
-      MaterialApp(home: LobbyPage(onOpenVideo: () => openedVideo = true)),
+      MaterialApp(home: LobbyPage(onOpenVideo: () => openedVideo = true, onOpenComic: () {})),
     );
 
     for (final title in ['仓鼠影视', '仓鼠漫画', '仓鼠音乐', '仓鼠小说', '仓鼠直播']) {
@@ -29,19 +29,18 @@ void main() {
     expect(openedVideo, isTrue);
   });
 
-  testWidgets('漫画进入占位页并可返回大厅', (tester) async {
+  testWidgets('漫画卡触发进入漫画子软件回调', (tester) async {
+    var openedComic = false;
     await tester.pumpWidget(
-      MaterialApp(home: LobbyPage(onOpenVideo: () {})),
+      MaterialApp(
+        home: LobbyPage(
+          onOpenVideo: () {},
+          onOpenComic: () => openedComic = true,
+        ),
+      ),
     );
 
     await tester.tap(find.byKey(const ValueKey('lobby-comic')));
-    await tester.pumpAndSettle();
-    expect(find.text('仓鼠漫画 · 敬请期待'), findsOneWidget);
-
-    await tester.tap(
-      find.byKey(const ValueKey('coming-soon-back-to-lobby')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('lobby-video')), findsOneWidget);
+    expect(openedComic, isTrue);
   });
 }
