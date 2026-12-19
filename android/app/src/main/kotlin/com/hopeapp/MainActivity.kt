@@ -1,6 +1,7 @@
-package com.hopeapp
+package com.guoapp
 
 import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.android.FlutterSurfaceView
 import android.Manifest
 import android.app.UiModeManager
@@ -55,7 +56,7 @@ private const val SURFACE_RESIZE_REDRAW_WAIT_MS = 100L
 private const val ORIENTATION_SETTLE_MS = 800L
 private const val CREATE_DOCUMENT_REQUEST = 7301
 private const val STORAGE_PERMISSION_REQUEST = 7302
-private const val PICTURE_IN_PICTURE_ACTION = "com.hopeapp.PICTURE_IN_PICTURE_ACTION"
+private const val PICTURE_IN_PICTURE_ACTION = "com.guoapp.PICTURE_IN_PICTURE_ACTION"
 
 private const val LARGE_CANVAS_DP = 1000f
 private const val TARGET_CANVAS_DP = 720f
@@ -69,14 +70,13 @@ private data class PlayerPictureInPicture(
     val autoEnter: Boolean
 )
 
-class MainActivity : FlutterActivity() {
+class MainActivity : AudioServiceActivity() {
     private var pictureInPicture: PlayerPictureInPicture? = null
     private var pictureInPictureReceiver: BroadcastReceiver? = null
     private var documentResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
     private var textInput: TextInputBridge? = null
     private var mediaControls: MediaControls? = null
-    private var exoPlayer: ExoPlayerPlugin? = null
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
@@ -337,12 +337,6 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         textInput = TextInputBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         mediaControls = MediaControls(this, flutterEngine.dartExecutor.binaryMessenger)
-        exoPlayer = ExoPlayerPlugin(applicationContext).also {
-            it.register(
-                flutterEngine.dartExecutor.binaryMessenger,
-                flutterEngine.platformViewsController.registry
-            )
-        }
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 channel.setMethodCallHandler { call, result ->
@@ -843,8 +837,6 @@ class MainActivity : FlutterActivity() {
         textInput = null
         mediaControls?.dispose()
         mediaControls = null
-        exoPlayer?.dispose()
-        exoPlayer = null
         deviceChannel?.setMethodCallHandler(null)
         deviceChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
