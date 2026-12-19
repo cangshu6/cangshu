@@ -142,7 +142,10 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.store, _query]),
     builder: (context, _) {
-      final history = widget.store.history;
+      // 仓鼠：漫画阅读记录只在仓鼠漫画历史显示。
+      final history = widget.store.history
+          .where((entry) => !isComicDrama(entry.drama))
+          .toList();
       final sources = watchedSources(history);
       final source = sources.any((site) => site.id == _source) ? _source : '';
       final shown = [
@@ -187,7 +190,8 @@ class _HistoryPageState extends State<HistoryPage> {
     letterKeyboard: widget.store.televisionKeyboard,
     matches: (query) async => {
       for (final entry in widget.store.history)
-        if (matchesWatchTitle(entry, query)) entry.drama.title,
+        if (!isComicDrama(entry.drama) && matchesWatchTitle(entry, query))
+          entry.drama.title,
     }.toList(),
   );
 
@@ -646,8 +650,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     final drama = entry.drama;
     final total = drama.episodes;
-    final long =
-        '看到第 ${entry.episode} ${drama.episodeUnit} / 共 $total ${drama.episodeUnit}';
+    final long = '看到第 ${entry.episode} 集 / 共 $total 集';
     return ProgressPoster(
       drama: drama,
       width: width,
@@ -658,7 +661,7 @@ class _HistoryPageState extends State<HistoryPage> {
           ? '已看完'
           : total > 0 && _fits(context, long, width)
           ? long
-          : '看到第 ${entry.episode} ${drama.episodeUnit}',
+          : '看到第 ${entry.episode} 集',
       tag: SourceSite.byId(drama.source).name,
       selected: selection?.contains(drama.id),
       onTap: selection == null
