@@ -10,13 +10,9 @@ import '../../models.dart';
 import '../../source_modules.dart';
 import '../../zh_script.dart';
 import '../app_scope.dart';
-import '../cover_blur.dart';
 import '../detail/detail_page.dart';
 import '../history/history_page.dart';
-import '../../javbus.dart';
-import '../javbus/javbus_pages.dart';
 import '../search/search_page.dart';
-import '../tmdb/tmdb_pages.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
@@ -32,7 +28,7 @@ import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 import '../widgets/glass.dart';
 
-enum _FollowTab { dramas, actresses, tmdb, tags, library }
+enum _FollowTab { dramas, tags, library }
 
 typedef _View = ({
   List<Drama> follows,
@@ -67,8 +63,6 @@ class _FollowPageState extends State<FollowPage> {
   var _source = '';
   var _filter = '';
   var _section = 0;
-  var _javSubTab = 0; // 日本AV 子 tab：0 番號 1 女優
-  var _tmdbSubTab = 0; // TMDB 子 tab：0 電影 1 劇集 2 動漫 3 演員
   Set<String>? _selection;
   var _syncing = false;
   var _librarySource = '';
@@ -94,11 +88,9 @@ class _FollowPageState extends State<FollowPage> {
       _currentKind != null &&
       !_currentKind!.isFavorites;
 
-  /// 站方收藏 tab 清單：綠色模式下成人源成個 tab 唔出
-  /// （源名都唔洩露），記錄保留。
   List<SourceSite> get _librarySites => [
     for (final site in SourceSite.values)
-      if (site.library && widget.store.recordSourceVisible(site.id)) site,
+      if (site.library) site,
   ];
 
   @override
@@ -136,7 +128,8 @@ class _FollowPageState extends State<FollowPage> {
       _tab = _FollowTab.library;
       _librarySource = sourceId;
       _libraryKindId =
-          SourceSite.byId(sourceId).effectiveLibraryKinds.firstOrNull?.id ?? '';
+          SourceSite.byId(sourceId).effectiveLibraryKinds.firstOrNull?.id ??
+          '';
       _source = '';
       _filter = '';
       _selection = null;
@@ -155,13 +148,11 @@ class _FollowPageState extends State<FollowPage> {
     if (kind != null && !kind.isFavorites) _ensureLive(_librarySource, kind);
   }
 
-  static String _liveKey(String source, String kindId) =>
-      '$source\u0000$kindId';
+  static String _liveKey(String source, String kindId) => '$source\u0000$kindId';
 
   void _ensureLive(String source, LibraryKind kind) {
     final key = _liveKey(source, kind.id);
     if (source.isEmpty ||
-        !widget.store.recordSourceVisible(source) ||
         _liveCache.containsKey(key) ||
         _liveErrors.containsKey(key) ||
         _liveLoading.contains(key)) {
@@ -259,15 +250,6 @@ class _FollowPageState extends State<FollowPage> {
   });
 
   void _open(Drama drama) {
-    // TMDB 收藏入返 TMDB 詳情，唔好跌去模組詳情載入失敗。
-    if (drama.source == 'tmdb' &&
-        openTmdbFavorite(context, widget.store, drama)) {
-      return;
-    }
-    if (drama.source == javbusSourceId) {
-      openJavbusDrama(context, widget.store, drama);
-      return;
-    }
     if (openDramaSearchIfMarked(context, widget.store, drama) != null) return;
     if (widget.store.following(drama.id)?.hasUpdates ?? false) {
       saveSetting(context, () => widget.store.markUpdatesRead(drama.id));
@@ -280,17 +262,7 @@ class _FollowPageState extends State<FollowPage> {
 
   void _openTag(FavoriteTag item) {
     final site = SourceSite.byId(item.source);
-    if (!site.onlineSearch || !widget.store.allowsSource(site.id)) {
-      // 收藏 tag 撳落去冇反應好易以為死掣：講明係站源唔支援
-      // 按標籤搜尋，定係站源而家唔可用（停用／未解鎖／已移除）。
-      final message = !site.onlineSearch
-          ? '「${site.displayName}」不支持按标签搜索，无法打开该收藏标签。'
-          : '「${site.displayName}」当前不可用（可能已停用或未解锁），无法打开该收藏标签。';
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(persist: false, content: Text(zh(message))));
-      return;
-    }
+    if (!site.onlineSearch || !widget.store.allowsSource(site.id)) return;
     openPage<void>(
       context,
       (_) => SearchPage(
@@ -298,7 +270,6 @@ class _FollowPageState extends State<FollowPage> {
         source: site,
         query: item.tag,
         scoped: true,
-        tagSearch: true,
       ),
     );
   }
@@ -353,7 +324,8 @@ class _FollowPageState extends State<FollowPage> {
     final query = rawQuery.trim().toLowerCase();
     if (query.isEmpty) return true;
     final sourceName = SourceSite.byId(item.source).name.toLowerCase();
-    return item.tag.toLowerCase().contains(query) || sourceName.contains(query);
+    return item.tag.toLowerCase().contains(query) ||
+        sourceName.contains(query);
   }
 
   static List<SourceSite> _tagSources(List<FavoriteTag> tags) {
@@ -374,7 +346,11 @@ class _FollowPageState extends State<FollowPage> {
     final wide = form == FormFactor.pad || form == FormFactor.window;
     final body = _section == 0
         ? _followBody(context)
-        : HistoryPage(store: widget.store, root: true, embedded: true);
+        : HistoryPage(
+            store: widget.store,
+            root: true,
+            embedded: true,
+          );
     return PopScope(
       canPop: _selection == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -469,12 +445,7 @@ class _FollowPageState extends State<FollowPage> {
       ),
     );
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        wide ? 24 : 16,
-        wide ? 10 : 6,
-        wide ? 24 : 16,
-        2,
-      ),
+      padding: EdgeInsets.fromLTRB(wide ? 24 : 16, wide ? 10 : 6, wide ? 24 : 16, 2),
       child: wide
           ? Align(
               alignment: Alignment.centerLeft,
@@ -508,51 +479,51 @@ class _FollowPageState extends State<FollowPage> {
                 ),
           child: Material(
             type: MaterialType.transparency,
-            child: InkWell(
-              key: ValueKey('library-$label'),
-              borderRadius: BorderRadius.circular(12),
-              onTap: onTap,
-              child: SizedBox(
-                height: 44,
-                child: Row(
-                  children: [
-                    AnimatedContainer(
-                      duration: Motion.short,
-                      width: 3,
-                      height: 20,
-                      decoration: BoxDecoration(
-                        color: selected ? colors.primary : Colors.transparent,
-                        borderRadius: BorderRadius.circular(2),
+          child: InkWell(
+            key: ValueKey('library-$label'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: SizedBox(
+              height: 44,
+              child: Row(
+                children: [
+                  AnimatedContainer(
+                    duration: Motion.short,
+                    width: 3,
+                    height: 20,
+                    decoration: BoxDecoration(
+                      color: selected ? colors.primary : Colors.transparent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    icon,
+                    size: 18,
+                    color: selected
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      zh(label),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                        color: selected ? colors.primary : colors.onSurface,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      icon,
-                      size: 18,
-                      color: selected
-                          ? colors.primary
-                          : colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        zh(label),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: selected
-                              ? FontWeight.w800
-                              : FontWeight.w500,
-                          color: selected ? colors.primary : colors.onSurface,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
               ),
             ),
+          ),
           ),
         ),
       ),
@@ -605,27 +576,15 @@ class _FollowPageState extends State<FollowPage> {
   Widget _followBody(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.store, _query]),
     builder: (context, _) {
-      // 女優格開緊嗰陣門檻關咗（綠色模式／贊助失效）：跌返追劇格，
-      // 追蹤記錄保留。
-      if (_tab == _FollowTab.actresses && !javbusGateOpen(widget.store)) {
-        _tab = _FollowTab.dramas;
-      }
-      // TMDB 只贊助：門檻關咗跌返追劇格，收藏記錄保留。
-      if (_tab == _FollowTab.tmdb && !widget.store.syncState.sponsored) {
-        _tab = _FollowTab.dramas;
-      }
-      // library tab 開緊嗰陣綠色模式開咗（成人源 tab 消失）：
-      // 跌返追劇格，唔好留喺成人源收藏頁出源名/空狀態提示。
-      if (_tab == _FollowTab.library &&
-          !_librarySites.any((site) => site.id == _librarySource)) {
-        _tab = _FollowTab.dramas;
-      }
-      final follows = widget.store.favorites;
+      // 仓鼠：漫画收藏只在仓鼠漫画书架显示，影视追剧不列。
+      final follows = widget.store.favorites
+          .where((drama) => !isComicDrama(drama))
+          .toList();
       final tags = widget.store.favoriteTags;
       final inLibrary = _tab == _FollowTab.library;
       final sources = _tab == _FollowTab.tags
           ? _tagSources(tags)
-          : inLibrary || _tab == _FollowTab.actresses || _tab == _FollowTab.tmdb
+          : inLibrary
           ? const <SourceSite>[]
           : followedSources(follows);
       final source = sources.any((site) => site.id == _source) ? _source : '';
@@ -633,32 +592,14 @@ class _FollowPageState extends State<FollowPage> {
       // 同步拉入），與本地追劇完全分開；主 tab 照舊顯示本地追劇。
       final shown = inLibrary
           ? [
-              for (final drama in widget.store.librarySiteItems(_librarySource))
+              for (final drama in widget.store.librarySiteItems(
+                _librarySource,
+              ))
                 if (matchesFollowTitle(drama, _query.text)) drama,
-            ]
-          : _tab == _FollowTab.actresses
-          ? [
-              // 日本AV＞番號：收藏作品（javbus 源）。
-              for (final drama in follows)
-                if (drama.source == javbusSourceId &&
-                    matchesFollowTitle(drama, _query.text))
-                  drama,
-            ]
-          : _tab == _FollowTab.tmdb
-          ? [
-              // TMDB＞電影／劇集／動漫：收藏作品（tmdb 源）
-              // 按分類分，唔混入追劇格；演員格行頭像列表。
-              for (final drama in follows)
-                if (drama.source == 'tmdb' &&
-                    _tmdbCategoryOf(drama) == _tmdbSubTab &&
-                    matchesFollowTitle(drama, _query.text))
-                  drama,
             ]
           : [
               for (final drama in follows)
-                if (drama.source != javbusSourceId &&
-                    drama.source != 'tmdb' &&
-                    (source.isEmpty || drama.source == source) &&
+                if ((source.isEmpty || drama.source == source) &&
                     matchesFollowTitle(drama, _query.text) &&
                     _matches(drama))
                   drama,
@@ -693,48 +634,24 @@ class _FollowPageState extends State<FollowPage> {
       ? {for (final item in view.shownTags) item.id}
       : {for (final drama in view.shown) drama.id};
 
-  bool _isEmptyShown(_View view) => switch (_tab) {
-    _FollowTab.tags => view.shownTags.isEmpty,
-    _FollowTab.actresses when _javSubTab == 1 => _shownActressCount == 0,
-    _FollowTab.tmdb when _tmdbSubTab == 3 => _shownTmdbActorCount == 0,
-    _ => view.shown.isEmpty,
-  };
+  bool _isEmptyShown(_View view) =>
+      _tab == _FollowTab.tags ? view.shownTags.isEmpty : view.shown.isEmpty;
 
   Widget _search({FocusNode? focusNode}) => SearchField(
-    hint: switch (_tab) {
-      _FollowTab.tags => '搜索收藏标签',
-      _FollowTab.actresses => _javSubTab == 1 ? '搜索女优' : '搜索番号',
-      _FollowTab.tmdb => _tmdbSubTab == 3 ? '搜索演员' : '搜索作品',
-      _ => '搜索追剧',
-    },
+    hint: _tab == _FollowTab.tags ? '搜索收藏标签' : '搜索追剧',
     controller: _query,
     focusNode: focusNode,
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
-    matches: (query) async => _tab == _FollowTab.actresses
-        ? {
-            for (final follow in widget.store.actressFollows)
-              if (!follow.id.startsWith('tmdb:person:') &&
-                  actressFollowMatches(follow.name, query))
-                follow.name,
-          }.toList()
-        : _tab == _FollowTab.tmdb && _tmdbSubTab == 3
-        ? {
-            for (final follow in widget.store.actressFollows)
-              if (follow.id.startsWith('tmdb:person:') &&
-                  actressFollowMatches(follow.name, query))
-                follow.name,
-          }.toList()
-        : _tab == _FollowTab.tags
+    matches: (query) async => _tab == _FollowTab.tags
         ? {
             for (final item in widget.store.favoriteTags)
               if (_matchesTag(item, query)) item.tag,
           }.toList()
         : {
-            for (final drama
-                in _tab == _FollowTab.library
-                    ? widget.store.librarySiteItems(_librarySource)
-                    : widget.store.favorites)
+            for (final drama in _tab == _FollowTab.library
+                ? widget.store.librarySiteItems(_librarySource)
+                : widget.store.favorites)
               if (matchesFollowTitle(drama, query)) drama.title,
           }.toList(),
   );
@@ -770,13 +687,8 @@ class _FollowPageState extends State<FollowPage> {
   /// 有站源申報 library 能力時顯示手動同步掣（拉取站方帳號收藏入
   /// site list；追劇永遠唔推送去帳號）。
   Widget? _syncButton() {
-    // 綠色模式：同步掣只計可見源；全部係成人源就成個掣唔出，
-    // 同步亦唔會去拉成人源收藏。
     if (!SourceSite.values.any(
-      (site) =>
-          site.library &&
-          site.hasFavoritesKind &&
-          widget.store.recordSourceVisible(site.id),
+      (site) => site.library && site.hasFavoritesKind,
     )) {
       return null;
     }
@@ -796,10 +708,7 @@ class _FollowPageState extends State<FollowPage> {
     String? failure;
     try {
       for (final site in SourceSite.values.where(
-        (site) =>
-            site.library &&
-            site.hasFavoritesKind &&
-            widget.store.recordSourceVisible(site.id),
+        (site) => site.library && site.hasFavoritesKind,
       )) {
         final result = await LibrarySync(repository, widget.store).run(site.id);
         if (result.ok) {
@@ -874,178 +783,47 @@ class _FollowPageState extends State<FollowPage> {
     padding: EdgeInsets.fromLTRB(inset, 2, inset, 8),
     child: HorizontalScrollArrows(
       builder: (context, controller) => SingleChildScrollView(
-        controller: controller,
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          spacing: 8,
-          children: [
+      controller: controller,
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        spacing: 8,
+        children: [
+          FocusRing(
+            radius: 999,
+            child: GlassChip(
+              key: const ValueKey('follow-tab-dramas'),
+              label: zh('追剧'),
+              badge: view.follows.isEmpty ? null : '${view.follows.length}',
+              selected: _tab == _FollowTab.dramas,
+              onTap: () => _switchTab(_FollowTab.dramas),
+            ),
+          ),
+          FocusRing(
+            radius: 999,
+            child: GlassChip(
+              key: const ValueKey('follow-tab-tags'),
+              label: zh('收藏标签'),
+              badge: view.tags.isEmpty ? null : '${view.tags.length}',
+              selected: _tab == _FollowTab.tags,
+              onTap: () => _switchTab(_FollowTab.tags),
+            ),
+          ),
+          for (final site in _librarySites)
             FocusRing(
               radius: 999,
               child: GlassChip(
-                key: const ValueKey('follow-tab-dramas'),
-                label: zh('追剧'),
-                badge: _dramaFollowCount == 0 ? null : '$_dramaFollowCount',
-                selected: _tab == _FollowTab.dramas,
-                onTap: () => _switchTab(_FollowTab.dramas),
+                key: ValueKey('follow-tab-library-${site.id}'),
+                label: zh('${site.displayName} 收藏'),
+                selected:
+                    _tab == _FollowTab.library && _librarySource == site.id,
+                onTap: () => _switchLibraryTab(site.id),
               ),
             ),
-            if (javbusGateOpen(widget.store))
-              FocusRing(
-                radius: 999,
-                child: GlassChip(
-                  key: const ValueKey('follow-tab-actresses'),
-                  label: zh('日本AV'),
-                  badge:
-                      (_javActressFollowCount +
-                              widget.store.favorites
-                                  .where((d) => d.source == javbusSourceId)
-                                  .length) ==
-                          0
-                      ? null
-                      : '${_javActressFollowCount + widget.store.favorites.where((d) => d.source == javbusSourceId).length}',
-                  selected: _tab == _FollowTab.actresses,
-                  onTap: () => _switchTab(_FollowTab.actresses),
-                ),
-              ),
-            if (widget.store.syncState.sponsored)
-              FocusRing(
-                radius: 999,
-                child: GlassChip(
-                  key: const ValueKey('follow-tab-tmdb'),
-                  label: zh('TMDB'),
-                  badge: _tmdbFollowCount == 0 ? null : '$_tmdbFollowCount',
-                  selected: _tab == _FollowTab.tmdb,
-                  onTap: () => _switchTab(_FollowTab.tmdb),
-                ),
-              ),
-            FocusRing(
-              radius: 999,
-              child: GlassChip(
-                key: const ValueKey('follow-tab-tags'),
-                label: zh('收藏标签'),
-                badge: view.tags.isEmpty ? null : '${view.tags.length}',
-                selected: _tab == _FollowTab.tags,
-                onTap: () => _switchTab(_FollowTab.tags),
-              ),
-            ),
-            for (final site in _librarySites)
-              FocusRing(
-                radius: 999,
-                child: GlassChip(
-                  key: ValueKey('follow-tab-library-${site.id}'),
-                  label: zh('${site.displayName} 收藏'),
-                  selected:
-                      _tab == _FollowTab.library && _librarySource == site.id,
-                  onTap: () => _switchLibraryTab(site.id),
-                ),
-              ),
-          ],
-        ),
+        ],
+      ),
       ),
     ),
   );
-
-  Widget _javSubTabSwitch({required double inset}) => Padding(
-    padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
-    child: Row(
-      spacing: 8,
-      children: [
-        for (final (index, label) in [(0, '番号'), (1, '女优')])
-          FocusRing(
-            radius: 999,
-            child: GlassChip(
-              key: ValueKey('follow-jav-subtab-$index'),
-              label: zh(label),
-              selected: _javSubTab == index,
-              onTap: () => setState(() => _javSubTab = index),
-            ),
-          ),
-      ],
-    ),
-  );
-
-  /// TMDB 收藏分類：0 電影 1 劇集 2 動漫。動漫靠收藏時
-  /// 記低嘅 category（genre 16）；舊收藏冇記就跟 id 嘅
-  /// movie／tv 入電影／劇集。
-  static int _tmdbCategoryOf(Drama drama) {
-    if (drama.category == '动漫' || drama.category == '動漫') return 2;
-    if (drama.id.startsWith('tmdb:tv:') || drama.category == '剧集') return 1;
-    return 0;
-  }
-
-  Widget _tmdbSubTabSwitch({required double inset}) => Padding(
-    padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
-    child: Row(
-      spacing: 8,
-      children: [
-        for (final (index, label) in [
-          (0, '电影'),
-          (1, '剧集'),
-          (2, '动漫'),
-          (3, '演员'),
-        ])
-          FocusRing(
-            radius: 999,
-            child: GlassChip(
-              key: ValueKey('follow-tmdb-subtab-$index'),
-              label: zh(label),
-              selected: _tmdbSubTab == index,
-              onTap: () => setState(() => _tmdbSubTab = index),
-            ),
-          ),
-      ],
-    ),
-  );
-
-  /// 追劇格計數：日本AV／TMDB 收藏入返自己格，唔重複計。
-  int get _dramaFollowCount => widget.store.favorites
-      .where((d) => d.source != javbusSourceId && d.source != 'tmdb')
-      .length;
-
-  /// TMDB 追蹤總數：收藏作品＋追蹤演員（tmdb:person: 前綴），
-  /// 唔入日本AV計數／清單，入追劇頁 TMDB 格。
-  int get _tmdbActorFollowCount => widget.store.actressFollows
-      .where((follow) => follow.id.startsWith('tmdb:person:'))
-      .length;
-
-  int get _tmdbFollowCount =>
-      _tmdbActorFollowCount +
-      widget.store.favorites.where((d) => d.source == 'tmdb').length;
-
-  int get _shownTmdbActorCount => widget.store.actressFollows
-      .where(
-        (follow) =>
-            follow.id.startsWith('tmdb:person:') &&
-            actressFollowMatches(follow.name, _query.text),
-      )
-      .length;
-
-  /// 日本AV女優追蹤數：TMDB 演員追蹤（tmdb:person: 前綴）
-  /// 唔入日本AV計數／清單，嗰邊喺 TMDB 格睇。
-  int get _javActressFollowCount => widget.store.actressFollows
-      .where((follow) => !follow.id.startsWith('tmdb:person:'))
-      .length;
-
-  int get _shownActressCount => widget.store.actressFollows
-      .where(
-        (follow) =>
-            !follow.id.startsWith('tmdb:person:') &&
-            actressFollowMatches(follow.name, _query.text),
-      )
-      .length;
-
-  /// 各格大標題跟返自己格名：追劇／女優／收藏標籤／模組收藏，
-  /// 數量跟搜尋過濾後嘅顯示數（同追劇格一致）。
-  String _headerTitle(_View view, {bool wide = false}) => switch (_tab) {
-    _FollowTab.dramas =>
-      wide ? '我的追剧 · ${view.shown.length}' : '追剧 · ${view.shown.length}',
-    _FollowTab.actresses =>
-      '日本AV · ${_javSubTab == 1 ? _shownActressCount : view.shown.length}',
-    _FollowTab.tmdb =>
-      'TMDB · ${_tmdbSubTab == 3 ? _shownTmdbActorCount : view.shown.length}',
-    _FollowTab.tags => '收藏标签 · ${view.shownTags.length}',
-    _FollowTab.library => _libraryTitle(view),
-  };
 
   String _libraryTitle(_View view) {
     final name = SourceSite.byId(_librarySource).name;
@@ -1077,7 +855,8 @@ class _FollowPageState extends State<FollowPage> {
         ],
         selected: {_currentKind?.id ?? kinds.first.id},
         showSelectedIcon: false,
-        onSelectionChanged: (selection) => _switchLibraryKind(selection.first),
+        onSelectionChanged: (selection) =>
+            _switchLibraryKind(selection.first),
       ),
     );
   }
@@ -1115,6 +894,7 @@ class _FollowPageState extends State<FollowPage> {
         '有更新',
         badge: () {
           final n = widget.store.follows
+              .where((d) => !isComicDrama(d))
               .where((d) => widget.store.following(d.id)?.hasUpdates ?? false)
               .length;
           return n > 0 ? '$n' : null;
@@ -1141,8 +921,7 @@ class _FollowPageState extends State<FollowPage> {
     if (view.sources.length < 2) return null;
     final chips = [
       _sourceChip('', '全部', view),
-      for (final site in view.sources)
-        _sourceChip(site.id, site.displayName, view),
+      for (final site in view.sources) _sourceChip(site.id, site.displayName, view),
     ];
     if (scroll) {
       return HorizontalScrollArrows(
@@ -1178,12 +957,14 @@ class _FollowPageState extends State<FollowPage> {
               child: selection == null
                   ? PageHeader(
                       key: const ValueKey(false),
-                      title: _headerTitle(view),
+                      title: _tab == _FollowTab.dramas
+                          ? '追剧 · ${view.shown.length}'
+                          : _tab == _FollowTab.library
+                          ? _libraryTitle(view)
+                          : '追剧',
                       actions: [
                         ?_syncButton(),
-                        if (_tab != _FollowTab.library &&
-                            _tab != _FollowTab.actresses &&
-                            _tab != _FollowTab.tmdb)
+                        if (_tab != _FollowTab.library)
                           _editButtonFor(view, icon: false),
                       ],
                     )
@@ -1196,15 +977,13 @@ class _FollowPageState extends State<FollowPage> {
                       ],
                     ),
             ),
+            _tabSwitch(view, inset: 16),
+            if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 16),
             if (!_inLiveKind)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                 child: _search(),
               ),
-            _tabSwitch(view, inset: 16),
-            if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 16),
-            if (_tab == _FollowTab.tmdb) _tmdbSubTabSwitch(inset: 16),
-            if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 16),
             if (_tab == _FollowTab.dramas)
               _filterChips(inset: 16, scroll: true),
             ?_sources(view, inset: 16, scroll: true),
@@ -1250,7 +1029,11 @@ class _FollowPageState extends State<FollowPage> {
                             children: [
                               Expanded(
                                 child: _title(
-                                  _headerTitle(view, wide: true),
+                                  _tab == _FollowTab.dramas
+                                      ? '我的追剧 · ${view.shown.length}'
+                                      : _tab == _FollowTab.library
+                                      ? _libraryTitle(view)
+                                      : '追剧',
                                   24,
                                 ),
                               ),
@@ -1263,10 +1046,7 @@ class _FollowPageState extends State<FollowPage> {
                                   child: _search(),
                                 ),
                               ?_syncButton(),
-                              if (_tab != _FollowTab.library &&
-                                  _tab != _FollowTab.actresses &&
-                                  _tab != _FollowTab.tmdb)
-                                _editButtonFor(view),
+                              if (_tab != _FollowTab.library) _editButtonFor(view),
                             ],
                           ),
                         )
@@ -1293,10 +1073,9 @@ class _FollowPageState extends State<FollowPage> {
             ),
           ),
           _tabSwitch(view, inset: 24),
-          if (_tab == _FollowTab.actresses) _javSubTabSwitch(inset: 24),
-          if (_tab == _FollowTab.tmdb) _tmdbSubTabSwitch(inset: 24),
           if (_tab == _FollowTab.library) _libraryKindSwitch(inset: 24),
-          if (_tab == _FollowTab.dramas) _filterChips(inset: 24),
+          if (_tab == _FollowTab.dramas)
+            _filterChips(inset: 24),
           ?_sources(view, inset: 24),
         ],
       ),
@@ -1327,10 +1106,6 @@ class _FollowPageState extends State<FollowPage> {
           top: 14,
           header: [
             _tabSwitch(view, inset: televisionInset),
-            if (_tab == _FollowTab.actresses)
-              _javSubTabSwitch(inset: televisionInset),
-            if (_tab == _FollowTab.tmdb)
-              _tmdbSubTabSwitch(inset: televisionInset),
             if (_tab == _FollowTab.library)
               _libraryKindSwitch(inset: televisionInset),
             if (view.follows.isNotEmpty ||
@@ -1362,10 +1137,7 @@ class _FollowPageState extends State<FollowPage> {
                                 ),
                               const Spacer(),
                               ?_syncButton(),
-                              if (_tab != _FollowTab.library &&
-                                  _tab != _FollowTab.actresses &&
-                                  _tab != _FollowTab.tmdb)
-                                _editButtonFor(view),
+                              if (_tab != _FollowTab.library) _editButtonFor(view),
                             ]
                           : [
                               Expanded(
@@ -1380,7 +1152,8 @@ class _FollowPageState extends State<FollowPage> {
                   ),
                 ),
               ),
-            if (_tab == _FollowTab.dramas) _filterChips(inset: televisionInset),
+            if (_tab == _FollowTab.dramas)
+              _filterChips(inset: televisionInset),
             ?_sources(view, inset: televisionInset),
           ],
         ),
@@ -1511,47 +1284,6 @@ class _FollowPageState extends State<FollowPage> {
     double top = 0,
     required List<Widget> header,
   }) {
-    if (_tab == _FollowTab.actresses && _javSubTab == 1) {
-      // 女優格同其他格同一套 header（大標題＋chips＋搜尋框），
-      // 下面先係頭像列表；搜尋關鍵字過濾列表。
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: top),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: header,
-            ),
-          ),
-          Expanded(
-            child: JavbusFollowList(
-              store: widget.store,
-              query: _query.text,
-              inset: inset,
-            ),
-          ),
-        ],
-      );
-    }
-    if (_tab == _FollowTab.tmdb && _tmdbSubTab == 3) {
-      // TMDB 演員格同日本AV女優格同一套 header，下面頭像列表。
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: top),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: header,
-            ),
-          ),
-          Expanded(
-            child: TmdbFollowList(store: widget.store, query: _query.text),
-          ),
-        ],
-      );
-    }
     if (_tab == _FollowTab.library) {
       final kind = _currentKind;
       if (kind != null && !kind.isFavorites) {
@@ -1734,9 +1466,8 @@ class _FollowPageState extends State<FollowPage> {
                             drama,
                             tile,
                             view.selection,
-                            focusNode: drama == first
-                                ? widget.entryFocus
-                                : null,
+                            focusNode:
+                                drama == first ? widget.entryFocus : null,
                           ),
                         ),
                       );
@@ -1785,35 +1516,18 @@ class _FollowPageState extends State<FollowPage> {
         ),
       );
     }
-    if (_tab == _FollowTab.tmdb) {
-      final searching = _query.text.trim().isNotEmpty;
-      return StatusView(
-        key: ValueKey(('tmdb-works-empty', searching)),
-        title: searching
-            ? '没有匹配的作品'
-            : '还没有收藏${const ['电影', '剧集', '动漫'][_tmdbSubTab.clamp(0, 2)]}',
-        message: searching ? null : '在 TMDB 详情页按「收藏」即可加入。',
-        icon: searching
-            ? Icons.search_off_rounded
-            : Icons.bookmark_border_rounded,
-      );
-    }
-    // 追劇格空狀態只睇追劇格自己嘅記錄（日本AV/TMDB 入自己格、
-    // 成人記錄綠色下已喺 store 層隱藏）：全成人時同真冇記錄
-    // 完全一樣，唔寫已隱藏數量，missing hint 亦已喺 store 閘走。
-    final tabEmpty = _tab == _FollowTab.actresses
-        ? !view.follows.any((drama) => drama.source == javbusSourceId)
-        : _dramaFollowCount == 0;
     return StatusView(
-      key: ValueKey(tabEmpty),
-      title: tabEmpty ? '还没有追剧' : '没有匹配的追剧',
-      message: tabEmpty && _tab == _FollowTab.dramas
+      key: ValueKey(view.follows.isEmpty),
+      title: view.follows.isEmpty ? '还没有追剧' : '没有匹配的追剧',
+      message: view.follows.isEmpty
           ? missingSourceHint(
               widget.store.missingSourceRecords().follows,
               '部追剧',
             )
           : null,
-      icon: tabEmpty ? Icons.bookmark_border_rounded : Icons.search_off_rounded,
+      icon: view.follows.isEmpty
+          ? Icons.bookmark_border_rounded
+          : Icons.search_off_rounded,
     );
   }
 
@@ -2019,8 +1733,6 @@ class _FollowPageState extends State<FollowPage> {
                   drama: drama,
                   radius: width / 2,
                   details: false,
-                  placeholder: InitialAvatar(name: drama.title, fontSize: 28),
-                  retryable: false,
                 ),
               ),
             ),
@@ -2064,56 +1776,33 @@ class _FollowPageState extends State<FollowPage> {
     final watch = widget.store.watched(drama.id);
     final state = widget.store.following(drama.id);
     final total = drama.episodes;
-    final isTmdb = drama.source == 'tmdb';
     final String caption;
-    if (isTmdb) {
-      // TMDB 卡跟 TMDB tab 一致：分類／評分，唔出假「未观看」。
-      caption = tmdbFollowCaption(drama);
-    } else if (watch == null) {
-      caption = total > 0
-          ? zh('未观看 · 共 $total ${drama.episodeUnit}')
-          : zh('未观看');
+    if (watch == null) {
+      caption = total > 0 ? zh('未观看 · 共 $total 集') : zh('未观看');
     } else if (total > 0 && watch.episode >= total && watch.finished) {
       caption = zh('已看完');
     } else {
-      final long = zh(
-        '看到第 ${watch.episode} ${drama.episodeUnit} / 共 $total ${drama.episodeUnit}',
-      );
+      final long = zh('看到第 ${watch.episode} 集 / 共 $total 集');
       caption = total > 0 && _fits(context, long, width)
           ? long
-          : zh('看到第 ${watch.episode} ${drama.episodeUnit}');
+          : zh('看到第 ${watch.episode} 集');
     }
-    final poster = ProgressPoster(
+    return ProgressPoster(
       drama: drama,
       width: width,
       coverAspect: widget.store.coverCardAspect,
       focusNode: focusNode,
-      progress: isTmdb
-          ? null
-          : watch != null && total > 0
-          ? watch.episode / total
-          : 0,
+      progress: watch != null && total > 0 ? watch.episode / total : 0,
       caption: caption,
-      // TMDB 唔入 SourceSite，byId fallback 會出細楷 'tmdb'。
-      tag: isTmdb ? 'TMDB' : SourceSite.byId(drama.source).name,
-      badge: !isTmdb && state != null && state.hasUpdates
-          ? zh('${state.newEpisodes} ${drama.episodeUnit}更新')
+      tag: SourceSite.byId(drama.source).name,
+      badge: state != null && state.hasUpdates
+          ? zh('${state.newEpisodes} 集更新')
           : null,
       selected: selection?.contains(drama.id),
       onTap: selection == null ? () => _open(drama) : () => _toggle(drama.id),
       onMore: selection == null
           ? () => setState(() => _selection = {drama.id})
           : null,
-    );
-    if (!isTmdb) return poster;
-    // TMDB tab 眼仔模糊開咗，追劇 TMDB 卡跟住模糊，唔好
-    // 一邊模糊一邊清。開關喺 TMDB tab，呢度淨跟設定。
-    return CoverBlurScope(
-      mode: CoverBlur.all,
-      enabled: widget.store.blurAdultCoversFor('tmdb'),
-      everywhere: true,
-      onToggle: () {},
-      child: poster,
     );
   }
 
