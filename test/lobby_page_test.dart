@@ -9,7 +9,7 @@ void main() {
   testWidgets('大厅显示五大类五张封面卡片', (tester) async {
     var openedVideo = false;
     await tester.pumpWidget(
-      MaterialApp(home: LobbyPage(onOpenVideo: () => openedVideo = true, onOpenComic: () {})),
+      MaterialApp(home: LobbyPage(onOpenVideo: () => openedVideo = true, onOpenComic: () {}, onOpenMusic: () {})),
     );
 
     for (final title in ['仓鼠影视', '仓鼠漫画', '仓鼠音乐', '仓鼠小说', '仓鼠直播']) {
@@ -36,11 +36,27 @@ void main() {
         home: LobbyPage(
           onOpenVideo: () {},
           onOpenComic: () => openedComic = true,
+          onOpenMusic: () {},
         ),
       ),
     );
 
     await tester.tap(find.byKey(const ValueKey('lobby-comic')));
     expect(openedComic, isTrue);
+  });
+  testWidgets('音乐卡触发进入音乐子软件回调', (tester) async {
+    var openedMusic = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LobbyPage(
+          onOpenVideo: () {},
+          onOpenComic: () {},
+          onOpenMusic: () => openedMusic = true,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('lobby-music')));
+    expect(openedMusic, isTrue);
   });
 }
