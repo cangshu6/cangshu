@@ -10,11 +10,9 @@ import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
 import '../../follow_updater.dart';
-import '../../javbus.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../store_gate.dart';
-import '../../tmdb.dart';
 import '../../zh_script.dart';
 import '../../background_verifier.dart';
 import '../app_scope.dart';
@@ -23,8 +21,6 @@ import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../../live/live_page.dart';
 import '../../live/live_sources.dart';
-import '../javbus/javbus_pages.dart';
-import '../tmdb/tmdb_pages.dart';
 import '../mine/mine_page.dart';
 import '../../maccms_sources.dart';
 import '../trial_prompts.dart';
@@ -47,10 +43,6 @@ enum AppTab {
   maccms('影视库', Icons.video_library_outlined, Icons.video_library_rounded),
   live('直播', Icons.live_tv_outlined, Icons.live_tv_rounded),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
-  // 日本AV：JavBus 內建源專用 tab，只贊助（試用唔計）＋
-  // 非綠色模式先見，見 _tabs 把關。
-  tmdb('TMDB', Icons.movie_outlined, Icons.movie_rounded),
-  javbus('日本AV', Icons.local_movies_outlined, Icons.local_movies_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
   const AppTab(this.label, this.icon, this.selectedIcon);
@@ -58,33 +50,6 @@ enum AppTab {
   final IconData icon;
   final IconData selectedIcon;
 }
-
-/// 導覽高亮邊個 tab：當前 tab 喺導覽列就高亮佢；收納 tab 由
-/// 「我的」打開、唔喺導覽列嗰陣高亮「我的」。手機底欄、側欄、
-/// TV 頂欄共用，唔好一邊有高亮一邊冇。
-AppTab highlightedShellTab(List<AppTab> tabs, AppTab current) =>
-    tabs.contains(current) ? current : AppTab.mine;
-
-/// Ctrl/Cmd+數字切 tab：數字跟導覽列顯示次序（用戶拖拉排序後
-/// 照跟），唔係固定 enum 次序；超出顯示範圍回 null（唔食鍵）。
-/// 收納／不可用 tab 唔喺 [tabs] 入面，自然唔會切去死掣。
-AppTab? shellTabForDigit(List<AppTab> tabs, int digit) =>
-    digit >= 1 && digit <= tabs.length ? tabs[digit - 1] : null;
-
-/// 收納 tab 由「我的」打開可唔可以切入：一般要本身可用；直播
-/// 例外——「我的」直播入口永遠顯示（探測未有內容都出），直播頁
-/// 本身有「暂无可用的直播源」空狀態，唔俾切入就係死掣。
-bool canOpenStowedShellTab(AppTab tab, {required bool available}) =>
-    available || tab == AppTab.live;
-
-/// 當前 tab 要唔要兜底返發現：唔喺導覽列而且變不可用先兜底
-/// （例如綠色模式收起日本AV）。直播例外：探測結果一時變冇內容
-/// 唔好將使用中嘅直播頁踢走，頁面空狀態會交代。
-bool shellTabNeedsFallback(
-  AppTab tab, {
-  required bool inBar,
-  required bool available,
-}) => !inBar && !available && tab != AppTab.live;
 
 Future<T?> openPage<T>(BuildContext context, WidgetBuilder builder) =>
     Navigator.of(
@@ -185,11 +150,7 @@ class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
 /// 內容可模糊）；各分頁嘅捲動列表要將呢個值加到底部 padding，最後一項
 /// 先可以完整捲到列上方唔俾遮住。桌面／電視冇浮動列，值為 0。
 class ShellBottomInset extends InheritedWidget {
-  const ShellBottomInset({
-    super.key,
-    required this.inset,
-    required super.child,
-  });
+  const ShellBottomInset({super.key, required this.inset, required super.child});
 
   final double inset;
 
@@ -220,8 +181,13 @@ class HideOnScroll extends StatelessWidget {
 }
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.store});
+  const AppShell({super.key, required this.store, this.onBackToLobby});
   final LocalStore store;
+
+  /// 四合一大厅模式：非空时，在影视根页按返回（或「我的」页的
+  /// 「返回大厅」入口）调用它回到大厅，代替原来的双击退出。
+  /// 为空时行为与原来完全一致（影视作为独立软件运行）。
+  final VoidCallback? onBackToLobby;
 
   @override
   State<AppShell> createState() => AppShellState();
@@ -299,7 +265,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       }
       // 試用提示（開 app 時）：到期 / 剩 1 日各只彈一次。
       unawaited(_checkTrialPromptsAtStartup(context));
-      unawaited(maybeCheckActressUpdates(context, widget.store));
       // 背景自動驗證（+210，第 9 項按需為主）：呢度只建立實例、掛
       // 好守衛，唔喺冷啟動逐個驗晒全部模組；按需驗證喺開模組嗰陣
       // 行，403 補驗經 BackgroundVerifier.requestVerify 入隊。
@@ -347,9 +312,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
             label: zh('去驗證'),
             onPressed: () {
               if (!mounted) return;
-              unawaited(
-                openPage<void>(context, (_) => AuthHubPage(store: store)),
-              );
+              unawaited(openPage<void>(
+                context,
+                (_) => AuthHubPage(store: store),
+              ));
             },
           ),
         ),
@@ -367,13 +333,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ..appRepository = AppScope.of(context).repository;
     final sources = LiveSource.visibleAll(!widget.store.showAdultContent);
     _liveSourcesKey = sources.map((source) => source.id).join(',');
-    // 綠色模式只計可見直播收藏，成人收藏唔可以令直播分頁
-    // 無內容都顯示。
-    var available = liveStoreFor(widget.store).favourites.any(
-      (channel) =>
-          widget.store.showAdultContent ||
-          LiveSource.isGreenVisibleSource(channel.source),
-    );
+    var available = liveStoreFor(widget.store).favourites.isNotEmpty;
     if (!available) {
       available = await repository.hasAnyContent(sources);
     }
@@ -388,9 +348,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _onStoreChanged() {
     // 可見直播源清單變咗（裝/刪直播模組、切換成人內容開關）
     // 就重新探測，直播分頁即時跟返。
-    final liveKey = LiveSource.visibleAll(
-      !widget.store.showAdultContent,
-    ).map((source) => source.id).join(',');
+    final liveKey = LiveSource.visibleAll(!widget.store.showAdultContent)
+        .map((source) => source.id)
+        .join(',');
     if (liveKey != _liveSourcesKey) unawaited(_probeLive());
     final paired = widget.store.syncState.paired;
     // 影視庫清單快取更新（開 app/登入 fetch 完成）都要重建，
@@ -423,12 +383,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (engine == null || !mounted) return;
     if (engine.consumeUpdateRequired()) {
       unawaited(checkUpdateManually(context));
-    }
-    final moduleFailure = engine.consumeModuleSyncFailure();
-    if (moduleFailure.isNotEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(moduleFailure)));
     }
   }
 
@@ -476,19 +430,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
     if (focusedTextField() != null) return KeyEventResult.ignored;
-    final digit = switch (key) {
-      LogicalKeyboardKey.digit1 => 1,
-      LogicalKeyboardKey.digit2 => 2,
-      LogicalKeyboardKey.digit3 => 3,
-      LogicalKeyboardKey.digit4 => 4,
-      LogicalKeyboardKey.digit5 => 5,
-      LogicalKeyboardKey.digit6 => 6,
-      LogicalKeyboardKey.digit7 => 7,
-      _ => 0,
+    final tabIndex = switch (key) {
+      LogicalKeyboardKey.digit1 => 0,
+      LogicalKeyboardKey.digit2 => 1,
+      LogicalKeyboardKey.digit3 => 2,
+      LogicalKeyboardKey.digit4 => 3,
+      LogicalKeyboardKey.digit5 => 4,
+      _ => -1,
     };
-    final tab = shellTabForDigit(_tabs, digit);
-    if (tab != null) {
-      _tap(tab);
+    if (tabIndex >= 0 && tabIndex < AppTab.values.length) {
+      _tap(AppTab.values[tabIndex]);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -544,81 +495,15 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 直播源全部冇內容時直播分頁都唔顯示。
   /// IndexedStack 仍按 AppTab.values 全數掛載（index 對齊），
   /// 呢度只影響導覽列同 build 入面嘅 _tab 兜底。
-  bool _tabAvailable(AppTab tab) => switch (tab) {
-    AppTab.explore || AppTab.mine => true,
-    // 綠色模式下全部影視庫源都係限制級被剔走時，成個 tab
-    // 冇源可用，收起唔好出空死頁（同直播冇內容收起一致）。
-    AppTab.maccms =>
-      widget.store.syncState.paired &&
-          macCmsVisibleSourceIds(widget.store).isNotEmpty,
-    AppTab.live => _liveAvailable,
-    AppTab.follow => true,
-    AppTab.tmdb => tmdbVisible(sponsored: widget.store.syncState.sponsored),
-    AppTab.javbus => javbusGateOpen(widget.store),
-  };
-
-  StowableTab? _stowable(AppTab tab) => switch (tab) {
-    AppTab.maccms => StowableTab.maccms,
-    AppTab.live => StowableTab.live,
-    AppTab.follow => StowableTab.follow,
-    AppTab.tmdb => StowableTab.tmdb,
-    AppTab.javbus => StowableTab.javbus,
-    AppTab.explore || AppTab.mine => null,
-  };
-
   List<AppTab> get _tabs => [
-    // fix25 第 15 樣：跟用戶拖拉排序嘅持久次序出。
-    for (final tab in [
-      for (final name in widget.store.tabOrder)
-        AppTab.values.firstWhere((tab) => tab.name == name),
-    ])
-      if (tabInBar(
-        available: _tabAvailable(tab),
-        showInBar: switch (_stowable(tab)) {
-          final stowable? => widget.store.tabBarShown(stowable),
-          null => true,
-        },
-      ))
-        tab,
+    for (final tab in AppTab.values)
+      if (tab != AppTab.maccms || widget.store.syncState.paired)
+        if (tab != AppTab.live || _liveAvailable) tab,
   ];
 
-  /// 拖拉排序：可見 tab 新次序寫返全域 settings（同步），
-  /// 隱藏/收納 tab 保留原本相對位置，唔會唔見。
-  void _reorderTabs(int oldIndex, int newIndex) {
-    final visible = _tabs;
-    if (oldIndex < 0 ||
-        oldIndex >= visible.length ||
-        newIndex < 0 ||
-        newIndex >= visible.length ||
-        oldIndex == newIndex) {
-      return;
-    }
-    final reordered = [...visible];
-    reordered.insert(newIndex, reordered.removeAt(oldIndex));
-    final visibleNames = visible.map((tab) => tab.name).toSet();
-    var next = 0;
-    final full = [
-      for (final name in widget.store.tabOrder)
-        visibleNames.contains(name) ? reordered[next++].name : name,
-    ];
-    unawaited(widget.store.setTabOrder(full).catchError((Object _) {}));
-  }
-
-  void _select(AppTab tab, {bool stowed = false}) {
-    // 收納 tab 由「我的」打開：唔喺底部 bar 都要切到嗰頁，
-    // 底部 bar／側欄照顯示，用戶撳其他 tab 就出得返，唔會卡死。
-    if (!_tabs.contains(tab) &&
-        !(stowed &&
-            canOpenStowedShellTab(tab, available: _tabAvailable(tab)) &&
-            _stowable(tab) != null)) {
-      return;
-    }
-    // 切去第二個 tab 就取消雙擊返回退出窗口：窗口只屬於撳返回
-    // 嗰陣嘅發現頁，跨 tab 返嚟唔可以唔警告直接退出。
-    if (tab != _tab) {
-      _exitWindow?.cancel();
-      _exitWindow = null;
-    }
+  void _select(AppTab tab) {
+    if (tab == AppTab.maccms && !widget.store.syncState.paired) return;
+    if (tab == AppTab.live && !_liveAvailable) return;
     _barsShown.value = true;
     setState(() => _tab = tab);
     if (tab == AppTab.explore) _explore.currentState?.ensureCategories();
@@ -669,14 +554,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (tab != _tab) return _select(tab);
     final navigator = _navigator;
     if (navigator != null && navigator.canPop()) {
-      // 逐頁 maybePop 返根頁：popUntil 會繞過 PopScope（鎖定／
-      // 全屏播放頁俾側欄重撳直接彈走）；被否決就停，唔好硬彈。
-      unawaited(() async {
-        while (navigator.canPop()) {
-          if (!await navigator.maybePop()) break;
-        }
-      }());
-      return;
+      return navigator.popUntil((route) => route.isFirst);
     }
     if (tab == AppTab.explore) return _explore.currentState?.reselect();
     for (final position in _tabScrolls[tab.index].positions) {
@@ -718,21 +596,21 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Future<void> _back() async {
     final navigator = _navigator;
-    if (navigator != null && navigator.canPop()) {
-      // maybePop 被 PopScope 否決（全屏先退全屏／鎖定唔俾走）：
-      // 停喺原地，唔好照切去發現／我的，否則一次返回做兩樣嘢。
-      await navigator.maybePop();
-      return;
-    }
+    if (navigator != null && await navigator.maybePop()) return;
     if (!mounted) return;
     final television = AppScope.of(context).television;
     if (_tab == AppTab.explore && (!television || _headerFocused)) {
-      _armExit();
+      // 大厅模式：影视根页返回直接回大厅；否则维持双击退出。
+      final onBackToLobby = widget.onBackToLobby;
+      if (onBackToLobby != null) {
+        onBackToLobby();
+      } else {
+        _armExit();
+      }
       return;
     }
     if (_tab == AppTab.explore) _explore.currentState?.refresh();
-    // 收納 tab 冇得 pop 嗰陣返回「我的」（入嚟嗰度），唔係跳去發現。
-    _select(_tabs.contains(_tab) ? AppTab.explore : AppTab.mine);
+    _select(AppTab.explore);
     if (television) _tabFocus.first.requestFocus();
   }
 
@@ -752,26 +630,18 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
-    // 未登入唔掛載影視庫頁：IndexedStack 全掛載之下 ExplorePage
-    // 一建構就載分類／列表，未登入都背景打 MacCMS 源；登入後
-    // 先掛載載入（同日本AV gate 唔過唔建構內容頁一致）。
-    AppTab.maccms =>
-      widget.store.syncState.paired
-          ? ExplorePage(
-              key: _maccms,
-              store: widget.store,
-              sourceScope: macCmsVisibleSourceIds(widget.store),
-              scopeKey: macCmsScopeKey,
-            )
-          : const Scaffold(body: SizedBox.shrink()),
+    AppTab.maccms => ExplorePage(
+      key: _maccms,
+      store: widget.store,
+      sourceScope: macCmsVisibleSourceIds(widget.store),
+      scopeKey: macCmsScopeKey,
+    ),
     AppTab.live => LiveTabPage(store: widget.store),
     AppTab.follow => FollowPage(
       store: widget.store,
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
-    AppTab.tmdb => TmdbPage(store: widget.store),
-    AppTab.javbus => JavbusPage(store: widget.store),
     AppTab.mine => MinePage(
       store: widget.store,
       downloads: _downloads!,
@@ -779,25 +649,12 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       merges: _merges!,
       entryFocus: _mineEntry,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
-      onOpenTab: (tab) => _select(tab, stowed: true),
+      onBackToLobby: widget.onBackToLobby,
     ),
   };
 
   @override
   Widget build(BuildContext context) {
-    // 當前 tab 被收納／變不可用（例如關綠色模式收起日本AV）：
-    // 先兜底返發現，先至建 IndexedStack，唔好 stack 同導覽列
-    // 顯示唔同 tab。
-    final tabs = _tabs;
-    // 收納 tab 由「我的」打開時唔喺 bar 入面但仍可用，唔好兜底走；
-    // 變不可用（例如綠色模式收起日本AV）先返發現。
-    if (shellTabNeedsFallback(
-      _tab,
-      inBar: tabs.contains(_tab),
-      available: _tabAvailable(_tab),
-    )) {
-      _tab = AppTab.explore;
-    }
     final stack = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
@@ -813,18 +670,18 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 tab: tab,
                 visible: tab == _tab,
                 child: Navigator(
-                  key: _navigators[tab.index],
-                  routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
-                  routeDirectionalTraversalEdgeBehavior:
-                      TraversalEdgeBehavior.parentScope,
-                  onGenerateInitialRoutes: (_, _) => [
-                    MaterialPageRoute<void>(
-                      builder: (_) => PrimaryScrollController(
-                        controller: _tabScrolls[tab.index],
-                        child: _root(tab),
-                      ),
+                key: _navigators[tab.index],
+                routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
+                routeDirectionalTraversalEdgeBehavior:
+                    TraversalEdgeBehavior.parentScope,
+                onGenerateInitialRoutes: (_, _) => [
+                  MaterialPageRoute<void>(
+                    builder: (_) => PrimaryScrollController(
+                      controller: _tabScrolls[tab.index],
+                      child: _root(tab),
                     ),
-                  ],
+                  ),
+                ],
                 ),
               ),
             ),
@@ -836,6 +693,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       child: ShellVisibleTab(tab: _tab, child: stack),
     );
     final television = AppScope.of(context).television;
+    final tabs = _tabs;
+    if (!tabs.contains(_tab)) _tab = AppTab.explore;
     final covered = _navigator?.canPop() ?? false;
     return PopScope(
       canPop:
@@ -875,26 +734,20 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       child: Center(
                         heightFactor: 1,
                         child: FloatingTabBar(
-                          neon: widget.store.themeStyle == 'neon',
-                          // 收納 tab 打開時 bar 冇佢，高亮返「我的」，
-                          // 唔好俾 -1 入去令指示器飛出界。
-                          selectedIndex: tabs.indexOf(
-                            highlightedShellTab(tabs, _tab),
-                          ),
-                          onSelected: (index) => _tap(tabs[index]),
-                          onReorder: _reorderTabs,
-                          items: [
-                            for (final tab in tabs)
-                              FloatingTabItem(
-                                tabKey: ValueKey('nav-${tab.name}'),
-                                icon: _badged(tab, Icon(tab.icon)),
-                                selectedIcon: _badged(
-                                  tab,
-                                  Icon(tab.selectedIcon),
-                                ),
-                                label: zh(tab.label),
+                        selectedIndex: tabs.indexOf(_tab),
+                        onSelected: (index) => _tap(tabs[index]),
+                        items: [
+                          for (final tab in tabs)
+                            FloatingTabItem(
+                              tabKey: ValueKey('nav-${tab.name}'),
+                              icon: _badged(tab, Icon(tab.icon)),
+                              selectedIcon: _badged(
+                                tab,
+                                Icon(tab.selectedIcon),
                               ),
-                          ],
+                              label: zh(tab.label),
+                            ),
+                        ],
                         ),
                       ),
                     ),
@@ -926,9 +779,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           AppTab.mine => _mineEntry,
                           AppTab.explore ||
                           AppTab.maccms ||
-                          AppTab.live ||
-                          AppTab.tmdb ||
-                          AppTab.javbus => null,
+                          AppTab.live => null,
                         };
                         if (event is KeyUpEvent ||
                             event.logicalKey != LogicalKeyboardKey.arrowDown ||
@@ -957,7 +808,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   };
 
   Widget _televisionHeader() {
-    final highlighted = highlightedShellTab(_tabs, _tab);
     final tabs = Row(
       key: _televisionTabs,
       spacing: 6,
@@ -965,7 +815,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         for (final tab in _tabs)
           _TelevisionTab(
             tab: tab,
-            selected: tab == highlighted,
+            selected: tab == _tab,
             focusNode: _tabFocus[tab.index],
             onTap: () => _select(tab),
           ),
@@ -994,11 +844,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         children: [
           _SideBar(
             tabs: _tabs,
-            selected: highlightedShellTab(_tabs, _tab),
+            selected: _tab,
             expanded: expanded,
             badged: _badged,
             onSelect: _tap,
-            onReorder: _reorderTabs,
             onToggle: roomy
                 ? () => widget.store.setSideBarExpanded(!expanded)
                 : null,
@@ -1078,7 +927,6 @@ class _SideBar extends StatefulWidget {
     required this.expanded,
     required this.badged,
     required this.onSelect,
-    this.onReorder,
     this.onToggle,
   });
   final List<AppTab> tabs;
@@ -1086,7 +934,6 @@ class _SideBar extends StatefulWidget {
   final bool expanded;
   final Widget Function(AppTab tab, Widget icon) badged;
   final ValueChanged<AppTab> onSelect;
-  final void Function(int oldIndex, int newIndex)? onReorder;
   final VoidCallback? onToggle;
 
   @override
@@ -1118,104 +965,57 @@ class _SideBarState extends State<_SideBar> {
       child: Material(
         type: MaterialType.transparency,
         child: SafeArea(
-          right: false,
-          child: AnimatedContainer(
-            key: const ValueKey('side-bar'),
-            duration: animate
-                ? Motion.of(context, expanded ? Motion.long : Motion.medium)
-                : Duration.zero,
-            curve: expanded ? Motion.enter : Motion.exit,
-            width: metrics.width,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                metrics.inset,
-                metrics.top,
-                metrics.inset,
-                12,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: metrics.spacing,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.only(bottom: metrics.menuGap),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SizedBox(
-                        width: 48,
-                        height: 42,
-                        child: onToggle == null
-                            ? null
-                            : Center(
-                                child: BarButton(
-                                  icon: Icons.menu_rounded,
-                                  tooltip: expanded ? zh('收起侧栏') : zh('展开侧栏'),
-                                  onPressed: onToggle,
-                                ),
-                              ),
-                      ),
-                    ),
-                  ),
-                  for (var i = 0; i < widget.tabs.length; i++)
-                    if (widget.onReorder == null)
-                      _SideItem(
-                        tab: widget.tabs[i],
-                        selected: widget.tabs[i] == widget.selected,
-                        expanded: expanded,
-                        metrics: metrics,
-                        badged: widget.badged,
-                        onTap: () => widget.onSelect(widget.tabs[i]),
-                      )
-                    else
-                      DragTarget<int>(
-                        onAcceptWithDetails: (details) {
-                          if (details.data != i) {
-                            widget.onReorder!(details.data, i);
-                          }
-                        },
-                        builder: (context, candidates, _) =>
-                            LongPressDraggable<int>(
-                              data: i,
-                              axis: Axis.vertical,
-                              feedback: Material(
-                                type: MaterialType.transparency,
-                                child: SizedBox(
-                                  width: metrics.width - metrics.inset * 2,
-                                  child: _SideItem(
-                                    tab: widget.tabs[i],
-                                    selected: widget.tabs[i] == widget.selected,
-                                    expanded: expanded,
-                                    metrics: metrics,
-                                    badged: widget.badged,
-                                    onTap: () {},
-                                  ),
-                                ),
-                              ),
-                              childWhenDragging: Opacity(
-                                opacity: 0.35,
-                                child: _SideItem(
-                                  tab: widget.tabs[i],
-                                  selected: widget.tabs[i] == widget.selected,
-                                  expanded: expanded,
-                                  metrics: metrics,
-                                  badged: widget.badged,
-                                  onTap: () => widget.onSelect(widget.tabs[i]),
-                                ),
-                              ),
-                              child: _SideItem(
-                                tab: widget.tabs[i],
-                                selected: widget.tabs[i] == widget.selected,
-                                expanded: expanded,
-                                metrics: metrics,
-                                badged: widget.badged,
-                                onTap: () => widget.onSelect(widget.tabs[i]),
+        right: false,
+        child: AnimatedContainer(
+          key: const ValueKey('side-bar'),
+          duration: animate
+              ? Motion.of(context, expanded ? Motion.long : Motion.medium)
+              : Duration.zero,
+          curve: expanded ? Motion.enter : Motion.exit,
+          width: metrics.width,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              metrics.inset,
+              metrics.top,
+              metrics.inset,
+              12,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: metrics.spacing,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(bottom: metrics.menuGap),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      width: 48,
+                      height: 42,
+                      child: onToggle == null
+                          ? null
+                          : Center(
+                              child: BarButton(
+                                icon: Icons.menu_rounded,
+                                tooltip: expanded ? zh('收起侧栏') : zh('展开侧栏'),
+                                onPressed: onToggle,
                               ),
                             ),
-                      ),
-                ],
-              ),
+                    ),
+                  ),
+                ),
+                for (final tab in widget.tabs)
+                  _SideItem(
+                    tab: tab,
+                    selected: tab == widget.selected,
+                    expanded: expanded,
+                    metrics: metrics,
+                    badged: widget.badged,
+                    onTap: () => widget.onSelect(tab),
+                  ),
+              ],
             ),
           ),
+        ),
         ),
       ),
     );
@@ -1355,11 +1155,9 @@ class _FollowUpdateBadge extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, child) {
-      final count =
-          store.follows
-              .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
-              .length +
-          (javbusGateOpen(store) ? actressNewCount(store.actressFollows) : 0);
+      final count = store.follows
+          .where((drama) => store.following(drama.id)?.hasUpdates ?? false)
+          .length;
       return Badge(
         isLabelVisible: count > 0,
         label: ToggleIconSwitcher(
@@ -1382,8 +1180,7 @@ class _DownloadBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    // 綠色模式切換即時跟返（active 已按可見任務計）。
-    listenable: Listenable.merge([downloads, downloads.store]),
+    listenable: downloads,
     builder: (context, child) {
       final count = downloads.active;
       return Badge(
