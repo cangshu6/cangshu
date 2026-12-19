@@ -451,29 +451,65 @@ class _ModulesPageState extends State<ModulesPage>
     });
   }
 
+  /// 选择本地文件：可多选多个模块 zip。单个走原流程（先看
+  /// 模块详情再确认安装）；多个逐个安装，复用批量导入的进度
+  /// 对话框逐项显示成功／失败，个别失败不阻碍其余。
   Future<void> _installFile() => _run(() async {
-    final file = await FilePicker.pickFile(
+    final files = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['zip'],
     );
-    if (file == null) return;
-    var location = file.path;
-    if (location == null) {
-      final size = await file.length();
-      if (size == null || size > 8 * 1024 * 1024) {
-        throw AppFailure(zh('安装包过大或无法读取'));
-      }
-      location = path.join(
-        (await getApplicationCacheDirectory()).path,
-        'module-picked.zip',
+    if (files.isEmpty) return;
+    if (files.length == 1) {
+      await _install(
+        await _repository.prepareModule(
+          file: await _pickedFileLocation(files.single, 0),
+        ),
+        origin: 'local',
       );
-      await File(location).writeAsBytes(await file.readAsBytes());
+      return;
     }
-    await _install(
-      await _repository.prepareModule(file: location),
-      origin: 'local',
+    if (!mounted) return;
+    // 对话框以文件名作条目标签；同名文件按队列逐个取出。
+    final queue = [...files];
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _BatchAddressInstallDialog(
+        addresses: [for (final file in files) file.name],
+        installOne: (name) async {
+          final index = queue.indexWhere((file) => file.name == name);
+          final file = queue.removeAt(index < 0 ? 0 : index);
+          final module = await _repository.prepareModule(
+            file: await _pickedFileLocation(
+              file,
+              files.length - queue.length,
+            ),
+          );
+          final warning = await _applyInstall(module, origin: 'local');
+          return warning ?? zh('${module.displayName} 已安装');
+        },
+      ),
     );
   });
+
+  /// 取得所选文件的本地路径；平台未提供路径时（如部分安卓
+  /// 文件管理器）读入字节写到缓存文件，文件名带序号避免多选
+  /// 时互相覆盖。
+  Future<String> _pickedFileLocation(PlatformFile file, int index) async {
+    final location = file.path;
+    if (location != null) return location;
+    final size = await file.length();
+    if (size == null || size > 8 * 1024 * 1024) {
+      throw AppFailure(zh('安装包过大或无法读取'));
+    }
+    final cached = path.join(
+      (await getApplicationCacheDirectory()).path,
+      'module-picked-$index.zip',
+    );
+    await File(cached).writeAsBytes(await file.readAsBytes());
+    return cached;
+  }
 
   /// 桌面拖拽導入：將模組 zip 拖入模組頁即安裝（Windows/macOS/Linux）。
   Future<void> _installDropped(List<String> paths) async {
@@ -1328,6 +1364,7 @@ class _ModulesPageState extends State<ModulesPage>
         children: [
           SettingsTile(
             title: '选择本地文件',
+            subtitle: '可多选多个模块 zip 批量安装',
             enabled: enabled,
             onTap: enabled ? _installFile : null,
           ),
