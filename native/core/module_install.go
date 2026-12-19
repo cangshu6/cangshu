@@ -58,6 +58,17 @@ func (d *Downloader) moduleOrigin(id string) string {
 	return ""
 }
 
+// moduleFiltersAllowed 篩選功能只支援商店/內置模組：origin
+// 明確係 store/builtin 先容許，空（冇 sidecar 記錄）同 local
+// 一律唔容許——本地模組漏咗 origin 唔可以漏出篩選。
+func (d *Downloader) moduleFiltersAllowed(id string) bool {
+		switch d.moduleOrigin(id) {
+			case moduleOriginStore, moduleOriginBuiltin:
+		return true
+		}
+	return false
+}
+
 var modulePackageToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type nativeModuleInfo struct {
