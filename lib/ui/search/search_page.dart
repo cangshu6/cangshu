@@ -27,91 +27,6 @@ import '../widgets/search_field.dart';
 import '../widgets/self_heal.dart';
 import '../widgets/status_view.dart';
 
-/// 搜尋選擇器可勾選站源：綠色模式唔出 adult 源、tabOnly 源唔出、
-/// 家族（MacCMS／模組）跟開頁源鎖死。開頁源本身永遠保留喺清單
-/// （就算俾上面規則過濾走）：scoped 搜尋預選開頁源，清單冇佢
-/// _pickedOrdered 就變空、搜尋冇源可用。
-List<SourceSite> searchPickerSources({
-  required List<SourceSite> sources,
-  required SourceSite current,
-  required bool showAdultContent,
-}) {
-  final listed = [
-    for (final site in sources)
-      if ((showAdultContent || !site.adult) &&
-          !site.tabOnly &&
-          site.macCms == current.macCms)
-        site,
-  ];
-  return [if (!listed.any((site) => site.id == current.id)) current, ...listed];
-}
-
-/// 單源搜尋篩選 groups 嘅載入狀態：按 catalog 身份＋模組世代
-/// 管理，唔好切源 race。
-///
-/// 舊做法係一個全域 `_filterLoading` bool：源 A 載入緊嗰陣切去
-/// 源 B，B 嘅載入俾 bool 擋走；A 完成後結果因 catalog 唔同被
-/// 丟棄，但冇人再幫 B 載入，B 嘅篩選列就咁消失到下次提交。
-/// 呢度載入標記綁住 catalog＋epoch：切源後新源照樣可以載入，
-/// 舊源結果完成嗰陣唔會裝入新源、亦唔會清走新源嘅載入標記。
-/// 模組更新（epoch 加一）後舊 groups 失效，下次提交重攞。
-class SearchFilterState {
-  List<CatalogFilterGroup>? _groups;
-  int? _epoch;
-  Object? _loadingToken;
-  Object? _loadingKey;
-
-  List<CatalogFilterGroup>? get groups => _groups;
-
-  /// 切源嗰陣清走 groups。唔清載入標記：在途載入完成時會因
-  /// catalog 身份唔同被丟棄，標記由佢自己清。
-  void reset() {
-    _groups = null;
-    _epoch = null;
-  }
-
-  /// 世代變咗就即刻收起舊 groups（唔好載入期間仲俾用戶揀舊
-  /// 版選項）。回 true 表示清走咗嘢、呼叫方要 setState。
-  bool invalidateIfEpochChanged(int epoch) {
-    if (_groups == null || _epoch == epoch) return false;
-    reset();
-    return true;
-  }
-
-  /// 載入 [catalog] 喺 [epoch] 嘅 groups。回 true 表示裝入咗
-  /// 新 groups（呼叫方 setState）；false 表示已有同世代 groups、
-  /// 同一載入進行中、或者完成時已經切咗源／世代變咗而丟棄。
-  Future<bool> load({
-    required Object catalog,
-    required int epoch,
-    required bool Function() isCurrent,
-    required Future<List<CatalogFilterGroup>> Function() fetch,
-  }) async {
-    if (_groups != null && _epoch == epoch) return false;
-    final key = (catalog, epoch);
-    if (_loadingKey == key) return false;
-    final token = Object();
-    _loadingToken = token;
-    _loadingKey = key;
-    List<CatalogFilterGroup> groups;
-    try {
-      groups = await fetch();
-    } catch (_) {
-      // No groups: the bar simply stays hidden, like on catalog tabs
-      // for modules without a filters export.
-      groups = const [];
-    }
-    if (identical(_loadingToken, token)) {
-      _loadingToken = null;
-      _loadingKey = null;
-    }
-    if (!isCurrent()) return false;
-    _groups = groups;
-    _epoch = epoch;
-    return true;
-  }
-}
-
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
@@ -119,7 +34,6 @@ class SearchPage extends StatefulWidget {
     required this.source,
     this.query = '',
     this.scoped = false,
-    this.tagSearch = false,
   });
   final LocalStore store;
   final SourceSite source;
@@ -129,11 +43,6 @@ class SearchPage extends StatefulWidget {
   /// 開頁只勾選 [source] 一個站源，唔跟全域持久化選擇；
   /// 會話內改勾選亦唔寫返全域設定，離開即棄。
   final bool scoped;
-
-  /// 標籤入口搜尋（詳情標籤、收藏標籤）：查詢詞係標籤名，要嘅係
-  /// 包含該標籤嘅結果，唔套關鍵字過濾。用戶自己打字再搜就變返
-  /// 普通搜尋，照舊過濾。
-  final bool tagSearch;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -161,17 +70,15 @@ class _SearchPageState extends State<SearchPage> {
   int _generation = 0;
   int _pollFailures = 0;
   String _submitted = '';
-  bool _tagSearch = false;
   List<String> _suggestions = const [];
   Timer? _debounce;
   int _suggestion = 0;
   final _shownSuggestions = <Object>{};
   // Search filter groups are per source, not per query: loaded once for
-  // the source (per module epoch), while picks reset on every new
-  // submission. Loading state lives in SearchFilterState so a source
-  // switch mid-flight cannot strand the new source without groups.
-  final _filters = SearchFilterState();
+  // the source, while picks reset on every new submission.
+  List<CatalogFilterGroup>? _filterGroups;
   Map<String, String> _filterPicks = {};
+  bool _filterLoading = false;
   bool _ready = false;
 
   @override
@@ -201,9 +108,7 @@ class _SearchPageState extends State<SearchPage> {
               if (_pickerSources.any((site) => site.id == id)) id,
           };
     if (_picked.length == 1) _adoptSingle(_picked.single);
-    if (widget.query.trim().isNotEmpty) {
-      _submit(widget.query, tagSearch: widget.tagSearch);
-    }
+    if (widget.query.trim().isNotEmpty) _submit(widget.query);
   }
 
   void _storeChanged() {
@@ -243,7 +148,9 @@ class _SearchPageState extends State<SearchPage> {
         ..showSnackBar(
           SnackBar(
             persist: false,
-            content: Text(zh(added ? '已收藏标签「$query」' : '已取消收藏标签「$query」')),
+            content: Text(
+              zh(added ? '已收藏标签「$query」' : '已取消收藏标签「$query」'),
+            ),
           ),
         );
     } catch (failure) {
@@ -272,10 +179,9 @@ class _SearchPageState extends State<SearchPage> {
     },
   );
 
-  void _submit(String text, {bool tagSearch = false}) {
+  void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
-    _tagSearch = tagSearch;
     _controller.text = query;
     _focus.unfocus();
     _debounce?.cancel();
@@ -283,18 +189,14 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
     _filterPicks = {};
     if (!_single) {
-      _startCross(query, tagSearch: tagSearch);
+      _startCross(query);
       return;
     }
     _resetCross();
     _results?.dispose();
     final results = _results = DramaFeed(
-      load: (page, _) => _catalog.search(
-        query,
-        page: page,
-        filters: _filterPicks,
-        tagSearch: tagSearch,
-      ),
+      load: (page, _) =>
+          _catalog.search(query, page: page, filters: _filterPicks),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
     unawaited(_loadSearchFilters());
@@ -306,7 +208,7 @@ class _SearchPageState extends State<SearchPage> {
 
   // ---- 全部源：启动 + 轮询增量结果 ----
 
-  void _startCross(String query, {bool tagSearch = false}) {
+  void _startCross(String query) {
     _results?.dispose();
     _results = null;
     final generation = ++_generation;
@@ -331,11 +233,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     unawaited(() async {
       try {
-        final result = await _repository.searchStart(
-          sources,
-          query,
-          tagSearch: tagSearch,
-        );
+        final result = await _repository.searchStart(sources, query);
         if (!mounted || generation != _generation) {
           unawaited(_repository.searchCancel(result.id));
           return;
@@ -398,11 +296,21 @@ class _SearchPageState extends State<SearchPage> {
   /// 家族跟開頁源鎖死：開頁源係 MacCMS 通用源（影視庫入口、
   /// MacCMS 詳情嘅標籤／換其他站源）就只列 MacCMS 源；開頁源
   /// 係模組源（發現／全域搜尋）就只列模組源，兩邊唔互通。
-  List<SourceSite> get _pickerSources => searchPickerSources(
-    sources: widget.store.sources,
-    current: _source,
-    showAdultContent: widget.store.showAdultContent,
-  );
+  List<SourceSite> get _pickerSources {
+    final macOnly = _source.macCms;
+    // 仓鼠：漫画源与影视源分开，搜索选择器按开页源家族锁定，
+    // 漫画搜索只列漫画源，影视搜索不列漫画源。
+    final comicOnly = _source.comic;
+    return [
+      if (!widget.store.sources.any((site) => site.id == _source.id)) _source,
+      // 綠色模式（顯示成人內容關閉）：搜尋選擇器唔出 adult 源
+      for (final site in widget.store.sources)
+        if ((widget.store.showAdultContent || !site.adult) &&
+            site.macCms == macOnly &&
+            site.comic == comicOnly)
+          site,
+    ];
+  }
 
   /// 勾選咗嘅站源 id，按站源清單次序排（唔存在嘅 id 略過）。
   List<String> get _pickedOrdered => [
@@ -437,7 +345,7 @@ class _SearchPageState extends State<SearchPage> {
     if (site.id == _source.id) return;
     _source = site;
     _catalog = SourceCatalog(_repository, site);
-    _filters.reset();
+    _filterGroups = null;
     _filterPicks = {};
   }
 
@@ -455,7 +363,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (_pickedOrdered.length == 1) _adoptSingle(_pickedOrdered.single);
     if (_submitted.isNotEmpty) {
-      _submit(_submitted, tagSearch: _tagSearch);
+      _submit(_submitted);
     } else {
       setState(() {});
     }
@@ -482,32 +390,25 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadSearchFilters() async {
+    if (_filterGroups != null || _filterLoading) return;
+    _filterLoading = true;
     final catalog = _catalog;
-    final epoch = _repository.catalogEpoch(catalog.source.id);
-    if (_filters.invalidateIfEpochChanged(epoch) && mounted) {
-      setState(() {});
+    try {
+      final groups = await catalog.searchFilters();
+      if (!mounted) return;
+      // A source switch mid-flight must not install the old source's
+      // groups under the new source.
+      if (identical(catalog, _catalog)) _filterGroups = groups;
+    } catch (_) {
+      // No groups: the bar simply stays hidden, like on catalog tabs
+      // for modules without a filters export.
+      if (!mounted) return;
+      if (identical(catalog, _catalog)) _filterGroups = const [];
     }
-    final installed = await _filters.load(
-      catalog: catalog,
-      epoch: epoch,
-      isCurrent: () =>
-          mounted &&
-          identical(catalog, _catalog) &&
-          _repository.catalogEpoch(catalog.source.id) == epoch,
-      fetch: catalog.searchFilters,
-    );
-    if (!mounted) return;
-    if (installed) {
-      setState(() {});
-    } else if (_single &&
-        _submitted.isNotEmpty &&
-        (!identical(catalog, _catalog) ||
-            _repository.catalogEpoch(catalog.source.id) != epoch)) {
-      // 載入途中切咗源或者模組更新咗：舊結果已丟棄，幫而家
-      // 嘅源／世代補載入，唔好等用戶再提交一次先有篩選列。
-      unawaited(_loadSearchFilters());
-    }
+    _filterLoading = false;
+    if (mounted) setState(() {});
   }
+
   void _setFilterPick(String groupId, String optionId) {
     final picks = {..._filterPicks};
     if (optionId.isEmpty) {
@@ -569,7 +470,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget? _filterBar(double inset) {
-    final groups = _filters.groups;
+    final groups = _filterGroups;
     if (groups == null || groups.isEmpty) return null;
     return Padding(
       padding: EdgeInsets.fromLTRB(inset, 12, inset, 0),
@@ -657,7 +558,6 @@ class _SearchPageState extends State<SearchPage> {
               page: page,
               query: query,
               force: force,
-              tagSearch: _tagSearch,
             ),
     );
     unawaited(
@@ -740,7 +640,8 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(child: field),
                   _aspectToggle(),
                   _displayToggle(),
-                  if (_submitted.isNotEmpty && _single) _favoriteTagAction(),
+                  if (_submitted.isNotEmpty && _single)
+                    _favoriteTagAction(),
                 ],
               ),
             ),
@@ -920,8 +821,6 @@ class _SearchPageState extends State<SearchPage> {
                 for (var group = 0; group < _groupTitles.length; group++)
                   if (groups[group]?.isNotEmpty ?? false)
                     FilterChip(
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
                       label: Text(zh(_groupTitles[group])),
                       selected: groups[group]!.every(
                         (site) => _picked.contains(site.id),
@@ -968,7 +867,6 @@ class _SearchPageState extends State<SearchPage> {
                   children: [
                     for (final site in groups[group]!)
                       FilterChip(
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         label: Text(site.displayName),
                         visualDensity: VisualDensity.compact,
                         selected: _picked.contains(site.id),
@@ -1023,12 +921,7 @@ class _SearchPageState extends State<SearchPage> {
         child: CustomScrollView(
           slivers: [
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                inset,
-                television ? 16 : 8,
-                inset,
-                0,
-              ),
+              padding: EdgeInsets.fromLTRB(inset, television ? 16 : 8, inset, 0),
               sliver: DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
                 // 同系列多季合併成一張卡（模組申報 seriesId 時）；
@@ -1043,7 +936,8 @@ class _SearchPageState extends State<SearchPage> {
                 onOpen: (_, drama) => _open(drama),
                 onMore: (drama) => quickFollow(context, widget.store, drama),
                 subtitleOf: (drama) =>
-                    widget.store.searchMergeSeasons && drama.seriesSeasons > 1
+                    widget.store.searchMergeSeasons &&
+                        drama.seriesSeasons > 1
                     ? zh('共${drama.seriesSeasons}季')
                     : null,
               ),
@@ -1080,7 +974,7 @@ class _SearchPageState extends State<SearchPage> {
         message: _crossError,
         icon: Icons.cloud_off_rounded,
         action: '重试',
-        onAction: () => _submit(_submitted, tagSearch: _tagSearch),
+        onAction: () => _submit(_submitted),
       );
     }
     final progress = _cross;
@@ -1089,7 +983,9 @@ class _SearchPageState extends State<SearchPage> {
         return StatusView(
           key: const ValueKey('all-empty'),
           title: '没有找到「$_submitted」',
-          message: progress.warning.isNotEmpty ? progress.warning : '换个关键词试试',
+          message: progress.warning.isNotEmpty
+              ? progress.warning
+              : '换个关键词试试',
           icon: Icons.search_off_rounded,
         );
       }
@@ -1269,7 +1165,9 @@ class _SearchPageState extends State<SearchPage> {
         for (final item in widget.store.favoriteTags)
           if (!_single || item.source == _source.id) item,
       ];
-      return FadeSwitcher(child: _recentContent(context, recent, savedTags));
+      return FadeSwitcher(
+        child: _recentContent(context, recent, savedTags),
+      );
     },
   );
 
@@ -1314,15 +1212,13 @@ class _SearchPageState extends State<SearchPage> {
                     onSecondaryTap: () =>
                         _toggleFavoriteTag(item.source, item.tag),
                     child: ActionChip(
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
                       avatar: Icon(
                         Icons.star_rounded,
                         size: 16,
                         color: theme.colorScheme.primary,
                       ),
                       label: Text(item.tag),
-                      onPressed: () => _submit(item.tag, tagSearch: true),
+                      onPressed: () => _submit(item.tag),
                     ),
                   ),
                 ),
@@ -1368,8 +1264,6 @@ class _SearchPageState extends State<SearchPage> {
                       onLongPress: () => _forget(query),
                       onSecondaryTap: () => _forget(query),
                       child: ActionChip(
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        visualDensity: VisualDensity.compact,
                         avatar: const Icon(Icons.history_rounded, size: 16),
                         label: Text(query),
                         onPressed: () => _submit(query),
