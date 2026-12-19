@@ -568,16 +568,41 @@ class SourceGroup {
   }
 }
 
+/// 模組申報的圖片解密規則（manifest imageDecrypt）：原樣保留
+/// 申報內容供核心使用，app 層只負責解析與傳遞。
+class ImageDecrypt {
+  const ImageDecrypt(this.raw);
+  final Map<String, dynamic> raw;
+
+  static ImageDecrypt? fromJsonOrNull(Object? value) =>
+      value is Map ? ImageDecrypt(Map<String, dynamic>.from(value)) : null;
+
+  static List<ImageDecrypt> listFromJson(Object? value) => switch (value) {
+    final List rows => [
+      for (final row in rows)
+        if (row is Map) ImageDecrypt(Map<String, dynamic>.from(row)),
+    ],
+    final Map row => [ImageDecrypt(Map<String, dynamic>.from(row))],
+    _ => const [],
+  };
+
+  Map<String, dynamic> toJson() => raw;
+}
+
 class CatalogCategory {
-  const CatalogCategory(this.id, this.name, {this.local = false});
+  const CatalogCategory(this.id, this.name, {this.local = false, this.kind = ''});
   static const all = CatalogCategory('', '全部');
   final String id;
   final String name;
   final bool local;
+  // 模組申報的分類內容類型（comic/image/novel/video 等）：分類內
+  // 項目未逐件申報 kind 時，app 按此蓋章路由閱讀器。未申報為空。
+  final String kind;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
       CatalogCategory(
         stringValue(json['id']),
         stringOr(json['name'], '全部'),
+        kind: stringValue(json['kind']),
       );
 }
 
@@ -659,6 +684,10 @@ class Drama {
     this.folder = false,
     this.comic = false,
     this.novel = false,
+    this.kind = '',
+    this.images = const [],
+    this.trailerUrl = '',
+    this.diagnostic = '',
     this.seriesId = '',
     this.seriesTitle = '',
     this.seriesSeasons = 0,
@@ -704,6 +733,25 @@ class Drama {
   // 播放器）。同一模組可以同時有影片同小說項目；未申報時為
   // false，沿用站源級 novel 設定。
   final bool novel;
+  // 模組申報的內容類型（comic/image/novel/video 等），可由分類
+  // 申報蓋章（見 source_catalog）。未申報時為空字串，沿用
+  // comic/novel 標記與站源級設定。
+  final String kind;
+  // 集數單位跟作品類型：圖片「组」／漫畫「话」／小說「章」／影片「集」。
+  bool get isComicKind => kind == 'comic' || kind == 'image' || comic;
+  bool get isNovelKind => kind == 'novel' || novel;
+  // 模組申報的劇照清單（詳情頁圖集）；未申報時為空。
+  final List<String> images;
+  // 模組申報的預告片地址；未申報時為空。
+  final String trailerUrl;
+  // 模組申報的診斷標記（例如 media=avbase）；未申報時為空。
+  final String diagnostic;
+  String get episodeUnit => switch (kind) {
+    'image' => '组',
+    'comic' => '话',
+    'novel' => '章',
+    _ => comic ? '话' : novel ? '章' : '集',
+  };
   // 模組申報的系列標識：同一系列（例如同一部劇嘅多季）共用同一
   // seriesId，搜尋結果會將同 seriesId 嘅項目合併成一張卡。
   // seriesTitle 係系列名（唔帶季數後綴），合併卡用佢做標題。
@@ -760,6 +808,13 @@ class Drama {
     folder: json['folder'] == true,
     comic: json['comic'] == true,
     novel: json['novel'] == true,
+    kind: stringValue(json['kind']),
+    images: [
+      for (final image in listValue(json['images']))
+        if (stringValue(image).isNotEmpty) stringValue(image),
+    ],
+    trailerUrl: stringValue(json['trailerUrl']),
+    diagnostic: stringValue(json['diagnostic']),
     seriesId: stringValue(json['seriesId']),
     seriesTitle: stringValue(json['seriesTitle']),
     peers: [
@@ -791,6 +846,10 @@ class Drama {
     if (folder) 'folder': true,
     if (comic) 'comic': true,
     if (novel) 'novel': true,
+    if (kind.isNotEmpty) 'kind': kind,
+    if (images.isNotEmpty) 'images': images,
+    if (trailerUrl.isNotEmpty) 'trailerUrl': trailerUrl,
+    if (diagnostic.isNotEmpty) 'diagnostic': diagnostic,
     if (seriesId.isNotEmpty) 'seriesId': seriesId,
     if (seriesTitle.isNotEmpty) 'seriesTitle': seriesTitle,
   };
@@ -801,6 +860,10 @@ class Drama {
     bool? folder,
     bool? comic,
     bool? novel,
+    String? kind,
+    List<String>? images,
+    String? trailerUrl,
+    String? diagnostic,
     int? seriesSeasons,
     List<Drama>? peers,
   }) =>
@@ -827,6 +890,10 @@ class Drama {
     folder: folder ?? this.folder,
     comic: comic ?? this.comic,
     novel: novel ?? this.novel,
+    kind: kind ?? this.kind,
+    images: images ?? this.images,
+    trailerUrl: trailerUrl ?? this.trailerUrl,
+    diagnostic: diagnostic ?? this.diagnostic,
     seriesId: seriesId,
     seriesTitle: seriesTitle,
     seriesSeasons: seriesSeasons ?? this.seriesSeasons,
@@ -879,6 +946,10 @@ class Drama {
       openAsSearch: fresh.openAsSearch || openAsSearch,
       comic: fresh.comic || comic,
       novel: fresh.novel || novel,
+      kind: fresh.kind.isEmpty ? kind : fresh.kind,
+      images: fresh.images.isEmpty ? images : fresh.images,
+      trailerUrl: fresh.trailerUrl.isEmpty ? trailerUrl : fresh.trailerUrl,
+      diagnostic: fresh.diagnostic.isEmpty ? diagnostic : fresh.diagnostic,
       seriesId: fresh.seriesId.isEmpty ? seriesId : fresh.seriesId,
       seriesTitle: fresh.seriesTitle.isEmpty ? seriesTitle : fresh.seriesTitle,
     );
@@ -1332,6 +1403,8 @@ class DownloadJob {
   final int pagesDone;
   final int pagesTotal;
   bool get comic => kind == 'comic';
+  // 集數單位跟作品類型（圖片「组」／漫畫「话」／小說「章」／影片「集」）。
+  String get episodeUnit => kind == 'image' ? '组' : drama.episodeUnit;
   final String id;
   final Drama drama;
   final Episode episode;
