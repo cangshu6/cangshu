@@ -2196,8 +2196,8 @@ class _DetailPageState extends State<DetailPage> {
       final snapshot = await SameTitleFinder().find(
         title: title,
         sources: sources,
-        search: (sourceId, query) =>
-            repository.catalog(sourceId, query: query, page: 1),
+        search: (sourceId, query, page) =>
+            repository.catalog(sourceId, query: query, page: page),
         // 目前模組唔列自己，但查詢同快取覆蓋全部模組，等唔同模組
         // 入去見到同一批其餘結果。
         excludeSourceId: drama.source,
