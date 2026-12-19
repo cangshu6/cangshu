@@ -1152,8 +1152,8 @@ class MusicSourcesPage extends StatelessWidget {
       String? script;
       if (file.path != null) {
         script = await File(file.path!).readAsString();
-      } else if (file.bytes != null) {
-        script = utf8.decode(file.bytes!);
+      } else {
+        script = utf8.decode(await file.readAsBytes());
       }
       if (script != null && context.mounted) {
         await _addScript(context, script);
