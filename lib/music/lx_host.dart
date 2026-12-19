@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:encrypt/encrypt.dart' as encrypt_lib;
 import 'package:flutter_js/flutter_js.dart';
+import 'package:pointycastle/asymmetric/api.dart' as pointycastle;
 
 import '../app_http.dart';
 import 'lx_shim.dart';
@@ -250,7 +251,7 @@ class _SourceRuntime {
     final publicKey = encrypt_lib.RSAKeyParser().parse(key);
     final encrypter = encrypt_lib.Encrypter(
       encrypt_lib.RSA(
-        publicKey: publicKey as encrypt_lib.RSAPublicKey,
+        publicKey: publicKey as pointycastle.RSAPublicKey,
         encoding: encrypt_lib.RSAEncoding.PKCS1,
       ),
     );
