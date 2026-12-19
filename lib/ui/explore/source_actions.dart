@@ -99,8 +99,10 @@ Future<void> pickSource(
     action: (
       label: '管理站源',
       icon: Icons.tune_rounded,
-      onPressed: () =>
-          openPage<void>(anchor, (_) => ModulesPage(store: store)),
+      onPressed: () => openPage<void>(
+        anchor,
+        (_) => ModulesPage(store: store, comicOnly: scopeKey == 'comic'),
+      ),
     ),
   );
   if (value == null || value == current) return;
