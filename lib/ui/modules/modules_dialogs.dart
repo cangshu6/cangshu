@@ -254,20 +254,6 @@ class _ModuleMenu extends StatelessWidget {
               ),
               style: TextStyle(color: colors.error),
             ),
-          if (moduleNeedsSponsorLabel(
-                adultUnlocked: store.syncState.adultUnlocked,
-                isFreeModule: StoreGate.isFreeModuleId(
-                  module.id,
-                  store.syncState.freeModuleIds,
-                ),
-              ) &&
-              displayModuleError(
-                    module.error,
-                    loggedIn: store.syncState.paired,
-                    adultUnlocked: store.syncState.adultUnlocked,
-                  ) !=
-                  zh('需要赞助才可以使用'))
-            Text(zh('需要赞助才可以使用'), style: TextStyle(color: colors.error)),
           if (update case final update?)
             Text(
               zh('可更新到 ${update.version}'),
@@ -339,13 +325,33 @@ class _AddressDialogState extends State<_AddressDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(zh('从地址安装')),
-    content: FormTextField(
-      controller: _controller,
-      autofocus: true,
-      url: true,
-      decoration: const InputDecoration(hintText: 'https://…/module.zip'),
-      onSubmitted: (_) => _submit(),
+    title: Text(zh('导入源地址')),
+    content: SizedBox(
+      width: double.maxFinite,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          Text(
+            zh('粘贴模块 zip 下载地址，每行一个，可一次批量导入多个。'),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          FormTextField(
+            controller: _controller,
+            autofocus: true,
+            url: true,
+            minLines: 3,
+            maxLines: 8,
+            decoration: const InputDecoration(
+              hintText: 'https://…/module.zip\nhttps://…/another.zip',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
     ),
     actions: [
       FocusRing(
@@ -357,10 +363,207 @@ class _AddressDialogState extends State<_AddressDialog> {
       ),
       FocusRing(
         radius: 20,
-        child: FilledButton(onPressed: _submit, child: Text(zh('下一步'))),
+        child: FilledButton(onPressed: _submit, child: Text(zh('导入'))),
       ),
     ],
   );
+}
+
+enum _AddressInstallStatus { pending, running, succeeded, failed, cancelled }
+
+/// 批量导入源地址的进度对话框：逐个下载安装（installOne 由
+/// 调用方提供，行返单地址安装路径），逐项显示等待／导入中／
+/// 成功（模块名）／失败（错误）。点取消会完成当前一个再停，
+/// 其余标已取消；完结出成功／失败汇总。
+class _BatchAddressInstallDialog extends StatefulWidget {
+  const _BatchAddressInstallDialog({
+    required this.addresses,
+    required this.installOne,
+  });
+  final List<String> addresses;
+
+  /// 安装单个地址，成功回传结果文案（如「X 已安装」），
+  /// 失败抛错。
+  final Future<String> Function(String address) installOne;
+
+  @override
+  State<_BatchAddressInstallDialog> createState() =>
+      _BatchAddressInstallDialogState();
+}
+
+class _BatchAddressInstallDialogState
+    extends State<_BatchAddressInstallDialog> {
+  late final _statuses = List.filled(
+    widget.addresses.length,
+    _AddressInstallStatus.pending,
+  );
+  late final _results = List<String?>.filled(widget.addresses.length, null);
+  var _cancelled = false;
+  var _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _run());
+  }
+
+  Future<void> _run() async {
+    for (var i = 0; i < widget.addresses.length; i++) {
+      if (_cancelled) break;
+      if (!mounted) return;
+      setState(() => _statuses[i] = _AddressInstallStatus.running);
+      try {
+        final result = await widget.installOne(widget.addresses[i]);
+        if (!mounted) return;
+        setState(() {
+          _statuses[i] = _AddressInstallStatus.succeeded;
+          _results[i] = result;
+        });
+      } catch (failure) {
+        if (!mounted) return;
+        setState(() {
+          _statuses[i] = _AddressInstallStatus.failed;
+          _results[i] = '$failure';
+        });
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      for (var i = 0; i < _statuses.length; i++) {
+        if (_statuses[i] == _AddressInstallStatus.pending) {
+          _statuses[i] = _AddressInstallStatus.cancelled;
+        }
+      }
+      _done = true;
+    });
+  }
+
+  int _count(_AddressInstallStatus status) =>
+      _statuses.where((value) => value == status).length;
+
+  Widget _statusIcon(_AddressInstallStatus status, ColorScheme colors) =>
+      switch (status) {
+        _AddressInstallStatus.pending => Icon(
+          Icons.schedule_rounded,
+          color: colors.onSurfaceVariant,
+        ),
+        _AddressInstallStatus.running => const SizedBox.square(
+          dimension: 20,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        _AddressInstallStatus.succeeded => Icon(
+          Icons.check_circle_rounded,
+          color: colors.primary,
+        ),
+        _AddressInstallStatus.failed => Icon(
+          Icons.error_rounded,
+          color: colors.error,
+        ),
+        _AddressInstallStatus.cancelled => Icon(
+          Icons.cancel_rounded,
+          color: colors.onSurfaceVariant,
+        ),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final total = widget.addresses.length;
+    final finished =
+        _count(_AddressInstallStatus.succeeded) +
+        _count(_AddressInstallStatus.failed);
+    return PopScope(
+      canPop: _done,
+      child: AlertDialog(
+        title: Text(zh(_done ? '导入完成' : '正在导入源')),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 12,
+              children: [
+                Text(zh('已完成 $finished/$total')),
+                LinearProgressIndicator(
+                  value: total == 0 ? null : finished / total,
+                ),
+                for (var i = 0; i < total; i++)
+                  Row(
+                    spacing: 10,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: _statusIcon(_statuses[i], colors),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.addresses[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (_results[i] case final result?)
+                              Text(
+                                result,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color:
+                                      _statuses[i] ==
+                                          _AddressInstallStatus.failed
+                                      ? colors.error
+                                      : colors.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                if (_done) ...[
+                  const Divider(height: 1),
+                  Text(
+                    zh(
+                      '成功 ${_count(_AddressInstallStatus.succeeded)} · '
+                      '失败 ${_count(_AddressInstallStatus.failed)}'
+                      '${_count(_AddressInstallStatus.cancelled) > 0 ? ' · 已取消 ${_count(_AddressInstallStatus.cancelled)}' : ''}',
+                    ),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (_done)
+            FocusRing(
+              radius: 20,
+              child: FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context),
+                child: Text(zh('完成')),
+              ),
+            )
+          else
+            FocusRing(
+              radius: 20,
+              child: TextButton(
+                onPressed: _cancelled
+                    ? null
+                    : () => setState(() => _cancelled = true),
+                child: Text(zh(_cancelled ? '取消中…' : '取消')),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _Loading extends StatelessWidget {
@@ -371,36 +574,18 @@ class _Loading extends StatelessWidget {
 }
 
 class _Note extends StatelessWidget {
-  const _Note(this.text, {this.onRetry});
+  const _Note(this.text);
   final String text;
-
-  /// 出錯提示嘅重試入口：冇佢用戶只可以離開頁面再入嚟。
-  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: 4,
-      children: [
-        Text(
-          zh(text),
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            height: 1.6,
-          ),
-        ),
-        if (onRetry case final retry?)
-          FocusRing(
-            radius: 20,
-            child: TextButton.icon(
-              onPressed: retry,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: Text(zh('重试')),
-            ),
-          ),
-      ],
+    child: Text(
+      zh(text),
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        height: 1.6,
+      ),
     ),
   );
 }
