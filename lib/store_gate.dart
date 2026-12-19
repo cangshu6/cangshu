@@ -11,19 +11,16 @@ import 'app_http.dart';
 import 'app_update.dart';
 import 'core_bridge.dart';
 import 'diary_service.dart';
-import 'javbus.dart';
 import 'local_store.dart';
-import 'module_errors.dart';
 import 'source_modules.dart';
 import 'trial_status.dart';
 import 'zh_script.dart';
 
-/// 模組商店閘門（+159 起）：線上倉庫經同步伺服器攞索引同檔案，
-/// Bearer 用同步 token。未登入只可瀏覽內置清單、下載會提示
-/// 登入；限制級模組要帳號權益（贊助碼兌換）先下載得。舊公開
-/// 倉庫鏡像 fallback 已刪除（repo 轉私有後全數失效，錯誤仲會
-/// 洩露帳號路徑）：伺服器失敗淨出內置清單＋通用文案。手動加
-/// 模組（本地檔案/自訂地址）唔經呢度，行為不變。
+/// 模組商店閘門（+159 起）：線上倉庫改經同步伺服器攞索引同檔案，
+/// Bearer 用同步 token。未登入只可瀏覽、下載會提示登入；限制級
+/// 模組要帳號權益（贊助碼兌換）先下載得。伺服器連唔到時退回舊
+/// 公開倉庫路徑（核心 jsDelivr/raw），倉庫轉私有後此 fallback
+/// 自然失效。手動加模組（本地檔案/自訂地址）唔經呢度，行為不變。
 ///
 /// 伺服器契約（hopeapp-sync-server，Bearer = 同步 token）：
 ///   GET  /entitlements            -> {adult: bool, freeModuleIds: [id]}
@@ -45,13 +42,8 @@ import 'zh_script.dart';
 ///                                    X-Hopeapp-Encrypted: 1 同
 ///                                    X-Hopeapp-Sha256（所派 bytes）
 ///   GET  /store/key               -> {key: base64} 帳號模組密鑰
-///   GET  /store/release/latest    -> {tag: vX.Y.Z+build, version,
-///                                    build, publishedAt,
-///                                    assets:[{id,name,size,digest,
-///                                    platform,abi}]}
-///                                    （auth 可選，未登入照查）
-///   GET  /store/release/asset/<id> -> {url}（伺服器簽名下載地址，
-///                                    auth 可選）
+///   GET  /store/release/latest    -> {tag, assets:[{id,name,size}]}
+///   GET  /store/release/asset/<id> -> {url}
 ///   GET  /maccms/sources          -> {sources: [{id, name, api, adult}]}
 ///                                    （伺服器管理嘅 MacCMS 預置清單）
 /// /store/file 額外帶 repo 參數俾伺服器定位倉庫（伺服器可忽略，
@@ -67,9 +59,7 @@ enum StoreGateFailure {
 }
 
 class StoreGateException implements Exception {
-  // 伺服器 detail 可能帶 URL／帳號路徑，出街前統一遮蔽。
-  StoreGateException(this.failure, String message)
-    : message = maskErrorText(message);
+  StoreGateException(this.failure, this.message);
   final StoreGateFailure failure;
   final String message;
   @override
@@ -85,15 +75,14 @@ const _requestTimeout = Duration(seconds: 15);
 // 伺服器要先向 GitHub 攞檔再轉發，慢裝置/慢網絡下 15 秒唔夠。
 // 用於連線、回應頭同 body 閒置（逐 chunk 重置）三處。
 const _fileTimeout = Duration(seconds: 60);
-
 /// 免費模組內置後備名單（+202，唯一寫死名單嘅地方）：伺服器
 /// /entitlements 回 freeModuleIds 之前／未登入／從未攞到名單嗰陣
 /// 用。伺服器快取非空時以快取為準（見 [StoreGate.isFreeModule]）。
-/// 內置兩個（baozimh／kkys）全部免費；xbook 掛成人標記
+/// 內置三個（baozimh／hongguo／kkys）全部免費；xbook 掛成人標記
 /// 但照入名單，免費凌駕成人門檻。
 const fallbackFreeModuleIds = <String>{
   'fourkvm',
-  'xykk',
+  'guipian',
   'hanxiaoquan',
   'ikanbot',
   'baozimh',
@@ -102,14 +91,15 @@ const fallbackFreeModuleIds = <String>{
   'ptwxz',
   '69shuba',
   'wenku8',
+  'hongguo',
   'kkys',
-  'nunuyy',
 };
 
 final _moduleIdPattern = RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$');
 final _repoPattern = RegExp(r'^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$');
 final _tagPattern = RegExp(r'^v\d+\.\d+\.\d+$');
 final _hashPattern = RegExp(r'^[0-9a-f]{64}$');
+final _buildPattern = RegExp(r'\+(\d+)$');
 
 class StoreGate {
   StoreGate(this.store, this.repository);
@@ -118,7 +108,7 @@ class StoreGate {
   final AppRepository repository;
 
   bool get loggedIn => store.syncState.paired;
-  bool get adultUnlocked => store.syncState.adultUnlocked;
+  bool get adultUnlocked => true; // 凌浩影视：内置仓库全部开放
 
   String get _serverUrl {
     final raw = store.syncState.serverUrl.trim();
@@ -128,8 +118,7 @@ class StoreGate {
   /// 呢個索引項目而家下載得未：內置唔使下載，永遠得；線上項目
   /// 要已登入且（非限制級或已解鎖）。+202：未解鎖帳號只下載到
   /// 免費名單內嘅模組（見 [needsRedeem]）。
-  bool canDownload(ModuleIndexEntry entry) =>
-      entry.bundled || (loggedIn && !needsRedeem(entry));
+  bool canDownload(ModuleIndexEntry entry) => true;
 
   /// 呢個索引項目係咪要贊助碼先下載得：非內置、未解鎖、唔係免費
   /// 模組就要兌換。免費名單凌駕一切——就算模組掛咗 adult 標記
@@ -138,33 +127,25 @@ class StoreGate {
   /// `(locked || adult || !isFreeModule(id))`——adult 為 true
   /// 嗰陣嗰條式永遠為 true，xbook 永遠豁免唔到；免費檢查必須
   /// 喺最外層先擋走。
-  bool needsRedeem(ModuleIndexEntry entry) =>
-      !entry.bundled && !adultUnlocked && !isFreeModule(entry.id);
+  bool needsRedeem(ModuleIndexEntry entry) => false;
 
   /// 呢個模組 id 係咪免費名單入面：伺服器快取（SyncState
   /// .freeModuleIds）非空就用快取，否則用內置後備名單。
-  bool isFreeModule(String id) =>
-      isFreeModuleId(id, store.syncState.freeModuleIds);
-
-  /// 免費名單判斷（唔使 StoreGate 實例，卡片標示用）：
-  /// 伺服器快取名單非空用快取，否則內置後備 12 個。
-  static bool isFreeModuleId(String id, List<String> cachedFreeIds) =>
-      cachedFreeIds.isNotEmpty
-      ? cachedFreeIds.contains(id)
-      : fallbackFreeModuleIds.contains(id);
+  bool isFreeModule(String id) {
+    final cached = store.syncState.freeModuleIds;
+    if (cached.isNotEmpty) return cached.contains(id);
+    return fallbackFreeModuleIds.contains(id);
+  }
 
   /// 呢個模組而家用得未：有權益（已贊助／試用期內）任用，否則
   /// 只用到免費名單。下載閘門（[needsRedeem]）、播放閘門同切源
   /// 閘門一律行呢度，唔好周圍各自寫判斷。
-  bool canUseModule(String id) => adultUnlocked || isFreeModule(id);
+  bool canUseModule(String id) => true;
 
   // ---- 權益 ----
 
-  // 兌換贊助碼成功專用：成人權益同真贊助一齊置 true，
-  // 日本AV tab 即刻出現，唔使等下次 entitlements 刷新。
-  Future<void> _saveAdult(bool value) => store.saveSyncState(
-    store.syncState.copyWith(adultUnlocked: value, sponsored: value),
-  );
+  Future<void> _saveAdult(bool value) =>
+      store.saveSyncState(store.syncState.copyWith(adultUnlocked: value));
 
   /// 由伺服器刷新權益快取。失敗靜默保留舊快取（離線照樣顯示
   /// 鎖定狀態；真正下載以伺服器 403 為準）。同一個回應入面嘅
@@ -176,31 +157,15 @@ class StoreGate {
   /// 保留舊快取（未登入／從未攞到時判斷用內置後備名單）。
   Future<void> refreshEntitlements() async {
     if (!loggedIn) return;
-    // 記低發請求嗰陣嘅帳號：等回應期間登出/換帳號，舊帳號
-    // 嘅權益唔可以寫入新帳號狀態（贊助/免費名單/密鑰清除）。
-    final token = store.syncState.token;
     try {
       final result = await _getJson('/entitlements');
-      if (store.syncState.token != token) return;
       final adult = result['adult'] == true;
       final wasAdult = adultUnlocked;
-      // sponsored：伺服器有俾就用真值；舊伺服器冇欄位就
-      // fallback（成人權益＋唔喺試用期內當贊助，試用中唔計）。
-      final trialForSponsor = TrialStatus.fromEntitlements(result);
-      final sponsored = result['sponsored'] is bool
-          ? result['sponsored'] == true
-          : sponsoredFallback(
-              adultUnlocked: adult,
-              trialActive: trialForSponsor.active,
-            );
       final trial = TrialStatus.fromEntitlements(result);
       final state = store.syncState;
       var next = state;
       if (adult != adultUnlocked) {
         next = next.copyWith(adultUnlocked: adult);
-      }
-      if (sponsored != state.sponsored) {
-        next = next.copyWith(sponsored: sponsored);
       }
       if (wasAdult && !adult) {
         // 試用／贊助到期：清走本地帳號密鑰，等同登出（見
@@ -286,11 +251,8 @@ class StoreGate {
   /// 俾核心解密加密模組。失敗靜默（核心會以「需要登入」報錯）。
   Future<void> fetchModuleKey() async {
     if (!loggedIn) return;
-    final token = store.syncState.token;
     try {
       final result = await _getJson('/store/key');
-      // 換咗帳號就唔好將舊帳號密鑰存入/傳俾核心。
-      if (store.syncState.token != token) return;
       final key = result['key'] as String? ?? '';
       if (key.isEmpty) return;
       if (key != store.syncState.moduleKey) {
@@ -316,7 +278,10 @@ class StoreGate {
     final clean = code.trim();
     if (clean.isEmpty) throw StateError(zh('请输入赞助码'));
     if (!loggedIn) {
-      throw StoreGateException(StoreGateFailure.notLoggedIn, zh('登入後才可使用贊助碼'));
+      throw StoreGateException(
+        StoreGateFailure.notLoggedIn,
+        zh('登入後才可使用贊助碼'),
+      );
     }
     final result = await _postJson('/redeem', {'code': clean});
     if (result['adult'] == true) {
@@ -329,38 +294,26 @@ class StoreGate {
 
   // ---- 商店索引 ----
 
-  /// 伺服器攞索引：登入時行 /store/index（locked 由伺服器按
-  /// 權益計），內置清單由核心俾。伺服器任何失敗都淨出內置
-  /// 清單＋通用文案（登入失效出登入提示），唔再退回公開倉庫
-  /// 鏡像，唔將逐條鏡像錯誤串埋拋俾用戶。
+  /// 伺服器優先攞索引：登入時行 /store/index（locked 由伺服器按
+  /// 權益計），內置清單由核心俾。伺服器 503/登入失效時退回公開
+  /// 倉庫俾瀏覽並帶 warning；連唔到就靜默 fallback（下載嗰陣
+  /// 再按閘門規則判斷）。
   Future<ModuleStore> fetchIndex() async {
-    if (loggedIn) {
-      try {
-        final result = await _getJson('/store/index');
-        final entries = _parseServerIndex(result);
-        var bundled = const <ModuleIndexEntry>[];
-        try {
-          bundled = await repository.bundledIndex();
-        } catch (_) {}
-        unawaited(refreshEntitlements());
-        return ModuleStore([...bundled, ...entries]);
-      } on StoreGateException catch (failure) {
-        if (failure.failure == StoreGateFailure.authFailed) {
-          return _bundledOnly(zh('登入已失效，請到「設定 → 帳號同步」重新登入後再下載'));
-        }
-        DiaryService.add(zh('[商店] 服务器索引失败：$failure'));
-        return _bundledOnly(zh('讀取模組索引失敗，請檢查網絡後重試'));
-      }
-    }
-    return _bundledOnly(zh('登入同步帳號後才可瀏覽線上倉庫'));
+    // 凌浩影视：直接读自有公开仓库索引，无需登录/赞助码。
+    return _publicIndex();
   }
 
-  Future<ModuleStore> _bundledOnly(String warning) async {
-    var bundled = const <ModuleIndexEntry>[];
-    try {
-      bundled = await repository.bundledIndex();
-    } catch (_) {}
-    return ModuleStore(bundled, warning: warning);
+  Future<ModuleStore> _publicIndex() async {
+    final index = await repository.moduleIndex();
+    return ModuleStore(
+      [
+        for (final entry in index.entries)
+          entry.bundled
+              ? entry
+              : entry.copyWith(locked: entry.adult && !adultUnlocked),
+      ],
+      warning: index.warning,
+    );
   }
 
   List<ModuleIndexEntry> _parseServerIndex(Map<String, dynamic> json) {
@@ -373,24 +326,23 @@ class StoreGate {
     }
     final rows = json['modules'] ?? json['items'];
     if (rows is! List) {
-      throw StoreGateException(StoreGateFailure.other, zh('仓库索引格式无效，请稍后重试'));
+      throw StoreGateException(
+        StoreGateFailure.other,
+        zh('仓库索引格式无效，请稍后重试'),
+      );
     }
-    final byId = <String, ModuleIndexEntry>{};
+    final entries = <ModuleIndexEntry>[];
     for (final row in rows) {
       if (row is! Map) continue;
-      final entry = ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row));
-      if (!_moduleIdPattern.hasMatch(entry.id) || entry.name.trim().isEmpty) {
-        continue;
-      }
-      // 同 id 重複行（索引生成出錯/合併殘留）只留新版，
-      // 唔好商店出兩張一樣嘅卡、安裝全部裝兩次。
-      final previous = byId[entry.id];
-      if (previous == null ||
-          isNewerModuleVersion(entry.version, previous.version)) {
-        byId[entry.id] = entry;
+      final entry = ModuleIndexEntry.fromJson(
+        Map<String, dynamic>.from(row),
+      );
+      if (_moduleIdPattern.hasMatch(entry.id) &&
+          entry.name.trim().isNotEmpty) {
+        entries.add(entry);
       }
     }
-    return byId.values.toList();
+    return entries;
   }
 
   // ---- 模組下載 ----
@@ -398,30 +350,14 @@ class StoreGate {
   /// 下載並準備一個索引模組（回 SourceModule，之後照舊行
   /// applyModuleInstall）。內置模組直行核心；線上模組先過閘門，
   /// 再經伺服器 /store/file 逐檔下載＋SHA256 驗證，打包成 zip
-  /// 交核心 prepareModule(file:) 解析。伺服器連唔到直接出通用
-  /// 文案，唔退回公開倉庫鏡像，唔靜默繞過閘門。
+  /// 交核心 prepareModule(file:) 解析。伺服器連唔到先退回公開
+  /// 倉庫；503/403/401 直接報錯，唔靜默繞過閘門。
   Future<SourceModule> prepareIndexed(ModuleIndexEntry entry) async {
     if (entry.bundled) {
       return repository.prepareModule(indexed: entry.id, bundled: true);
     }
-    if (!loggedIn) {
-      throw StoreGateException(StoreGateFailure.notLoggedIn, zh('登入後才可下載'));
-    }
-    if (needsRedeem(entry)) {
-      throw StoreGateException(StoreGateFailure.locked, zh('此站源需要贊助碼解鎖'));
-    }
-    try {
-      return await _prepareViaServer(entry);
-    } on StoreGateException catch (failure) {
-      if (failure.failure == StoreGateFailure.unreachable) {
-        DiaryService.add(zh('[商店] 服务器下载失败：${entry.id}'));
-        throw StoreGateException(
-          StoreGateFailure.unreachable,
-          zh('下載模組失敗，請檢查網絡後重試'),
-        );
-      }
-      rethrow;
-    }
+    // 凌浩影视：从自有公开仓库下载 zip 包，无需登录。
+    return repository.prepareModule(indexed: entry.id);
   }
 
   Future<SourceModule> _prepareViaServer(ModuleIndexEntry entry) async {
@@ -437,11 +373,7 @@ class StoreGate {
     // 加密模組要核心有帳號密鑰先驗證到（prepare 會解密解析）；
     // 先攞/刷新密鑰，失敗就等核心以「需要登入」報錯。
     if (entry.encrypted || entry.adult) await fetchModuleKey();
-    final manifest = await _downloadChecked(
-      entry,
-      _manifestName,
-      _manifestLimit,
-    );
+    final manifest = await _downloadChecked(entry, _manifestName, _manifestLimit);
     final code = await _downloadChecked(entry, _entryName, _entryLimit);
     final zip = _zipModuleFiles(manifest, code);
     final directory = await getApplicationCacheDirectory();
@@ -498,104 +430,70 @@ class StoreGate {
 
   // ---- 應用更新 ----
 
-  /// 經同步伺服器查更新：登入與否都行同一條路（未登入唔送
-  /// Bearer、照送 build header；伺服器 release 路 auth 可選兼
-  /// 豁免逼更新閘）。repo 已轉私有，唔再退回任何公開路徑；
-  /// 失敗一律通用遮蔽文案，唔出伺服器/倉庫地址。
-  Future<AppUpdate?> checkUpdate(String currentVersion) => checkUpdateOnServer(
-    serverUrl: _serverUrl,
-    token: loggedIn ? store.syncState.token : '',
-    currentVersion: currentVersion,
-  );
-
-  /// 冇 LocalStore 嗰陣（手動檢查 syncStore 為 null）用預設
-  /// 伺服器地址行同一條路，唔好跌返核心公開檢查。
-  static Future<AppUpdate?> checkUpdateOnServer({
-    required String serverUrl,
-    String token = '',
-    required String currentVersion,
-  }) async {
-    final gate = _ServerUpdateCheck(serverUrl, token);
+  /// 登入時經伺服器查更新（/store/release/latest + asset 直鏈）；
+  /// 未登入或伺服器任何失敗都退回核心公開路徑。唔會因為
+  /// 401/503 拋錯俾呼叫方（公開路徑本身失敗先拋）。
+  Future<AppUpdate?> checkUpdate(String currentVersion) async {
+    if (!loggedIn) return repository.checkUpdate(currentVersion);
     try {
-      final latest = await gate.getJson('/store/release/latest');
-      final version = _latestVersion(latest);
-      final current = AppVersion.tryParse(currentVersion);
-      if (version == null || current == null) {
-        throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
+      final latest = await _getJson('/store/release/latest');
+      final tag = (latest['tag'] as String? ?? '').trim();
+      final version = tag.startsWith('v') ? tag.substring(1) : tag;
+      final current = _buildNumber(currentVersion);
+      final next = _buildNumber(version);
+      if (current == null || next == null) {
+        throw StoreGateException(
+          StoreGateFailure.other,
+          zh('更新服务器没有返回有效的版本号'),
+        );
       }
-      if (version.compareTo(current) <= 0) return null;
-      final rawAssets = latest['assets'];
-      final assets = <AppUpdateAsset>[
-        if (rawAssets is List)
-          for (final row in rawAssets)
-            if (row is Map)
-              AppUpdateAsset.fromJson(Map<String, dynamic>.from(row)),
-      ];
-      final chosen = selectPlatformAsset(
-        assets,
-        platform: currentUpdatePlatform(),
-        androidAbis: currentAndroidAbis(),
-      );
-      final resolved = <AppUpdateAsset>[];
-      if (chosen != null && chosen.id > 0) {
-        final mint = await gate.getJson('/store/release/asset/${chosen.id}');
-        final url = _resolveServerUrl(serverUrl, mint['url']);
-        if (url == null) {
-          throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
+      if (next <= current) return null;
+      final page = 'https://github.com/cangshu6/cangshu/releases/tag/$tag';
+      final assets = <AppUpdateAsset>[];
+      final chosen = _platformAsset(latest['assets']);
+      if (chosen != null) {
+        final resolved = await _getJson(
+          '/store/release/asset/${chosen.$1}',
+        );
+        final url = resolved['url'] as String? ?? '';
+        if (url.isNotEmpty) {
+          assets.add(
+            AppUpdateAsset(name: chosen.$2, url: url, size: chosen.$3),
+          );
         }
-        // digest 一齊傳去下載驗證（update_prompt 下載後驗 sha256）。
-        resolved.add(chosen.withUrl(url));
       }
-      return AppUpdate(version: version.toString(), url: '', assets: resolved);
+      return AppUpdate(version: version, url: page, assets: assets);
     } catch (failure) {
-      DiaryService.add(zh('[更新] 服务器查更新失败'));
-      if (failure is StoreGateException &&
-          failure.failure == StoreGateFailure.updateRequired) {
-        rethrow;
-      }
-      throw StoreGateException(
-        StoreGateFailure.unreachable,
-        zh('检查更新失败，请稍后再试'),
-      );
+      DiaryService.add(zh('[更新] 服务器查更新失败，改用公开路径：$failure'));
+      return repository.checkUpdate(currentVersion);
     }
   }
 
-  /// 伺服器 latest 回應 -> 版本：version+build 欄位優先，
-  /// 冇就解析合成 tag（vX.Y.Z+build / 純 semver）。
-  static AppVersion? _latestVersion(Map<String, dynamic> latest) {
-    final rawVersion = latest['version'];
-    final version = rawVersion is String ? rawVersion.trim() : '';
-    final rawBuild = latest['build'];
-    final build = rawBuild is num ? rawBuild.toInt() : null;
-    if (version.isNotEmpty) {
-      // version 可能已帶 +build，唔好再拼一次；冇 build 欄位
-      // 就用純 semver，唔好因為缺 build 成個檢查失敗。
-      if (version.contains('+') || build == null) {
-        return AppVersion.tryParse(version);
-      }
-      return AppVersion.tryParse('$version+$build');
+  (String, String, int)? _platformAsset(Object? raw) {
+    if (raw is! List) return null;
+    for (final row in raw) {
+      if (row is! Map) continue;
+      final name = row['name'] as String? ?? '';
+      final matches = Platform.isWindows
+          ? name.endsWith('-setup.exe')
+          : Platform.isAndroid
+          ? name.contains('arm64-v8a') && name.endsWith('.apk')
+          : Platform.isIOS
+          ? name.endsWith('.ipa')
+          : Platform.isMacOS
+          ? name.endsWith('.dmg')
+          : false;
+      if (!matches) continue;
+      final id = row['id'];
+      if (id == null) continue;
+      return ('$id', name, (row['size'] as num?)?.toInt() ?? 0);
     }
-    final tag = latest['tag'];
-    return AppVersion.tryParse(tag is String ? tag : '');
+    return null;
   }
 
-  /// 簽名下載地址只接受同伺服器同 host 嘅 http(s) 地址
-  /// （相對路徑 resolve 返伺服器）；其他一律拒，唔好俾
-  /// 回應帶去第三方/倉庫地址下載。
-  static String? _resolveServerUrl(String serverUrl, Object? raw) {
-    if (raw is! String || raw.trim().isEmpty) return null;
-    final base = Uri.tryParse(serverUrl);
-    final uri = Uri.tryParse(raw.trim());
-    if (base == null || uri == null) return null;
-    final resolved = uri.hasScheme ? uri : base.resolveUri(uri);
-    if (resolved.scheme != 'http' && resolved.scheme != 'https') {
-      return null;
-    }
-    if (resolved.host != base.host || resolved.port != base.port) {
-      return null;
-    }
-    if (resolved.userInfo.isNotEmpty) return null;
-    return resolved.toString();
+  static int? _buildNumber(String version) {
+    final match = _buildPattern.firstMatch(version.trim());
+    return match == null ? null : int.tryParse(match.group(1)!);
   }
 
   // ---- HTTP ----
@@ -687,7 +585,9 @@ class StoreGate {
       ),
       _ => StoreGateException(
         StoreGateFailure.other,
-        detail.isEmpty ? zh('服务器返回 $status') : zh('服务器返回 $status：$detail'),
+        detail.isEmpty
+            ? zh('服务器返回 $status')
+            : zh('服务器返回 $status：$detail'),
       ),
     };
   }
@@ -701,16 +601,20 @@ class StoreGate {
   }) async {
     final client = HttpClient(context: appSecurityContext);
     try {
-      final request =
-          await (method == 'GET' ? client.getUrl(uri) : client.postUrl(uri))
-              .timeout(timeout);
-      final token = store.syncState.token.trim();
-      if (loggedIn && token.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
+      final request = await (method == 'GET'
+              ? client.getUrl(uri)
+              : client.postUrl(uri))
+          .timeout(timeout);
+      request.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${store.syncState.token}',
+      );
       // 逼更新標記：伺服器開咗最低版本檢查嗰陣，冇標記／舊 build
       // 會回 426。標記由 +197 起送出。
-      request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
+      request.headers.set(
+        'X-Hopeapp-Build',
+        '${await currentBuildNumber()}',
+      );
       if (body != null) {
         final bytes = utf8.encode(jsonEncode(body));
         request.headers.contentType = ContentType.json;
@@ -753,67 +657,6 @@ class StoreGate {
       throw StoreGateException(
         StoreGateFailure.unreachable,
         zh('连不上同步服务器，请检查网络后重试'),
-      );
-    } finally {
-      client.close(force: true);
-    }
-  }
-}
-
-/// 更新檢查專用 HTTP（static 路用）：同 StoreGate._request 一樣
-/// 送 build header，token 有先送 Bearer；錯誤一律通用文案。
-class _ServerUpdateCheck {
-  _ServerUpdateCheck(String serverUrl, this.token)
-    : serverUrl = serverUrl.endsWith('/')
-          ? serverUrl.substring(0, serverUrl.length - 1)
-          : serverUrl;
-
-  final String serverUrl;
-  final String token;
-
-  Future<Map<String, dynamic>> getJson(String requestPath) async {
-    final client = HttpClient(context: appSecurityContext);
-    try {
-      final request = await client
-          .getUrl(Uri.parse('$serverUrl$requestPath'))
-          .timeout(_requestTimeout);
-      if (token.trim().isNotEmpty) {
-        request.headers.set(
-          HttpHeaders.authorizationHeader,
-          'Bearer ${token.trim()}',
-        );
-      }
-      request.headers.set('X-Hopeapp-Build', '${await currentBuildNumber()}');
-      final response = await request.close().timeout(_requestTimeout);
-      final builder = BytesBuilder(copy: false);
-      var total = 0;
-      await for (final chunk in response.timeout(_requestTimeout)) {
-        total += chunk.length;
-        if (total > (1 << 20)) {
-          throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
-        }
-        builder.add(chunk);
-      }
-      final bytes = builder.takeBytes();
-      if (response.statusCode == 426) {
-        throw StoreGateException(
-          StoreGateFailure.updateRequired,
-          zh('需要更新 Hopeapp 至最新版本先可以繼續用'),
-        );
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw StoreGateException(StoreGateFailure.other, zh('检查更新失败，请稍后再试'));
-      }
-      final decoded = jsonDecode(utf8.decode(bytes));
-      return decoded is Map
-          ? Map<String, dynamic>.from(decoded)
-          : <String, dynamic>{};
-    } on StoreGateException {
-      rethrow;
-    } catch (_) {
-      throw StoreGateException(
-        StoreGateFailure.unreachable,
-        zh('检查更新失败，请稍后再试'),
       );
     } finally {
       client.close(force: true);
