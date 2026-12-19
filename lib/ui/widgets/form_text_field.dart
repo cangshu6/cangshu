@@ -16,6 +16,8 @@ class FormTextField extends StatelessWidget {
     this.enabled = true,
     this.autofocus = false,
     this.maxLength,
+    this.minLines,
+    this.maxLines = 1,
     this.onSubmitted,
     this.onChanged,
   });
@@ -27,6 +29,11 @@ class FormTextField extends StatelessWidget {
   final bool enabled;
   final bool autofocus;
   final int? maxLength;
+
+  /// 多行输入（如批量粘贴地址）：maxLines > 1 时换行键插入
+  /// 换行而非提交，键盘类型切 multiline。
+  final int? minLines;
+  final int maxLines;
   final ValueChanged<String>? onSubmitted;
   final ValueChanged<String>? onChanged;
 
@@ -41,7 +48,14 @@ class FormTextField extends StatelessWidget {
           enabled: enabled,
           autofocus: autofocus,
           obscureText: obscure,
-          keyboardType: url ? TextInputType.url : null,
+          keyboardType: maxLines > 1
+              ? TextInputType.multiline
+              : url
+              ? TextInputType.url
+              : null,
+          minLines: minLines,
+          maxLines: maxLines,
+          textInputAction: maxLines > 1 ? TextInputAction.newline : null,
           enableSuggestions: !obscure && !url,
           autocorrect: !obscure && !url,
           inputFormatters: [
@@ -134,7 +148,7 @@ class _TelevisionTextFieldState extends State<_TelevisionTextField> {
                   ),
               ],
             ),
-            maxLines: 1,
+            maxLines: _field.maxLines,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodyLarge,
           ),
