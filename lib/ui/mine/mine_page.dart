@@ -34,7 +34,7 @@ class MinePage extends StatelessWidget {
   final FocusNode entryFocus;
   final VoidCallback onExitUp;
 
-  /// 四合一大厅模式：非空时在条目最前显示「返回大厅」。
+  /// 四合一大厅模式回调；「我的」页不显示返回大厅入口，系统返回键回大厅逻辑在 AppShell。
   final VoidCallback? onBackToLobby;
 
   @override
@@ -69,12 +69,6 @@ class MinePage extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
     children: [
-      if (onBackToLobby != null)
-        _Entry(
-          icon: Icons.grid_view_rounded,
-          title: '返回大厅',
-          onTap: onBackToLobby!,
-        ),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -111,12 +105,6 @@ class MinePage extends StatelessWidget {
 
   Widget _wide(BuildContext context) {
     final items = <Widget>[
-      if (onBackToLobby != null)
-        _Entry(
-          icon: Icons.grid_view_rounded,
-          title: '返回大厅',
-          onTap: onBackToLobby!,
-        ),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -176,15 +164,6 @@ class MinePage extends StatelessWidget {
       child: Row(
         spacing: 20,
         children: [
-          if (onBackToLobby != null)
-            Expanded(
-              child: _TelevisionEntry(
-                icon: Icons.grid_view_rounded,
-                title: '返回大厅',
-                subtitle: '回到影视 / 漫画 / 音乐 / 小说大厅',
-                onTap: onBackToLobby!,
-              ),
-            ),
           Expanded(
             child: _TelevisionEntry(
               icon: Icons.extension_outlined,
