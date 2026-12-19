@@ -55,41 +55,8 @@ class LiveSource {
       protocol == LiveProtocol.room ||
       protocol == LiveProtocol.module;
 
-  /// 默认斗鱼，其次哔哩哔哩、虎牙，原有的秀果直播排在最后。
-  static const values = <LiveSource>[
-    LiveSource(
-      id: 'douyu',
-      name: '斗鱼',
-      description: '游戏 · 娱乐 · 赛事',
-      protocol: LiveProtocol.room,
-      endpoints: ['https://www.douyu.com'],
-    ),
-    LiveSource(
-      id: 'bilibili',
-      name: '哔哩哔哩',
-      description: '游戏 · 娱乐 · 赛事',
-      protocol: LiveProtocol.room,
-      endpoints: ['https://live.bilibili.com'],
-    ),
-    LiveSource(
-      id: 'huya',
-      name: '虎牙',
-      description: '游戏 · 娱乐 · 赛事',
-      protocol: LiveProtocol.room,
-      endpoints: ['https://www.huya.com'],
-    ),
-    LiveSource(
-      id: 'xiuguo',
-      name: '秀果直播',
-      description: '主播直播 · 实时开播',
-      protocol: LiveProtocol.pingtai,
-      endpoints: [
-        'http://api.vipmisss.com:81/xcdsw',
-        'http://api.hclyz.com:81/mf',
-      ],
-      adult: true,
-    ),
-  ];
+  /// 仓鼠版不内置直播源，直播源全部来自手动导入的模块。
+  static const values = <LiveSource>[];
 
   /// 绿色模式放行的直播分类名。改成白名单而不是罗列成人特征词：直播面板的
   /// 分类以「卡哇伊」「花蝴蝶」「蜜桃」「小妲己」这类花名为主，黑名单列不全，
@@ -152,14 +119,6 @@ class LiveSource {
       .firstOrNull;
 
   static bool isBuiltin(String id) => values.any((source) => source.id == id);
-
-  /// 綠色模式下直播收藏可唔可以出：只認現行可見源（內置公開
-  /// 平台/申報 livePublic 模組）；成人源、已卸載源、未知源
-  /// 一律 fail-closed 隱藏，記錄保留。
-  static bool isGreenVisibleSource(String id) {
-    final source = byId(id);
-    return source != null && !source.adult;
-  }
 
   LiveSource copyWith({bool? enabled}) => LiveSource(
     id: id,
