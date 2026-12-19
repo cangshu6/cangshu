@@ -15,10 +15,17 @@ import '../../zh_script.dart';
 /// 后续加新功能只往 [_entries] 列表里加一条数据，
 /// 网格自动多一张卡，UI 不用改。
 class LobbyPage extends StatelessWidget {
-  const LobbyPage({super.key, required this.onOpenVideo});
+  const LobbyPage({
+    super.key,
+    required this.onOpenVideo,
+    required this.onOpenComic,
+  });
 
   /// 进入影视子软件。
   final VoidCallback onOpenVideo;
+
+  /// 进入漫画子软件。
+  final VoidCallback onOpenComic;
 
   /// 大厅入口定义（集中一处）：新增功能卡只加一条。
   List<_LobbyEntry> _entries(BuildContext context) => <_LobbyEntry>[
@@ -39,8 +46,7 @@ class LobbyPage extends StatelessWidget {
           coverAsset: 'assets/lobby/cover-comic.webp',
           icon: Icons.auto_stories_rounded,
           colors: const [Color(0xFFF59E0B), Color(0xFFD97706)],
-          onTap: () =>
-              _openComingSoon(context, '仓鼠漫画', Icons.auto_stories_rounded),
+          onTap: onOpenComic,
         ),
         _LobbyEntry(
           key: const ValueKey('lobby-music'),
