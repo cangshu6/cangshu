@@ -58,11 +58,15 @@ enum SettingsGroup {
 
   // 仓鼠版设置页不显示「账号同步」（用户）、「关于」（含版本/检查更新）、
   // 「演员资料」与「使用说明」入口；分组与底层逻辑保留，仅隐藏 UI 入口。
-  bool get visible =>
+  bool get visible => visibleIn(comic: false);
+
+  /// 仓鼠漫画设置不显示「播放」「弹幕」（影视版保留）。
+  bool visibleIn({required bool comic}) =>
       this != sync &&
       this != about &&
       this != metadata &&
       this != help &&
+      (!comic || (this != playback && this != danmaku)) &&
       (this != slacking || Platform.isWindows || Platform.isMacOS);
 }
 
@@ -109,8 +113,11 @@ class SettingsSection extends StatelessWidget {
     required this.store,
     required this.editor,
     required this.open,
+    this.comic = false,
   });
   final SettingsGroup group;
+  // 当前子软件上下文：true=仓鼠漫画，false=仓鼠影视。
+  final bool comic;
   final LocalStore store;
   final ResourceSettingsEditor editor;
   final OpenSubpage open;
@@ -632,12 +639,18 @@ class SettingsSection extends StatelessWidget {
       for (final source in store.macCmsServerSources)
         source['id'] as String? ?? '',
     }..remove('');
+    // 仓鼠：代理列表按子软件分开——影视只列影视已安装模块，
+    // 漫画只列漫画已安装模块；内置/服务器源一律不列。
+    final scope = comic ? 'comic' : 'video';
     final groups = <String, String>{
       for (final site in SourceSite.allValues)
         if (!site.macCms &&
+            !site.tabOnly &&
             site.origin != 'builtin' &&
-            !serverIds.contains(site.id))
-          site.groupId: site.displayGroupName,
+            !serverIds.contains(site.id) &&
+            (site.scope == scope ||
+                (site.scope.isEmpty && site.comic == comic)))
+          '$scope:${site.groupId}': site.displayGroupName,
     };
     if (groups.isEmpty) return const [];
     return [

@@ -93,8 +93,11 @@ class SettingsPage extends StatefulWidget {
     super.key,
     required this.store,
     this.initialGroup = SettingsGroup.appearance,
+    this.comic = false,
   });
   final LocalStore store;
+  // 当前子软件上下文：true=仓鼠漫画，false=仓鼠影视。
+  final bool comic;
   final SettingsGroup initialGroup;
 
   @override
@@ -173,6 +176,7 @@ class _SettingsPageState extends State<SettingsPage> {
     store: widget.store,
     editor: _editor!,
     open: _open,
+    comic: widget.comic,
   );
 
   void _open(String title, WidgetBuilder body) {
@@ -258,7 +262,7 @@ class _SettingsPageState extends State<SettingsPage> {
           GroupCard(
             children: [
               for (final group in SettingsGroup.values)
-                if (group.visible)
+                if (group.visibleIn(comic: widget.comic))
                   SettingsTile(
                     icon: group.icon,
                     title: group.label,
@@ -383,7 +387,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<Widget> _groupItems(bool television) => [
     for (final group in SettingsGroup.values)
-      if (group.visible)
+      if (group.visibleIn(comic: widget.comic))
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: SettingsGroupItem(
