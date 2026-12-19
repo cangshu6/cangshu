@@ -27,7 +27,6 @@ import '../widgets/group_card.dart';
 import 'appearance_settings.dart';
 import 'backup_actions.dart';
 import 'boss_key_tile.dart';
-import 'kernel_priority_tile.dart';
 import 'diary_view.dart';
 import 'settings_rows.dart';
 import 'sync_account_view.dart';
@@ -57,8 +56,12 @@ enum SettingsGroup {
   /// `_DetailHeader`, `SettingsTile`, `SettingsGroupItem`) reads this.
   String get label => zh(_label);
 
+  // 仓鼠版设置页不显示「账号同步」（用户）与「关于」（含版本/检查更新）入口；
+  // 分组与底层逻辑保留，仅隐藏 UI 入口。
   bool get visible =>
-      this != slacking || Platform.isWindows || Platform.isMacOS;
+      this != sync &&
+      this != about &&
+      (this != slacking || Platform.isWindows || Platform.isMacOS);
 }
 
 typedef OpenSubpage = void Function(String title, WidgetBuilder body);
@@ -220,12 +223,6 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
-          KernelPriorityTile(
-            value: preferences.kernelPriority,
-            onChanged: (priority) => savePreferences(
-              preferences.copyWith(kernelPriority: priority),
-            ),
-          ),
           ValueTile<TelevisionDecoder>(
             title: '解码方式',
             subtitle: '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效',
