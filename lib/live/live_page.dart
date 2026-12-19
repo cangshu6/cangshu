@@ -58,15 +58,6 @@ class _LivePageState extends State<LivePage> {
 
   List<LiveSource> get _sources => LiveSource.visibleAll(widget.greenMode);
 
-  /// 直播收藏顯示清單：綠色模式下成人/已卸載源收藏成條隱藏
-  /// （數量跟住），記錄保留，關閉綠色即返嚟。
-  List<LiveChannel> get _visibleFavourites => widget.greenMode
-      ? [
-          for (final channel in widget.store.favourites)
-            if (LiveSource.isGreenVisibleSource(channel.source)) channel,
-        ]
-      : widget.store.favourites;
-
   // 两条横向栏各自持有 controller：桌面端要靠它显示可拖动的滚动条。
   final _sourceScroll = ScrollController();
   final _platformScroll = ScrollController();
@@ -96,7 +87,7 @@ class _LivePageState extends State<LivePage> {
     if (!mounted) return;
     // 只刷新收藏列表内容，不动当前分类，否则点收藏会跳回其它分类。
     if (_platform == _favouritesId) {
-      setState(() => _channels = _visibleFavourites);
+      setState(() => _channels = widget.store.favourites);
     } else {
       setState(() {});
     }
@@ -184,8 +175,7 @@ class _LivePageState extends State<LivePage> {
       setState(() {
         if (append) {
           _loadingMore = false;
-          // 續載失敗保留「加载更多」掣俾用戶重試同一頁，唔好
-          // 一次網絡失敗就當冇下一頁，要切分類先返嚟。
+          _hasMore = false;
         } else {
           _loading = false;
           // 同一分类重新加载失败时保留上一次的内容，避免闪回空态。
@@ -220,7 +210,7 @@ class _LivePageState extends State<LivePage> {
       ++_generation;
       setState(() {
         _platform = _favouritesId;
-        _channels = _visibleFavourites;
+        _channels = widget.store.favourites;
         _loading = false;
         _failed = false;
         _error = null;
@@ -307,22 +297,22 @@ class _LivePageState extends State<LivePage> {
     child: HorizontalScrollArrows(
       controller: _sourceScroll,
       builder: (context, controller) => HorizontalScrollBar(
+      controller: controller,
+      child: ListView.separated(
         controller: controller,
-        child: ListView.separated(
-          controller: controller,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          itemCount: sources.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) {
-            final source = sources[index];
-            return _Chip(
-              label: zh(source.name),
-              selected: source.id == _source?.id,
-              onTap: () => _selectSource(source),
-            );
-          },
-        ),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        itemCount: sources.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final source = sources[index];
+          return _Chip(
+            label: zh(source.name),
+            selected: source.id == _source?.id,
+            onTap: () => _selectSource(source),
+          );
+        },
+      ),
       ),
     ),
   );
@@ -332,30 +322,30 @@ class _LivePageState extends State<LivePage> {
     child: HorizontalScrollArrows(
       controller: _platformScroll,
       builder: (context, controller) => HorizontalScrollBar(
+      controller: controller,
+      child: ListView.separated(
         controller: controller,
-        child: ListView.separated(
-          controller: controller,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          itemCount: _platforms.length + 1,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return _Chip(
-                label: zh('收藏 ${_visibleFavourites.length}'),
-                selected: _platform == _favouritesId,
-                onTap: () => _selectPlatform(_favouritesId),
-              );
-            }
-            final platform = _platforms[index - 1];
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        itemCount: _platforms.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          if (index == 0) {
             return _Chip(
-              label: zh(platform.name),
-              badge: platform.count > 0 ? '${platform.count}' : null,
-              selected: platform.id == _platform,
-              onTap: () => _selectPlatform(platform.id),
+              label: zh('收藏 ${widget.store.favourites.length}'),
+              selected: _platform == _favouritesId,
+              onTap: () => _selectPlatform(_favouritesId),
             );
-          },
-        ),
+          }
+          final platform = _platforms[index - 1];
+          return _Chip(
+            label: zh(platform.name),
+            badge: platform.count > 0 ? '${platform.count}' : null,
+            selected: platform.id == _platform,
+            onTap: () => _selectPlatform(platform.id),
+          );
+        },
+      ),
       ),
     ),
   );
@@ -366,23 +356,10 @@ class _LivePageState extends State<LivePage> {
     }
     if (_channels.isEmpty) {
       final favourite = _platform == _favouritesId;
-      final platform = _platforms
-          .where((item) => item.id == _platform)
-          .firstOrNull;
       return StatusView(
         title: favourite ? zh('还没有收藏频道') : zh('该分类暂时没有频道'),
-        message: favourite ? zh('在播放页点收藏，之后可以在这里快速找到。') : zh('可以重试加载，或换个分类看看。'),
+        message: favourite ? zh('在播放页点收藏，之后可以在这里快速找到。') : zh('换个分类或稍后重试。'),
         icon: favourite ? Icons.star_border_rounded : Icons.tv_off_rounded,
-        // 收藏空係真空、唔係載入失敗，唔出重試掣；一般分類
-        // 空就俾重試（冇分類時重載成個源嘅分類清單）。
-        action: favourite ? null : zh('重试'),
-        onAction: favourite
-            ? null
-            : () => unawaited(
-                platform == null
-                    ? _loadPlatforms(force: true)
-                    : _loadChannels(platform),
-              ),
       );
     }
     return GridView.builder(
@@ -726,3 +703,5 @@ class LiveTabPage extends StatelessWidget {
     );
   }
 }
+
+
