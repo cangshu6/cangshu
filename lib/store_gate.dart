@@ -103,6 +103,7 @@ const fallbackFreeModuleIds = <String>{
   '69shuba',
   'wenku8',
   'kkys',
+  'nunuyy',
 };
 
 final _moduleIdPattern = RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$');

@@ -104,7 +104,7 @@ Future<void> pickSource(
     ),
   );
   if (value == null || value == current) return;
-  // +202 免費名單閘門：未解鎖帳號只用到免費 11 模組，撳入非免費
+  // +202 免費名單閘門：未解鎖帳號只用到免費 12 模組，撳入非免費
   // 站源唔開目錄，直接彈提示。呢度係切源唯一入口（探索頁／
   // AppShell／推薦頁都經 pickSource），閘一次覆蓋晒。MacCMS 源
   // 唔經呢度：scoped 影視庫分頁本身就係 MacCMS 源，佢哋有自己

@@ -3287,8 +3287,9 @@ class _ActressAvatarState extends State<_ActressAvatar> {
   }
 
   void _load() {
-    // fix22：gfriends／AVDB 映射頭像優先過站源圖（avbase
-    // DMM actjpgs 細圖／JavDB avatar），解析唔到先用站源圖。
+    // 詳情頭像跟 JavDB 一致：有站源頭像唔解析唔蓋，
+    // 解析鏈只做空頭像後備，避免點入詳情頭像跳變。
+    if (widget.avatar.trim().isNotEmpty) return;
     if (widget.name.trim().isEmpty) return;
     final name = widget.name;
     castAvatarResolver(widget.store)
@@ -3309,7 +3310,7 @@ class _ActressAvatarState extends State<_ActressAvatar> {
 
   @override
   Widget build(BuildContext context) {
-    final avatar = _resolved.isNotEmpty ? _resolved : widget.avatar;
+    final avatar = widget.avatar.isNotEmpty ? widget.avatar : _resolved;
     // fix26：冇頭像／載入失敗一律首字佔位，唔出 movie 圖示
     // 或者 refresh 掣扮 reload（詳情演員、追劇女優共用呢度）。
     final initial = InitialAvatar(name: actressDisplayName(widget.name));

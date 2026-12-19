@@ -59,7 +59,24 @@ func (engine *nativeEngine) clearCache() error {
 		return errors.New("缓存目录包含应用数据，无法清理")
 	}
 	engine.covers.clear()
-	if leftover := nativeClearDirectory(engine.cacheDirectory); len(leftover) > 0 {
+	leftover := nativeClearDirectory(engine.cacheDirectory)
+	// 檔案刪咗唔夠：劇庫／分類／推薦狀態仲喺記憶體，下次載入
+	// saveCatalogCache 會將成份脹爆資料寫返落盤，清緩存等於白清。
+	// 同步重置記憶體狀態（providerStates 係裝置身份，存數據目錄，唔清）。
+	engine.mu.Lock()
+	engine.catalogs = map[string][]LibraryDrama{}
+	engine.catalogStates = map[string]nativeCatalogState{}
+	engine.categoryOptions = map[string][]Category{}
+	engine.categoryVersions = map[string]string{}
+	engine.recommendations = map[string]nativeRecommendationState{}
+	engine.catalogSaveError = nil
+	engine.mu.Unlock()
+	if engine.downloader != nil {
+		engine.downloader.rankings.mu.Lock()
+		engine.downloader.rankings.pages = map[string]RankingPage{}
+		engine.downloader.rankings.mu.Unlock()
+	}
+	if len(leftover) > 0 {
 		return errors.New("部分缓存正在使用，未能全部清理")
 	}
 	return nil

@@ -76,14 +76,15 @@ void main() {
     );
   });
 
-  test('free list fallback covers the 11 free modules only', () {
-    // 非限制級非免費（漫畫人）唔喺名單；免費 11 個喺名單，紅果已取消免費。
+  test('free list fallback covers the 12 free modules only', () {
+    // 非限制級非免費（漫畫人）唔喺名單；免費 12 個喺名單，紅果已取消免費、努努影院 nunuyy 入名單。
     expect(StoreGate.isFreeModuleId('manhuaren', const []), isFalse);
     expect(StoreGate.isFreeModuleId('yeguo', const []), isFalse);
     expect(StoreGate.isFreeModuleId('hongguo', const []), isFalse);
     expect(StoreGate.isFreeModuleId('xykk', const []), isTrue);
     expect(StoreGate.isFreeModuleId('baozimh', const []), isTrue);
-    expect(fallbackFreeModuleIds.length, 11);
+    expect(StoreGate.isFreeModuleId('nunuyy', const []), isTrue);
+    expect(fallbackFreeModuleIds.length, 12);
   });
 
   test('server free list cache overrides fallback', () {

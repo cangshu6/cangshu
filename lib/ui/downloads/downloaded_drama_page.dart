@@ -280,7 +280,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     final repository = AppScope.of(context).repository;
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context, rootNavigator: true);
-    // +202 免費名單閘門：WebDAV 上傳唔係免費 11 個之一，未解鎖帳號
+    // +202 免費名單閘門：WebDAV 上傳唔係免費 12 個之一，未解鎖帳號
     // 唔上傳得（同切源閘門同一套：先靜默刷新一次權益，未登入請
     // 登入，已登入未解鎖彈贊助碼）。試用期內／贊助咗照常用。
     final gate = StoreGate(widget.store, repository);

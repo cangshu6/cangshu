@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -99,8 +100,11 @@ func (engine *nativeEngine) loadCatalogCache() {
 		return
 	}
 	defer file.Close()
-	body, err := io.ReadAll(io.LimitReader(file, nativeCatalogMaxBytes+1))
-	if err != nil || len(body) > nativeCatalogMaxBytes {
+	// 舊版寫落嘅檔案可能已經超過上限：讀得入就入，之後寫盤
+	// 嗰陣淘汰最舊快取修返入上限，唔好成份劇庫快取丟晒。
+	// 讀取上限仍然封頂，避免壞檔食爆記憶體。
+	body, err := io.ReadAll(io.LimitReader(file, 4*nativeCatalogMaxBytes+1))
+	if err != nil || len(body) > 4*nativeCatalogMaxBytes {
 		return
 	}
 	var disk nativeCatalogDisk
@@ -184,9 +188,12 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 		Warning: state.Warning,
 	}
 	if engine.catalogSaveError != nil {
-		result.Warning = joinNativeWarnings(result.Warning, engine.catalogSaveError.Error())
+		// 快取保存失敗只代表今次結果未落盤，唔代表目錄載入
+		// 失敗：唔好將 warning 塞入結果，否則前端當載入失敗
+		// 處理、停載下一頁，空快取嗰陣仲會成頁錯誤。只標
+		// not fresh，等下次入頁照常重新攞同重試保存。
 		result.saveError = engine.catalogSaveError
-		result.Fresh, result.HasMore = false, true
+		result.Fresh = false
 	}
 	return result
 }
@@ -420,18 +427,99 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	}
 	err := engine.writeCatalogDiskLocked()
 	result.saveError = err
-	if err != nil {
-		result.Warning = joinNativeWarnings(result.Warning, err.Error())
-		result.Fresh, result.HasMore = false, true
-	}
+	// 保存失敗唔好改 result.Warning／HasMore：目錄本身已經攞到，
+	// 前端見到 warning 會當失敗停載。saveError 留喺內部，
+	// 下次入目錄 retryCatalogSave 會再試寫。
 	return err
+}
+
+// pruneNativeCatalogsLocked 將劇庫快取修返入保存上限：先成個
+// 淘汰最舊更新嘅目錄（分類 key 同 base key 重複存同一批項目，
+// 無淘汰機制之下快取只會一路脹，脹到 32 MiB 就全線保存失敗），
+// 淘汰晒其他目錄都唔夠先削剩低目錄嘅尾。最新目錄（啱啱攞到
+// 嗰個）最後先郁。回傳有冇改過嘢。
+func (engine *nativeEngine) pruneNativeCatalogsLocked(excess int) bool {
+	if excess <= 0 || len(engine.catalogs) == 0 {
+		return false
+	}
+	type entry struct {
+		key     string
+		size    int
+		updated time.Time
+	}
+	entries := make([]entry, 0, len(engine.catalogs))
+	for key, items := range engine.catalogs {
+		body, _ := json.Marshal(items)
+		entries = append(entries, entry{key, len(body) + len(key) + 16, engine.catalogStates[key].UpdatedAt})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].updated.Equal(entries[j].updated) {
+			return entries[i].updated.Before(entries[j].updated)
+		}
+		if entries[i].size != entries[j].size {
+			return entries[i].size > entries[j].size
+		}
+		return entries[i].key < entries[j].key
+	})
+	removed, changed := 0, false
+	remaining := entries[:0]
+	for index, item := range entries {
+		// 最後一項係最新目錄：仲有其他目錄可淘汰嗰陣唔好郁佢。
+		if removed < excess && (index < len(entries)-1 || len(entries) == 1) && len(entries) > 1 {
+			delete(engine.catalogs, item.key)
+			delete(engine.catalogStates, item.key)
+			removed += item.size
+			changed = true
+			continue
+		}
+		remaining = append(remaining, item)
+	}
+	if removed >= excess {
+		return changed
+	}
+	// 剩低目錄削尾：由最大嗰個開始，保留頭（最新一頁喺頭）。
+	sort.Slice(remaining, func(i, j int) bool { return remaining[i].size > remaining[j].size })
+	for _, item := range remaining {
+		if removed >= excess {
+			break
+		}
+		items := engine.catalogs[item.key]
+		if len(items) == 0 {
+			continue
+		}
+		per := max(1, item.size/len(items))
+		drop := min(len(items), (excess-removed+per-1)/per+1)
+		if keep := len(items) - drop; keep <= 0 {
+			delete(engine.catalogs, item.key)
+			delete(engine.catalogStates, item.key)
+			removed += item.size
+		} else {
+			engine.catalogs[item.key] = append([]LibraryDrama(nil), items[:keep]...)
+			removed += drop * per
+		}
+		changed = true
+	}
+	return changed
 }
 
 func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	trimNativeCatalogs(engine.catalogs)
-	body, err := json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, CategoryVersions: engine.categoryVersions, Recommendations: engine.recommendations})
-	if err == nil && len(body) > nativeCatalogMaxBytes {
+	var body []byte
+	var err error
+	for {
+		body, err = json.Marshal(nativeCatalogDisk{Version: 3, Catalogs: engine.catalogs, States: engine.catalogStates, Categories: engine.categoryOptions, CategoryVersions: engine.categoryVersions, Recommendations: engine.recommendations})
+		if err != nil || len(body) <= nativeCatalogMaxBytes {
+			break
+		}
+		if engine.pruneNativeCatalogsLocked(len(body) - nativeCatalogMaxBytes) {
+			continue
+		}
+		if len(engine.categoryOptions) > 0 || len(engine.categoryVersions) > 0 || len(engine.recommendations) > 0 {
+			engine.categoryOptions, engine.categoryVersions, engine.recommendations = nil, nil, nil
+			continue
+		}
 		err = errNativeCatalogLimit
+		break
 	}
 	if err == nil {
 		err = writeNativeCacheFile(filepath.Join(engine.cacheDirectory, "catalogs.json"), body)

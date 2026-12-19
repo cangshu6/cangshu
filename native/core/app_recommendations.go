@@ -64,12 +64,9 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 		return nativeCatalogResult{}, err
 	}
 	defer unlock()
-	if retried, err := engine.retryCatalogSave(); retried {
-		cached, _ := engine.cachedRecommendations(source, genre)
-		if err != nil || len(cached.Items) > 0 {
-			return cached, nil
-		}
-	}
+	// 同目錄路一樣：保存失敗唔好阻住推薦載入，空快取嗰陣
+	// 直接回空結果會永遠攞唔到新推薦。
+	_, _ = engine.retryCatalogSave()
 	cached, _ := engine.cachedRecommendations(source, genre)
 	engine.mu.Lock()
 	state, found := engine.recommendations[key]
@@ -141,7 +138,8 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 	engine.catalogStates[key] = nativeCatalogState{UpdatedAt: time.Now(), Page: state.Page, HasMore: state.HasMore}
 	result := nativeCatalogResult{Items: append([]LibraryDrama{}, items...), Page: state.Page, HasMore: state.HasMore, Fresh: true}
 	if err := engine.writeCatalogDiskLocked(); err != nil {
-		result.Fresh, result.Warning, result.saveError = false, err.Error(), err
+		// 保存失敗唔好當推薦載入失敗，理由同 saveCatalogCache。
+		result.saveError = err
 	}
 	return result, nil
 }

@@ -850,12 +850,11 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	page := max(1, input.Page)
 	query := strings.TrimSpace(input.Query)
 	if query == "" {
-		if retried, err := engine.retryCatalogSave(); retried {
-			cached := engine.nativeCached(cacheKey)
-			if err != nil || len(cached.Items) > 0 {
-				return cached, nil
-			}
-		}
+		// 重試保存失敗唔好阻住載入：以前保存失敗就直接回快取，
+		// 空快取嗰陣回空結果加保存錯誤，永遠唔會上網攞，成頁
+		// 「暫時無法加載」。重試完照行正常流程（fresh 快取或
+		// 重新攞），攞到新目錄保存嗰陣會淘汰舊快取修返入上限。
+		_, _ = engine.retryCatalogSave()
 	}
 	if query == "" && page == 1 && !input.Force {
 		if cached := engine.nativeCached(cacheKey); cached.Fresh {
