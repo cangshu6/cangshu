@@ -39,6 +39,8 @@ String platformShortName(String id) => switch (id) {
   'wy' => '小易',
   'tx' => '小Q',
   'kw' => '小酷',
+  'mg' => '咪咕',
+  'qs' => '汽水',
   _ => platformName(id),
 };
 

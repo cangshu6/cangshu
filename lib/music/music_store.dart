@@ -25,6 +25,8 @@ class MusicStore extends ChangeNotifier {
     final root = Directory(path.join(support.path, 'music'));
     await Directory(path.join(root.path, 'sources')).create(recursive: true);
     await Directory(path.join(root.path, 'downloads')).create(recursive: true);
+    await Directory(path.join(root.path, 'fonts')).create(recursive: true);
+    await Directory(path.join(root.path, 'cache')).create(recursive: true);
     final store = MusicStore._(root);
     await store._load();
     return _instance = store;
@@ -57,6 +59,37 @@ class MusicStore extends ChangeNotifier {
   double playSpeed = 1.0;
   double playPitch = 1.0;
   String homePlatform = 'kw';
+  // 主题自定义颜色（0 = 默认，存 ARGB int；照慕夏深色模式生效）。
+  int themeTextColor = 0;
+  int themeBgColor = 0;
+  int themeAccentColor = 0;
+  // 导入字体：[{name: family 名, file: music/fonts/ 下文件名}]。
+  List<Map<String, String>> importedFonts = [];
+  // 下载设置（照慕夏）。
+  String downloadDir = ''; // 空 = 默认 music/downloads
+  bool embedLyric = false;
+  bool embedCover = false;
+  bool downloadCoverFile = false;
+  bool downloadWithTranslation = true;
+  bool overwriteSameName = true;
+  // 歌词逐字跳动（先选逐字高亮才能开）。
+  bool lyricBounce = false;
+  // 更多设置（照慕夏）。
+  String audioInterrupt = 'pause'; // pause/duck/ignore
+  bool fadeEnabled = true;
+  double fadeSeconds = 0.5;
+  bool sleepFinishCurrent = false;
+  bool sleepExitApp = false;
+  String pageTransition = 'system';
+  bool predictiveBack = true;
+  bool preloadNext = true;
+  bool filterRecordings = true;
+
+  Directory get fontsDir => Directory(path.join(rootDir.path, 'fonts'));
+  Directory get cacheDir => Directory(path.join(rootDir.path, 'cache'));
+  Directory get effectiveDownloadsDir => downloadDir.isEmpty
+      ? downloadsDir
+      : Directory(downloadDir);
 
   bool isFavorite(String songId) => favorites.any((s) => s.id == songId);
 
@@ -100,6 +133,38 @@ class MusicStore extends ChangeNotifier {
         playSpeed = (settings['playSpeed'] as num?)?.toDouble() ?? 1.0;
         playPitch = (settings['playPitch'] as num?)?.toDouble() ?? 1.0;
         homePlatform = '${settings['homePlatform'] ?? homePlatform}';
+        themeTextColor = (settings['themeTextColor'] as num?)?.toInt() ?? 0;
+        themeBgColor = (settings['themeBgColor'] as num?)?.toInt() ?? 0;
+        themeAccentColor =
+            (settings['themeAccentColor'] as num?)?.toInt() ?? 0;
+        final fonts = settings['importedFonts'];
+        if (fonts is List) {
+          importedFonts = [
+            for (final item in fonts)
+              if (item is Map)
+                {
+                  'name': '${item['name'] ?? ''}',
+                  'file': '${item['file'] ?? ''}',
+                },
+          ];
+        }
+        downloadDir = '${settings['downloadDir'] ?? ''}';
+        embedLyric = settings['embedLyric'] == true;
+        embedCover = settings['embedCover'] == true;
+        downloadCoverFile = settings['downloadCoverFile'] == true;
+        downloadWithTranslation =
+            settings['downloadWithTranslation'] != false;
+        overwriteSameName = settings['overwriteSameName'] != false;
+        lyricBounce = settings['lyricBounce'] == true;
+        audioInterrupt = '${settings['audioInterrupt'] ?? audioInterrupt}';
+        fadeEnabled = settings['fadeEnabled'] != false;
+        fadeSeconds = (settings['fadeSeconds'] as num?)?.toDouble() ?? 0.5;
+        sleepFinishCurrent = settings['sleepFinishCurrent'] == true;
+        sleepExitApp = settings['sleepExitApp'] == true;
+        pageTransition = '${settings['pageTransition'] ?? pageTransition}';
+        predictiveBack = settings['predictiveBack'] != false;
+        preloadNext = settings['preloadNext'] != false;
+        filterRecordings = settings['filterRecordings'] != false;
       }
     } catch (_) {
       // 存储损坏时以空状态启动，不挡使用。
@@ -129,6 +194,26 @@ class MusicStore extends ChangeNotifier {
         'playSpeed': playSpeed,
         'playPitch': playPitch,
         'homePlatform': homePlatform,
+        'themeTextColor': themeTextColor,
+        'themeBgColor': themeBgColor,
+        'themeAccentColor': themeAccentColor,
+        'importedFonts': importedFonts,
+        'downloadDir': downloadDir,
+        'embedLyric': embedLyric,
+        'embedCover': embedCover,
+        'downloadCoverFile': downloadCoverFile,
+        'downloadWithTranslation': downloadWithTranslation,
+        'overwriteSameName': overwriteSameName,
+        'lyricBounce': lyricBounce,
+        'audioInterrupt': audioInterrupt,
+        'fadeEnabled': fadeEnabled,
+        'fadeSeconds': fadeSeconds,
+        'sleepFinishCurrent': sleepFinishCurrent,
+        'sleepExitApp': sleepExitApp,
+        'pageTransition': pageTransition,
+        'predictiveBack': predictiveBack,
+        'preloadNext': preloadNext,
+        'filterRecordings': filterRecordings,
       },
     };
     await _storeFile.writeAsString(jsonEncode(data));
@@ -281,6 +366,99 @@ class MusicStore extends ChangeNotifier {
     if (searchHistory.isEmpty) return;
     searchHistory = [];
     _changed();
+  }
+
+  /// 音源拖拽排序（顺序即取链竞速优先级参考）。
+  void reorderSources(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= sources.length) return;
+    final next = [...sources];
+    final item = next.removeAt(oldIndex);
+    next.insert(newIndex.clamp(0, next.length), item);
+    sources = next;
+    _changed();
+  }
+
+  /// 导入字体文件到 music/fonts/ 并登记（family 名 = 文件名）。
+  Future<String> importFontFile(String sourcePath, String fileName) async {
+    await fontsDir.create(recursive: true);
+    final name = path.basenameWithoutExtension(fileName);
+    final ext = path.extension(fileName).toLowerCase();
+    final destName = '$name$ext';
+    await File(sourcePath).copy(path.join(fontsDir.path, destName));
+    importedFonts = [
+      ...importedFonts.where((f) => f['name'] != name),
+      {'name': name, 'file': destName},
+    ];
+    _changed();
+    return name;
+  }
+
+  Future<void> removeFont(String name) async {
+    final target = importedFonts.where((f) => f['name'] == name).firstOrNull;
+    importedFonts = importedFonts.where((f) => f['name'] != name).toList();
+    if (fontName == name) fontName = '';
+    _changed();
+    if (target != null) {
+      try {
+        await File(path.join(fontsDir.path, target['file'] ?? '')).delete();
+      } catch (_) {}
+    }
+  }
+
+  static Future<int> _dirSize(Directory dir) async {
+    var total = 0;
+    try {
+      await for (final entity in dir.list(recursive: true)) {
+        if (entity is File) total += await entity.length();
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  /// 缓存分项大小（字节）：图片/歌词/解析/磁盘，照慕夏弹窗。
+  /// 图片 = 系统临时目录里的图片缓存文件 + music/cache/images；
+  /// 磁盘 = 临时目录其余 + music/cache 其余。不含下载/音源/收藏。
+  Future<Map<String, int>> cacheSizes() async {
+    final temp = await getTemporaryDirectory();
+    var image = 0;
+    var disk = 0;
+    try {
+      await for (final entity in temp.list(recursive: true)) {
+        if (entity is! File) continue;
+        final size = await entity.length();
+        final lower = entity.path.toLowerCase();
+        if (lower.contains('image') ||
+            lower.endsWith('.jpg') ||
+            lower.endsWith('.png') ||
+            lower.endsWith('.webp')) {
+          image += size;
+        } else {
+          disk += size;
+        }
+      }
+    } catch (_) {}
+    image += await _dirSize(Directory(path.join(cacheDir.path, 'images')));
+    final lyric = await _dirSize(Directory(path.join(cacheDir.path, 'lyrics')));
+    final parse = await _dirSize(Directory(path.join(cacheDir.path, 'parse')));
+    disk += await _dirSize(cacheDir) - lyric - parse;
+    if (disk < 0) disk = 0;
+    return {'image': image, 'lyric': lyric, 'parse': parse, 'disk': disk};
+  }
+
+  /// 清理缓存：只清临时目录与 music/cache，不动收藏/下载/音源。
+  Future<void> clearCache() async {
+    final temp = await getTemporaryDirectory();
+    try {
+      await for (final entity in temp.list()) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+    } catch (_) {}
+    try {
+      await cacheDir.delete(recursive: true);
+      await cacheDir.create(recursive: true);
+    } catch (_) {}
   }
 
   void updateSettings(void Function(MusicStore store) apply) {
