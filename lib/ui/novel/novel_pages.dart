@@ -1372,9 +1372,31 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   var _pingDone = 0;
 
   String? _debugSourceId;
-  final _debugKeyController = TextEditingController();
+  final _debugKeyController = TextEditingController(text: '凡人修仙传');
   var _debugging = false;
   Map<String, String>? _debugResult;
+
+  /// 调试四步状态：pending 待执行 / running / ok / fail。
+  final _debugSteps = <String, String>{
+    '搜索': 'pending',
+    '详情': 'pending',
+    '目录': 'pending',
+    '正文': 'pending',
+  };
+
+  // 净化规则页状态。
+  final _purifySearchController = TextEditingController();
+  var _purifyScopeFilter = 'all'; // all/global/source/book
+  var _previewSource = '';
+  var _previewBook = '';
+  final _previewInputController = TextEditingController(
+    text: '第一章 初入山门\n\n'
+        '【新笔趣阁 www.xbiquge.example】\n\n'
+        '韩立看着手中的小绿瓶，心中默念：请记住本站域名 xbiquge.example，求月票求推荐！\n\n'
+        '正文开始，风声鹤唳。\n\n'
+        '（本章完，未完待续...）',
+  );
+  String? _previewOutput;
 
   NovelStore get store => widget.store;
 
@@ -1382,6 +1404,8 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   void dispose() {
     _filterController.dispose();
     _debugKeyController.dispose();
+    _purifySearchController.dispose();
+    _previewInputController.dispose();
     super.dispose();
   }
 
@@ -1423,32 +1447,11 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
           child: Column(
             children: [
               NovelPageHeader(
-                title: '书源',
+                title: '书源工作台',
                 onBackToLobby: widget.onBackToLobby,
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                child: SegmentedButton<int>(
-                  segments: [
-                    ButtonSegment(
-                      value: 0,
-                      label: Text(zh('书源管理')),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      label: Text(zh('书源调试台')),
-                    ),
-                    ButtonSegment(
-                      value: 2,
-                      label: Text(zh('正文净化规则')),
-                    ),
-                  ],
-                  selected: {_subTab},
-                  onSelectionChanged: (selection) =>
-                      setState(() => _subTab = selection.first),
-                  showSelectedIcon: false,
-                ),
-              ),
+              _workbenchTabs(context),
+              const Divider(height: 1),
               Expanded(
                 child: switch (_subTab) {
                   1 => _debugTab(context),
@@ -1460,6 +1463,50 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
           ),
         );
       },
+    );
+  }
+
+  /// PureRead 式下划线页签：书源管理 / 书源调试台 / 正文净化规则。
+  Widget _workbenchTabs(BuildContext context) {
+    final theme = Theme.of(context);
+    const labels = ['书源管理', '书源调试台', '正文净化规则'];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            Expanded(
+              child: InkWell(
+                onTap: () => setState(() => _subTab = i),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: _subTab == i
+                            ? theme.colorScheme.primary
+                            : Colors.transparent,
+                        width: 2.5,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    zh(labels[i]),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight:
+                          _subTab == i ? FontWeight.w700 : FontWeight.w500,
+                      color: _subTab == i
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1928,12 +1975,16 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       (item) => item.id == _debugSourceId,
       orElse: () => store.sources.first,
     );
+    final theme = Theme.of(context);
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, _bottomPad),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, _bottomPad),
       children: [
         DropdownButtonFormField<String>(
           value: source.id,
-          decoration: InputDecoration(labelText: zh('选择书源')),
+          decoration: InputDecoration(
+            labelText: zh('选择调试书源'),
+            border: const OutlineInputBorder(),
+          ),
           items: [
             for (final item in store.sources)
               DropdownMenuItem(
@@ -1948,127 +1999,225 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
           onChanged: (value) => setState(() {
             _debugSourceId = value;
             _debugResult = null;
+            _debugSteps.updateAll((key, _) => 'pending');
           }),
         ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _debugKeyController,
-          decoration: InputDecoration(
-            labelText: zh('测试搜索词'),
-            hintText: zh('例如一本书名'),
-            isDense: true,
-          ),
-        ),
         const SizedBox(height: 14),
-        FilledButton.icon(
-          onPressed: _debugging ? null : () => _runDebug(source),
-          icon: _debugging
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.play_arrow_rounded),
-          label: Text(zh(_debugging ? '调试中…' : '开始调试')),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _debugKeyController,
+                decoration: InputDecoration(
+                  labelText: zh('测试搜索词'),
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (_) {
+                  if (!_debugging) _runDebug(source);
+                },
+              ),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+              ),
+              onPressed: _debugging ? null : () => _runDebug(source),
+              icon: _debugging
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.play_arrow_rounded),
+              label: Text(zh(_debugging ? '调试中…' : '开始调试')),
+            ),
+          ],
         ),
-        const SizedBox(height: 16),
-        if (_debugResult != null) ..._debugCards(context, _debugResult!),
+        const SizedBox(height: 18),
+        for (final (index, step) in const [
+          (1, '搜索'),
+          (2, '详情'),
+          (3, '目录'),
+          (4, '正文'),
+        ])
+          _debugStepCard(context, index, step),
+        _snapshotCard(
+          context,
+          title: '原始正文快照',
+          body: _debugResult?['原始正文'],
+          placeholder: '运行调试后将在此展示抓取到的原始正文。',
+        ),
+        _snapshotCard(
+          context,
+          title: '净化后正文预览 (ContentSanitizer)',
+          body: _debugResult?['净化后正文'],
+          placeholder: '等待净化结果...',
+        ),
+        if (_debugResult != null &&
+            _debugResult!.containsKey('调试')) ...[
+          const SizedBox(height: 4),
+          Text(
+            _debugResult!['调试']!,
+            style: TextStyle(color: theme.colorScheme.error),
+          ),
+        ],
       ],
     );
   }
 
-  List<Widget> _debugCards(
-    BuildContext context,
-    Map<String, String> result,
-  ) {
-    // 四步优先按常见键名排序，其余键按返回顺序补在后面。
-    const preferred = [
-      '搜索',
-      'search',
-      '详情',
-      'info',
-      'bookInfo',
-      '目录',
-      'toc',
-      '正文',
-      'content',
-    ];
-    final keys = <String>[
-      for (final key in preferred)
-        if (result.containsKey(key)) key,
-      for (final key in result.keys)
-        if (!preferred.contains(key)) key,
-    ];
+  Widget _debugStepCard(BuildContext context, int index, String step) {
     final theme = Theme.of(context);
-    return [
-      for (var i = 0; i < keys.length; i++)
-        Card(
-          margin: const EdgeInsets.only(bottom: 10),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    const english = {
+      '搜索': 'search',
+      '详情': 'detail',
+      '目录': 'toc',
+      '正文': 'content',
+    };
+    final status = _debugSteps[step] ?? 'pending';
+    final detail = _debugResult?[step];
+    final (badge, badgeColor) = switch (status) {
+      'running' => ('运行中', theme.colorScheme.primaryContainer),
+      'ok' => ('成功', Colors.green.withValues(alpha: 0.16)),
+      'fail' => ('失败', theme.colorScheme.errorContainer),
+      _ => ('待执行', theme.colorScheme.surfaceContainerHighest),
+    };
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      _debugStepOk(result[keys[i]]!)
-                          ? Icons.check_circle_rounded
-                          : Icons.error_rounded,
-                      size: 20,
-                      color: _debugStepOk(result[keys[i]]!)
-                          ? Colors.green
-                          : theme.colorScheme.error,
+                Expanded(
+                  child: Text(
+                    zh('$index. $step (${english[step]})'),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      zh('第 ${i + 1} 步 · ${keys[i]}'),
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                SelectableText(
-                  result[keys[i]]!,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.45,
-                    color: theme.colorScheme.onSurfaceVariant,
+                if (status == 'running')
+                  const Padding(
+                    padding: EdgeInsets.only(right: 8),
+                    child: SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: badgeColor,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    zh(badge),
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
               ],
             ),
-          ),
+            if (detail != null && detail != '未执行') ...[
+              const SizedBox(height: 8),
+              SelectableText(
+                detail,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: status == 'fail'
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
         ),
-    ];
+      ),
+    );
   }
 
-  bool _debugStepOk(String value) {
-    final text = value.toLowerCase();
-    return !text.contains('失败') &&
-        !text.contains('错误') &&
-        !text.contains('error') &&
-        !text.contains('exception') &&
-        text.trim().isNotEmpty;
+  Widget _snapshotCard(
+    BuildContext context, {
+    required String title,
+    required String? body,
+    required String placeholder,
+  }) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              zh(title),
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              (body == null || body.isEmpty) ? zh(placeholder) : body,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.5,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _runDebug(BookSource source) async {
     final key = _debugKeyController.text.trim().isEmpty
-        ? '小说'
+        ? '凡人修仙传'
         : _debugKeyController.text.trim();
     setState(() {
       _debugging = true;
       _debugResult = null;
+      _debugSteps.updateAll((step, _) => 'pending');
     });
     try {
-      final result = await _engine.testSource(source, key);
+      final result = await _engine.testSource(
+        source,
+        key,
+        onStep: (step, status, detail) {
+          if (!mounted) return;
+          setState(() {
+            _debugSteps[step] = status;
+            if (detail.isNotEmpty) {
+              _debugResult = {...?_debugResult, step: detail};
+            }
+          });
+        },
+      );
       if (!mounted) return;
       setState(() {
         _debugResult = result;
         _debugging = false;
+        for (final step in _debugSteps.keys) {
+          final value = result[step] ?? '';
+          _debugSteps[step] = value.startsWith('成功')
+              ? 'ok'
+              : value == '未执行'
+                  ? 'pending'
+                  : 'fail';
+        }
       });
     } catch (error) {
       if (!mounted) return;
@@ -2082,46 +2231,228 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   // ---- 正文净化规则 ----
 
   Widget _purifyTab(BuildContext context) {
-    final rules = store.purifyRules;
-    return Column(
+    final theme = Theme.of(context);
+    final keyword = _purifySearchController.text.trim().toLowerCase();
+    final rules = store.purifyRules.where((rule) {
+      if (_purifyScopeFilter != 'all' &&
+          rule.scopeType != _purifyScopeFilter) {
+        return false;
+      }
+      if (keyword.isEmpty) return true;
+      return rule.name.toLowerCase().contains(keyword) ||
+          rule.pattern.toLowerCase().contains(keyword);
+    }).toList();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, _bottomPad),
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  zh('共 ${rules.length} 条规则，阅读时按正则替换正文'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
+        TextField(
+          controller: _purifySearchController,
+          decoration: InputDecoration(
+            hintText: zh('搜索规则名称或正则 ...'),
+            prefixIcon: const Icon(Icons.search_rounded),
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(28),
               ),
-              FilledButton.tonalIcon(
-                onPressed: _addPurifyRule,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: Text(zh('新增规则')),
-              ),
-            ],
+            ),
+            onPressed: _addPurifyRule,
+            icon: const Icon(Icons.add_rounded),
+            label: Text(zh('新增规则')),
           ),
         ),
-        Expanded(
-          child: rules.isEmpty
-              ? _emptyState(
-                  context,
-                  icon: Icons.cleaning_services_outlined,
-                  title: '还没有净化规则',
-                  message: '新增规则可以去掉正文里的广告、水印等杂质。',
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, _bottomPad),
-                  itemCount: rules.length,
-                  itemBuilder: (context, index) =>
-                      _purifyCard(context, rules[index]),
-                ),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (value, label) in const [
+              ('all', '全部作用域'),
+              ('global', '全局'),
+              ('source', '指定书源'),
+              ('book', '指定书籍'),
+            ])
+              ChoiceChip(
+                label: Text(zh(label)),
+                selected: _purifyScopeFilter == value,
+                showCheckmark: true,
+                onSelected: (_) =>
+                    setState(() => _purifyScopeFilter = value),
+              ),
+          ],
         ),
+        const SizedBox(height: 18),
+        if (rules.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
+            child: Text(
+              zh('暂无匹配的净化规则'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontSize: 15,
+              ),
+            ),
+          )
+        else
+          for (final rule in rules) _purifyCard(context, rule),
+        const SizedBox(height: 10),
+        _purifyPreviewCard(context),
       ],
+    );
+  }
+
+  /// PureRead 式实时净化预览 (ContentSanitizer)。
+  Widget _purifyPreviewCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final sourceNames = [for (final source in store.sources) source.name];
+    final bookNames = [for (final book in store.shelf) book.name];
+    if (_previewSource.isNotEmpty && !sourceNames.contains(_previewSource)) {
+      _previewSource = '';
+    }
+    if (_previewBook.isNotEmpty && !bookNames.contains(_previewBook)) {
+      _previewBook = '';
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    zh('实时净化预览\n(ContentSanitizer)'),
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(28),
+                    ),
+                  ),
+                  onPressed: () => setState(() {
+                    _previewOutput = store.previewPurify(
+                      _previewInputController.text,
+                      sourceName: _previewSource,
+                      bookName: _previewBook,
+                    );
+                  }),
+                  icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+                  label: Text(zh('运行净化')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              value: _previewSource,
+              decoration: InputDecoration(
+                labelText: zh('模拟书源作用域'),
+                border: const OutlineInputBorder(),
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: '',
+                  child: Text(zh('仅全局 / 不限书源')),
+                ),
+                for (final name in sourceNames)
+                  DropdownMenuItem(
+                    value: name,
+                    child: Text(
+                      zhContent(name),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) =>
+                  setState(() => _previewSource = value ?? ''),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              value: _previewBook,
+              decoration: InputDecoration(
+                labelText: zh('模拟书籍作用域'),
+                border: const OutlineInputBorder(),
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: '',
+                  child: Text(zh('不限书籍')),
+                ),
+                for (final name in bookNames)
+                  DropdownMenuItem(
+                    value: name,
+                    child: Text(
+                      zhContent(name),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) =>
+                  setState(() => _previewBook = value ?? ''),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _previewInputController,
+              minLines: 6,
+              maxLines: 12,
+              decoration: InputDecoration(
+                labelText: zh('待净化原始文本'),
+                alignLabelWithHint: true,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              zh('净化输出预览'),
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest
+                    .withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: SelectableText(
+                _previewOutput ?? zh('点「运行净化」后在此预览结果。'),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.55,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -2397,20 +2728,43 @@ class NovelSettingsPage extends StatefulWidget {
 
 class _NovelSettingsPageState extends State<NovelSettingsPage> {
   late Future<int> _cacheSizeFuture;
+  late Future<int> _cacheCountFuture;
+  late Future<List<File>> _snapshotsFuture;
   late double _ttsRate;
   late double _ttsPitch;
+  var _packFonts = true;
 
   NovelStore get store => widget.store;
 
-  static const _themes = ['纸白', '护眼', '羊皮纸', '静谧暗夜', 'OLED纯黑'];
+  /// PureRead 显示名 -> 仓鼠主题名。
+  static const _themes = [
+    ('OLED纯黑', 'OLED纯黑', Color(0xFF000000)),
+    ('纸白', '素白护眼', Color(0xFFF7F3EA)),
+    ('羊皮纸', '羊皮纸感', Color(0xFFF3E9D2)),
+    ('静谧暗夜', '静谧暗夜', Color(0xFF1E2430)),
+    ('护眼', '护眼', Color(0xFFDCE8D2)),
+  ];
   static const _pageModes = [('scroll', '上下滚动'), ('page', '左右翻页')];
+
+  String get _themeLabel {
+    for (final theme in _themes) {
+      if (theme.$1 == store.themeName) return theme.$2;
+    }
+    return store.themeName;
+  }
 
   @override
   void initState() {
     super.initState();
-    _cacheSizeFuture = store.cacheSize();
+    _refreshCache();
+    _snapshotsFuture = store.listSnapshots();
     _ttsRate = store.ttsRate;
     _ttsPitch = store.ttsPitch;
+  }
+
+  void _refreshCache() {
+    _cacheSizeFuture = store.cacheSize();
+    _cacheCountFuture = store.cacheFileCount();
   }
 
   @override
@@ -2423,96 +2777,27 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
           child: Column(
             children: [
               NovelPageHeader(
-                title: '设置',
+                title: '设置与备份',
                 onBackToLobby: widget.onBackToLobby,
+                actions: [
+                  IconButton(
+                    tooltip: zh('刷新'),
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: () => setState(() {
+                      _refreshCache();
+                      _snapshotsFuture = store.listSnapshots();
+                    }),
+                  ),
+                ],
               ),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 6, 16, _bottomPad),
                   children: [
-                    _section(context, '备份与恢复', [
-                      _entry(
-                        context,
-                        Icons.copy_rounded,
-                        '导出备份（复制）',
-                        '复制备份 JSON 到剪贴板',
-                        _exportBackupCopy,
-                      ),
-                      _entry(
-                        context,
-                        Icons.ios_share_rounded,
-                        '导出备份文件',
-                        '保存为文件并分享',
-                        _exportBackupFile,
-                      ),
-                      _entry(
-                        context,
-                        Icons.content_paste_rounded,
-                        '导入备份（粘贴）',
-                        '粘贴备份 JSON 恢复',
-                        _importBackupPaste,
-                      ),
-                      _entry(
-                        context,
-                        Icons.folder_open_outlined,
-                        '导入备份（选文件）',
-                        '选择备份文件恢复',
-                        _importBackupFile,
-                      ),
-                    ]),
-                    _section(context, '章节缓存', [
-                      FutureBuilder<int>(
-                        future: _cacheSizeFuture,
-                        builder: (context, snapshot) {
-                          final size = snapshot.data;
-                          return ListTile(
-                            leading: const Icon(Icons.storage_outlined),
-                            title: Text(zh('缓存大小')),
-                            subtitle: Text(
-                              size == null
-                                  ? zh('计算中…')
-                                  : _formatBytes(size),
-                            ),
-                            trailing: TextButton(
-                              onPressed: _clearCache,
-                              child: Text(zh('清理')),
-                            ),
-                          );
-                        },
-                      ),
-                    ]),
-                    _section(context, '阅读主题', [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final theme in _themes)
-                              ChoiceChip(
-                                label: Text(zh(theme)),
-                                selected: store.themeName == theme,
-                                onSelected: (_) => store.updateSettings(
-                                  (s) => s.themeName = theme,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ]),
-                    _section(context, '阅读字体', [
-                      _fontTile(context, '', '系统默认'),
-                      for (final font in store.importedFonts)
-                        if ((font['name'] ?? '').isNotEmpty)
-                          _fontTile(context, font['name']!, font['name']!),
-                      _entry(
-                        context,
-                        Icons.font_download_outlined,
-                        '导入字体',
-                        '选择 ttf / otf 字体文件',
-                        _importFont,
-                      ),
-                    ]),
+                    _backupCard(context),
+                    _snapshotCard(context),
+                    _cacheCard(context),
+                    _themeFontCard(context),
                     _section(context, '翻页方式', [
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
@@ -2560,6 +2845,382 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     );
   }
 
+  Widget _settingsCard(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    String? subtitle,
+    required List<Widget> children,
+  }) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, size: 22, color: theme.colorScheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        zh(title),
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          zh(subtitle),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _backupCard(BuildContext context) {
+    final theme = Theme.of(context);
+    return _settingsCard(
+      context,
+      icon: Icons.inventory_2_outlined,
+      title: '本地整库备份与恢复',
+      subtitle: '导出或校验导入本地整库备份包',
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest
+                .withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    zh('备份范围说明'),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                zh('包含：书架元数据、分组、阅读进度、书签、书源、净化规则、阅读主题与设置。'),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.5,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                zh('不包含：在线章节正文缓存及本地大 TXT / EPUB 原始文件本身；恢复后原本地路径失效时，可在书架重新关联源文件，原阅读进度与书签完整保留。'),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.5,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(zh('导出时打包自定义字体 (.ttf / .otf)')),
+            ),
+            Switch(
+              value: _packFonts,
+              onChanged: (value) => setState(() => _packFonts = value),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+              ),
+              onPressed: _exportBackupFile,
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: Text(zh('导出备份')),
+            ),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+              ),
+              onPressed: _importBackupFile,
+              icon: const Icon(Icons.upload_rounded, size: 18),
+              label: Text(zh('导入并校验')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 4,
+          children: [
+            TextButton.icon(
+              onPressed: _exportBackupToPath,
+              icon: const Icon(Icons.folder_outlined, size: 18),
+              label: Text(zh('指定路径导出')),
+            ),
+            TextButton.icon(
+              onPressed: _exportBackupCopy,
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              label: Text(zh('复制备份')),
+            ),
+            TextButton.icon(
+              onPressed: _importBackupPaste,
+              icon: const Icon(Icons.content_paste_rounded, size: 18),
+              label: Text(zh('粘贴导入')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _snapshotCard(BuildContext context) {
+    final theme = Theme.of(context);
+    return _settingsCard(
+      context,
+      icon: Icons.history_rounded,
+      title: '数据库自动快照',
+      subtitle: '升级迁移或执行恢复前自动生成，滚动保留最近 3 份安全快照',
+      children: [
+        FutureBuilder<List<File>>(
+          future: _snapshotsFuture,
+          builder: (context, snapshot) {
+            final files = snapshot.data ?? const <File>[];
+            final text = files.isEmpty
+                ? '暂无历史快照（执行恢复前会自动生成）'
+                : '已有 ${files.length} 份快照，最近一份 ${_snapshotTime(files.first)}';
+            return Text(
+              zh(text),
+              style: TextStyle(
+                fontSize: 13,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _createSnapshot,
+              icon: const Icon(Icons.camera_alt_outlined, size: 18),
+              label: Text(zh('立即快照')),
+            ),
+            OutlinedButton.icon(
+              onPressed: _restoreSnapshot,
+              icon: const Icon(Icons.restore_rounded, size: 18),
+              label: Text(zh('恢复最近快照')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  String _snapshotTime(File file) {
+    final match = RegExp(r'snapshot-(\d+)\.json').firstMatch(file.path);
+    final millis = int.tryParse(match?.group(1) ?? '');
+    if (millis == null) return '';
+    final time = DateTime.fromMillisecondsSinceEpoch(millis);
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${time.year}-${two(time.month)}-${two(time.day)} '
+        '${two(time.hour)}:${two(time.minute)}';
+  }
+
+  Widget _cacheCard(BuildContext context) {
+    final theme = Theme.of(context);
+    return _settingsCard(
+      context,
+      icon: Icons.cleaning_services_outlined,
+      title: '章节缓存管理',
+      subtitle: '清理在线章节正文缓存与临时文件，不影响书架、阅读进度与书签',
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  FutureBuilder<int>(
+                    future: _cacheSizeFuture,
+                    builder: (context, snapshot) => Text(
+                      snapshot.data == null
+                          ? zh('计算中…')
+                          : _formatBytes(snapshot.data!),
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  FutureBuilder<int>(
+                    future: _cacheCountFuture,
+                    builder: (context, snapshot) => Text(
+                      zh('已缓存 ${snapshot.data ?? 0} 个在线章节文件'),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+              ),
+              onPressed: _clearCache,
+              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+              label: Text(zh('清理章节缓存')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _themeFontCard(BuildContext context) {
+    final theme = Theme.of(context);
+    return _settingsCard(
+      context,
+      icon: Icons.palette_outlined,
+      title: '阅读主题与字体',
+      subtitle: '预设阅读配色、排版主题切换与本地自定义字体管理',
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final item in _themes)
+              ChoiceChip(
+                avatar: Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: item.$3,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: theme.colorScheme.outlineVariant,
+                    ),
+                  ),
+                ),
+                label: Text(zh(item.$2)),
+                selected: store.themeName == item.$1,
+                showCheckmark: true,
+                onSelected: (_) =>
+                    store.updateSettings((s) => s.themeName = item.$1),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          zh('当前主题：$_themeLabel'),
+          style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          zh('当前字体：${store.fontName.isEmpty ? '系统默认字体' : store.fontName}'),
+          style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: Text(zh('系统默认')),
+              selected: store.fontName.isEmpty,
+              onSelected: (_) => store.updateSettings((s) => s.fontName = ''),
+            ),
+            for (final font in store.importedFonts)
+              if ((font['name'] ?? '').isNotEmpty)
+                ChoiceChip(
+                  label: Text(
+                    zhContent(font['name']!),
+                    style: TextStyle(fontFamily: font['name']),
+                  ),
+                  selected: store.fontName == font['name'],
+                  onSelected: (_) => store.updateSettings(
+                    (s) => s.fontName = font['name']!,
+                  ),
+                ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(28),
+              ),
+            ),
+            onPressed: _importFont,
+            icon: const Icon(Icons.font_download_outlined, size: 18),
+            label: Text(zh('导入字体')),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _section(
     BuildContext context,
     String title,
@@ -2593,40 +3254,6 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _entry(
-    BuildContext context,
-    IconData icon,
-    String title,
-    String subtitle,
-    VoidCallback onTap,
-  ) {
-    return ListTile(
-      leading: Icon(icon),
-      title: Text(zh(title)),
-      subtitle: Text(zh(subtitle)),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: onTap,
-    );
-  }
-
-  Widget _fontTile(BuildContext context, String value, String label) {
-    final selected = store.fontName == value;
-    return ListTile(
-      leading: const Icon(Icons.text_fields_rounded),
-      title: Text(
-        zhContent(label),
-        style: value.isEmpty ? null : TextStyle(fontFamily: value),
-      ),
-      trailing: selected
-          ? Icon(
-              Icons.check_circle_rounded,
-              color: Theme.of(context).colorScheme.primary,
-            )
-          : null,
-      onTap: () => store.updateSettings((s) => s.fontName = value),
     );
   }
 
@@ -2667,7 +3294,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
 
   Future<void> _exportBackupCopy() async {
     try {
-      final backup = await store.exportBackup();
+      final backup = await store.exportBackup(includeFonts: _packFonts);
       await Clipboard.setData(ClipboardData(text: backup));
       if (mounted) _toast(context, '已复制备份 JSON');
     } catch (error) {
@@ -2677,9 +3304,9 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
 
   Future<void> _exportBackupFile() async {
     try {
-      final backup = await store.exportBackup();
+      final backup = await store.exportBackup(includeFonts: _packFonts);
       final stamp = DateTime.now().millisecondsSinceEpoch;
-      final file = File('${store.rootDir.path}/novel-backup-$stamp.json');
+      final file = File('${store.rootDir.path}/cangshu-novel-backup-$stamp.json');
       await file.writeAsString(backup, flush: true);
       if (!mounted) return;
       final box = context.findRenderObject() as RenderBox?;
@@ -2697,20 +3324,48 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     }
   }
 
+  Future<void> _exportBackupToPath() async {
+    try {
+      final backup = await store.exportBackup(includeFonts: _packFonts);
+      final saved = await FilePicker.saveFile(
+        fileName:
+            'cangshu-novel-backup-${DateTime.now().toIso8601String().substring(0, 10)}.json',
+        bytes: Uint8List.fromList(utf8.encode(backup)),
+        mimeType: 'application/json',
+      );
+      if (mounted && saved != null) _toast(context, '备份已保存');
+    } catch (error) {
+      if (mounted) _toast(context, '导出失败：$error');
+    }
+  }
+
   Future<void> _importBackupText(String text) async {
     if (text.trim().isEmpty) return;
+    final Map<String, int> summary;
+    try {
+      summary = store.validateBackup(text);
+    } catch (error) {
+      if (mounted) _toast(context, '备份校验失败：$error');
+      return;
+    }
+    if (!mounted) return;
     final confirmed = await _confirmDialog(
       context,
-      title: '导入备份？',
-      message: '备份里的书架、书源与设置将恢复到本机。',
+      title: '导入并校验通过',
+      message: '备份包含书架 ${summary['shelf']} 本、书源 ${summary['sources']} 个、'
+          '净化规则 ${summary['purifyRules']} 条'
+          '${(summary['fonts'] ?? 0) > 0 ? '、字体 ${summary['fonts']} 个' : ''}。\n'
+          '将恢复到本机，恢复前会自动生成快照。',
       confirmLabel: '导入',
     );
     if (!confirmed || !mounted) return;
     try {
       await store.importBackup(text);
+      await widget.onReloadFonts();
       if (mounted) {
         setState(() {
-          _cacheSizeFuture = store.cacheSize();
+          _refreshCache();
+          _snapshotsFuture = store.listSnapshots();
           _ttsRate = store.ttsRate;
           _ttsPitch = store.ttsPitch;
         });
@@ -2751,11 +3406,41 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     }
   }
 
+  Future<void> _createSnapshot() async {
+    final file = await store.createSnapshot();
+    if (!mounted) return;
+    setState(() => _snapshotsFuture = store.listSnapshots());
+    _toast(context, file == null ? '快照生成失败' : '已生成快照');
+  }
+
+  Future<void> _restoreSnapshot() async {
+    final confirmed = await _confirmDialog(
+      context,
+      title: '恢复最近快照？',
+      message: '书架、书源与设置将回到最近一份快照时的状态。',
+      confirmLabel: '恢复',
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      final restored = await store.restoreLatestSnapshot();
+      if (!mounted) return;
+      setState(() {
+        _refreshCache();
+        _snapshotsFuture = store.listSnapshots();
+        _ttsRate = store.ttsRate;
+        _ttsPitch = store.ttsPitch;
+      });
+      _toast(context, restored ? '已恢复快照' : '暂无快照可恢复');
+    } catch (error) {
+      if (mounted) _toast(context, '恢复失败：$error');
+    }
+  }
+
   Future<void> _clearCache() async {
     try {
       await store.clearCache();
       if (!mounted) return;
-      setState(() => _cacheSizeFuture = store.cacheSize());
+      setState(_refreshCache);
       _toast(context, '已清理章节缓存');
     } catch (error) {
       if (mounted) _toast(context, '清理失败：$error');
