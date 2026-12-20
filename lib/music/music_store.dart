@@ -219,6 +219,12 @@ class MusicStore extends ChangeNotifier {
     _changed();
   }
 
+  void clearRecent() {
+    if (recent.isEmpty) return;
+    recent = [];
+    _changed();
+  }
+
   void recordDownload(MusicSong song) {
     downloads = [
       song,

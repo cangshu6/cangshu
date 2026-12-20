@@ -208,6 +208,7 @@ class MusicPlaylist {
     this.songs = const [],
     this.local = false,
     this.platform = 'kg',
+    this.creator = '',
   });
 
   /// 酷狗 specialid 或本地歌单 id（local-<时间戳>）。
@@ -224,6 +225,9 @@ class MusicPlaylist {
 
   /// 平台代号 kg/kw/tx/wy/mg。
   final String platform;
+
+  /// 歌单作者 / 专辑歌手（搜索结果展示用）。
+  final String creator;
 
   String get playCountText {
     if (playCount <= 0) return '';
@@ -244,6 +248,7 @@ class MusicPlaylist {
         songs: songs ?? this.songs,
         local: local,
         platform: platform,
+        creator: creator,
       );
 
   Map<String, Object?> toJson() => {
@@ -333,6 +338,32 @@ class MusicArtist {
 
   /// 平台代号 wy/kg。
   final String platform;
+}
+
+/// MV（搜索结果展示；暂无 MV 播放，点开提示）。
+class MusicMv {
+  const MusicMv({
+    required this.id,
+    required this.name,
+    this.singer = '',
+    this.coverUrl = '',
+    this.durationSeconds = 0,
+    this.platform = 'kg',
+  });
+
+  final String id;
+  final String name;
+  final String singer;
+  final String coverUrl;
+  final int durationSeconds;
+  final String platform;
+
+  String get durationText {
+    if (durationSeconds <= 0) return '';
+    final m = durationSeconds ~/ 60;
+    final s = (durationSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
 }
 
 /// 已导入的 LX 音源脚本（空壳，音源由用户导入，不内置）。

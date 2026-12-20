@@ -58,6 +58,8 @@ class MusicPlayerController extends ChangeNotifier {
       ),
     );
     _player.playerStateStream.listen((state) {
+      // 已出声就清解析态，底栏不再挂着「正在解析播放链接…」。
+      if (state.playing && resolving) resolving = false;
       notifyListeners();
       _handler?.syncState();
       if (state.processingState == ProcessingState.completed) {
@@ -110,8 +112,14 @@ class MusicPlayerController extends ChangeNotifier {
       }
       if (generation != _playGeneration) return;
       store.recordRecent(song);
-      // 先出声：歌词/封面都是后补，不挡播放。
-      await _player.play();
+      // 先出声：歌词/封面都是后补，不挡播放。注意 just_audio 的
+      // play() 返回的 Future 要等播完/暂停才完成，绝不能 await，
+      // 否则 resolving 一直不清，底栏永远显示「正在解析播放链接…」。
+      resolving = false;
+      error = null;
+      notifyListeners();
+      _handler?.syncState();
+      unawaited(_player.play());
       unawaited(_loadLyric(song));
       _prefetchNext(store);
     } catch (e) {
@@ -147,7 +155,7 @@ class MusicPlayerController extends ChangeNotifier {
   Future<void> _onCompleted() async {
     if (mode == MusicPlayMode.single) {
       await _player.seek(Duration.zero);
-      await _player.play();
+      unawaited(_player.play());
     } else {
       await next();
     }
@@ -157,7 +165,7 @@ class MusicPlayerController extends ChangeNotifier {
     if (_player.playing) {
       await _player.pause();
     } else {
-      await _player.play();
+      unawaited(_player.play());
     }
     notifyListeners();
     _handler?.syncState();

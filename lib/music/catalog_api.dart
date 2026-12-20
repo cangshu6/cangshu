@@ -30,6 +30,16 @@ String platformName(String id) => musicPlatforms
     .firstWhere((p) => p.id == id, orElse: () => MusicPlatform(id, id))
     .name;
 
+/// 搜索页平台胶囊短名（照慕夏：小狗/小易/小Q/小酷/咪咕）。
+String platformShortName(String id) => switch (id) {
+  'kg' => '小狗',
+  'wy' => '小易',
+  'tx' => '小Q',
+  'kw' => '小酷',
+  'mg' => '咪咕',
+  _ => platformName(id),
+};
+
 class CatalogApi {
   CatalogApi._();
   static final CatalogApi instance = CatalogApi._();
@@ -116,10 +126,15 @@ class CatalogApi {
   }
 
   String _cover(Object? raw, {int size = 400}) {
-    var url = '${raw ?? ''}';
-    if (url.isEmpty) return '';
+    var url = '${raw ?? ''}'.trim();
+    if (url.isEmpty || url == 'null') return '';
     url = url.replaceAll('{size}', '$size');
     if (url.startsWith('http://')) url = 'https://${url.substring(7)}';
+    // 网易原图常 300KB+，弱网易超时出绿占位；加 param 缩到 400
+    // （实测 298KB→40KB）。其余平台不动。
+    if (url.contains('music.126.net') && !url.contains('?')) {
+      url = '$url?param=${size}y$size';
+    }
     return url;
   }
 
@@ -289,19 +304,34 @@ class CatalogApi {
   }
 
   MusicSong _txSong(Map<String, dynamic> item) {
-    final mid = '${item['mid'] ?? item['songmid'] ?? ''}';
+    // 兼容两种格式：搜索 new_json（mid/album{}/file{}）与
+    // v8 专辑/歌手/榜单（songmid/albummid/strMediaMid/size128）。
+    final mid = _firstText([item['mid'], item['songmid']]);
     final album = item['album'];
-    final albumMid = album is Map ? '${album['mid'] ?? ''}' : '';
+    final albumMid = _firstText([
+      if (album is Map) album['mid'],
+      item['albummid'],
+      item['albumMid'],
+    ]);
     final file = item['file'];
-    int sizeOf(String key) => file is Map ? _int(file[key]) : 0;
+    int sizeOf(String key, [String? legacy]) =>
+        file is Map && _int(file[key]) > 0
+        ? _int(file[key])
+        : _int(item[legacy ?? key]);
     return MusicSong(
       id: 'tx:$mid',
-      name: '${item['name'] ?? item['songname'] ?? ''}',
-      singer: [
-        for (final singer in (item['singer'] as List? ?? const []))
-          if (singer is Map) '${singer['name'] ?? ''}',
-      ].where((s) => s.isNotEmpty).join('、'),
-      albumName: album is Map ? '${album['name'] ?? ''}' : '',
+      name: _firstText([item['name'], item['songname']]),
+      singer: item['singer'] is List
+          ? [
+              for (final singer in item['singer'] as List)
+                if (singer is Map) '${singer['name'] ?? ''}',
+            ].where((s) => s.isNotEmpty).join('、')
+          : '${item['singer'] ?? ''}',
+      albumName: _firstText([
+        if (album is Map) album['name'],
+        item['albumname'],
+        item['albumName'],
+      ]),
       albumId: albumMid,
       durationSeconds: _int(item['interval']),
       coverUrl: albumMid.isEmpty
@@ -309,11 +339,17 @@ class CatalogApi {
           : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg',
       source: 'tx',
       platformId: mid,
-      mediaMid: file is Map ? '${file['media_mid'] ?? ''}' : '',
+      mediaMid: _firstText([
+        if (file is Map) file['media_mid'],
+        item['strMediaMid'],
+      ]),
       types: {
-        if (sizeOf('size_128mp3') > 0) '128k': sizeOf('size_128mp3'),
-        if (sizeOf('size_320mp3') > 0) '320k': sizeOf('size_320mp3'),
-        if (sizeOf('size_flac') > 0) 'flac': sizeOf('size_flac'),
+        if (sizeOf('size_128mp3', 'size128') > 0)
+          '128k': sizeOf('size_128mp3', 'size128'),
+        if (sizeOf('size_320mp3', 'size320') > 0)
+          '320k': sizeOf('size_320mp3', 'size320'),
+        if (sizeOf('size_flac', 'sizeflac') > 0)
+          'flac': sizeOf('size_flac', 'sizeflac'),
         if (sizeOf('size_hires') > 0) 'flac24bit': sizeOf('size_hires'),
       },
     );
@@ -438,6 +474,436 @@ class CatalogApi {
       }
     }
     return songs;
+  }
+
+
+  // ---------- 搜索：专辑 / 歌手 / 歌单 / MV / 歌词 ----------
+  // 云端实测（2026-12-20）：酷狗 album/special/mv、网易 type
+  // 10/100/1000/1004/1006、酷我 wapi 四类通；QQ t=8/9/12/7 与
+  // 歌单接口结构在（云出口返回空，真机可能正常）；咪咕需签名。
+
+  Future<List<MusicPlaylist>> searchAlbums(String platform, String keyword) =>
+      switch (platform) {
+        'kw' => _searchAlbumsKw(keyword),
+        'tx' => _searchAlbumsTx(keyword),
+        'wy' => _searchAlbumsWy(keyword),
+        'mg' => _mgUnsupported(),
+        _ => _searchAlbumsKg(keyword),
+      };
+
+  Future<List<MusicArtist>> searchArtists(String platform, String keyword) =>
+      switch (platform) {
+        'kw' => _searchArtistsKw(keyword),
+        'tx' => _searchArtistsTx(keyword),
+        'wy' => _searchArtistsWy(keyword),
+        'mg' => _mgUnsupported(),
+        _ => _searchArtistsKg(keyword),
+      };
+
+  Future<List<MusicPlaylist>> searchPlaylists(
+    String platform,
+    String keyword,
+  ) => switch (platform) {
+    'kw' => _searchPlaylistsKw(keyword),
+    'tx' => _searchPlaylistsTx(keyword),
+    'wy' => _searchPlaylistsWy(keyword),
+    'mg' => _mgUnsupported(),
+    _ => _searchPlaylistsKg(keyword),
+  };
+
+  Future<List<MusicMv>> searchMvs(String platform, String keyword) =>
+      switch (platform) {
+        'kw' => _searchMvsKw(keyword),
+        'tx' => _searchMvsTx(keyword),
+        'wy' => _searchMvsWy(keyword),
+        'mg' => _mgUnsupported(),
+        _ => _searchMvsKg(keyword),
+      };
+
+  /// 歌词搜索：返回带歌词片段的歌曲（点播）。仅网易/QQ 有接口。
+  Future<List<MusicSong>> searchLyrics(String platform, String keyword) =>
+      switch (platform) {
+        'wy' => _searchLyricsWy(keyword),
+        'tx' => _searchLyricsTx(keyword),
+        _ => throw Exception('该平台暂不支持歌词搜索，请切小易/小Q'),
+      };
+
+  Future<T> _mgUnsupported<T>() =>
+      throw Exception('咪咕搜索暂不可用（接口签名限制），请切其他平台');
+
+  Future<Object?> _wyCloudSearch(String keyword, int type) => _request(
+    'https://music.163.com/api/cloudsearch/pc'
+    '?s=${Uri.encodeQueryComponent(keyword)}&type=$type&offset=0&limit=30',
+    headers: const {'Referer': 'https://music.163.com/'},
+  );
+
+  List<dynamic> _wyResultList(Object? json, String key) {
+    if (json is! Map) return const [];
+    final result = json['result'];
+    final list = result is Map ? result[key] : null;
+    return list is List ? list : const [];
+  }
+
+  Future<List<MusicPlaylist>> _searchAlbumsKg(String keyword) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/search/album?format=json'
+      '&keyword=${Uri.encodeQueryComponent(keyword)}&page=1&pagesize=30',
+    );
+    return [
+      for (final item in _infoList(json))
+        if (item is Map && '${item['albumid'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['albumid']}',
+            name: '${item['albumname'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            songCount: _int(item['songcount']),
+            intro: '${item['intro'] ?? ''}',
+            platform: 'kg',
+            creator: '${item['singername'] ?? ''}',
+          ),
+    ];
+  }
+
+  Future<List<MusicPlaylist>> _searchAlbumsWy(String keyword) async {
+    final json = await _wyCloudSearch(keyword, 10);
+    return [
+      for (final item in _wyResultList(json, 'albums'))
+        if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['id']}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['picUrl'] ?? item['blurPicUrl']),
+            songCount: _int(item['size']),
+            platform: 'wy',
+            creator: item['artist'] is Map
+                ? '${(item['artist'] as Map)['name'] ?? ''}'
+                : [
+                    for (final a in (item['artists'] as List? ?? const []))
+                      if (a is Map) '${a['name'] ?? ''}',
+                  ].where((s) => s.isNotEmpty).join('、'),
+          ),
+    ];
+  }
+
+  Future<List<MusicPlaylist>> _searchAlbumsKw(String keyword) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/search/searchAlbumBykeyWord'
+      '?key=${Uri.encodeQueryComponent(keyword)}&pn=1&rn=30&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is Map ? data['albumList'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map && '${item['albumid'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['albumid']}',
+            name: '${item['album'] ?? ''}',
+            coverUrl: _cover(item['pic']),
+            intro: '${item['releaseDate'] ?? ''}',
+            platform: 'kw',
+            creator: '${item['artist'] ?? ''}',
+          ),
+    ];
+  }
+
+  Future<Object?> _txSearch(String keyword, int t) => _request(
+    'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?ct=24'
+    '&qqmusic_ver=1298&new_json=1&t=$t&aggr=1&cr=1&p=1&n=30'
+    '&w=${Uri.encodeQueryComponent(keyword)}&format=json'
+    '&platform=yqq.json&needNewCode=0',
+    headers: const {'Referer': 'https://y.qq.com/'},
+  );
+
+  List<dynamic> _txSearchList(Object? json, String key) {
+    if (json is! Map) return const [];
+    final data = json['data'];
+    final section = data is Map ? data[key] : null;
+    final list = section is Map ? section['list'] : null;
+    return list is List ? list : const [];
+  }
+
+  Future<List<MusicPlaylist>> _searchAlbumsTx(String keyword) async {
+    final json = await _txSearch(keyword, 8);
+    return [
+      for (final item in _txSearchList(json, 'album'))
+        if (item is Map)
+          MusicPlaylist(
+            id: _firstText([item['albumMID'], item['albumMid'], item['mid']]),
+            name: '${item['albumName'] ?? item['name'] ?? ''}',
+            coverUrl: _firstText([item['albumMID'], item['albumMid']]).isEmpty
+                ? _cover(item['albumPic'] ?? item['pic'])
+                : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000'
+                      '${_firstText([item['albumMID'], item['albumMid']])}.jpg',
+            songCount: _int(item['song_count'] ?? item['songCount']),
+            platform: 'tx',
+            creator: '${item['singerName'] ?? item['singer_name'] ?? ''}',
+          ),
+    ].where((album) => album.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicArtist>> _searchArtistsKg(String keyword) async {
+    // 酷狗歌手搜索 data 直接是数组，只有 id+名、无头像。
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/search/singer?format=json'
+      '&keyword=${Uri.encodeQueryComponent(keyword)}&page=1&pagesize=30',
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is List ? data : _infoList(json);
+    return [
+      for (final item in list)
+        if (item is Map && '${item['singerid'] ?? ''}'.isNotEmpty)
+          MusicArtist(
+            id: '${item['singerid']}',
+            name: '${item['singername'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            platform: 'kg',
+          ),
+    ];
+  }
+
+  Future<List<MusicArtist>> _searchArtistsWy(String keyword) async {
+    final json = await _wyCloudSearch(keyword, 100);
+    return [
+      for (final item in _wyResultList(json, 'artists'))
+        if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+          MusicArtist(
+            id: '${item['id']}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['img1v1Url'] ?? item['picUrl']),
+            platform: 'wy',
+          ),
+    ];
+  }
+
+  Future<List<MusicArtist>> _searchArtistsKw(String keyword) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/search/searchArtistBykeyWord'
+      '?key=${Uri.encodeQueryComponent(keyword)}&pn=1&rn=30&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+          MusicArtist(
+            id: '${item['id']}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(
+              _firstText([item['pic300'], item['pic'], item['pic120']]),
+            ),
+            platform: 'kw',
+          ),
+    ];
+  }
+
+  Future<List<MusicArtist>> _searchArtistsTx(String keyword) async {
+    final json = await _txSearch(keyword, 9);
+    return [
+      for (final item in _txSearchList(json, 'singer'))
+        if (item is Map)
+          MusicArtist(
+            id: _firstText([item['singerMID'], item['singerMid'], item['mid']]),
+            name: '${item['singerName'] ?? item['name'] ?? ''}',
+            coverUrl: _cover(
+              _firstText([item['singerPic'], item['pic'], item['imgurl']]),
+            ),
+            platform: 'tx',
+          ),
+    ].where((artist) => artist.id.isNotEmpty).toList();
+  }
+
+  Future<List<MusicPlaylist>> _searchPlaylistsKg(String keyword) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/search/special?format=json'
+      '&keyword=${Uri.encodeQueryComponent(keyword)}&page=1&pagesize=30',
+    );
+    return [
+      for (final item in _infoList(json))
+        if (item is Map && '${item['specialid'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['specialid']}',
+            name: '${item['specialname'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            playCount: _int(item['playcount']),
+            songCount: _int(item['songcount']),
+            intro: '${item['intro'] ?? ''}',
+            platform: 'kg',
+          ),
+    ];
+  }
+
+  Future<List<MusicPlaylist>> _searchPlaylistsWy(String keyword) async {
+    final json = await _wyCloudSearch(keyword, 1000);
+    return [
+      for (final item in _wyResultList(json, 'playlists'))
+        if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['id']}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['coverImgUrl']),
+            playCount: _int(item['playCount']),
+            songCount: _int(item['trackCount']),
+            platform: 'wy',
+            creator: item['creator'] is Map
+                ? '${(item['creator'] as Map)['nickname'] ?? ''}'
+                : '',
+          ),
+    ];
+  }
+
+  Future<List<MusicPlaylist>> _searchPlaylistsKw(String keyword) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/search/searchPlayListBykeyWord'
+      '?key=${Uri.encodeQueryComponent(keyword)}&pn=1&rn=30&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['id']}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['img']),
+            playCount: _int(item['listencnt']),
+            songCount: _int(item['total']),
+            platform: 'kw',
+            creator: '${item['uname'] ?? ''}',
+          ),
+    ];
+  }
+
+  Future<List<MusicPlaylist>> _searchPlaylistsTx(String keyword) async {
+    final json = await _request(
+      'https://c.y.qq.com/soso/fcgi-bin/client_music_search_songlist'
+      '?page_no=0&num_per_page=30&format=json'
+      '&query=${Uri.encodeQueryComponent(keyword)}'
+      '&remoteplace=txt.yqq.playlist&inCharset=utf8&outCharset=utf-8',
+      headers: const {'Referer': 'https://y.qq.com/'},
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is Map ? data['list'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map && '${item['dissid'] ?? ''}'.isNotEmpty)
+          MusicPlaylist(
+            id: '${item['dissid']}',
+            name: '${item['dissname'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            playCount: _int(item['listennum']),
+            songCount: _int(item['song_count'] ?? item['songnum']),
+            intro: '${item['introduction'] ?? ''}',
+            platform: 'tx',
+            creator: item['creator'] is Map
+                ? '${(item['creator'] as Map)['name'] ?? ''}'
+                : '',
+          ),
+    ];
+  }
+
+  Future<List<MusicMv>> _searchMvsKg(String keyword) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/search/mv?format=json'
+      '&keyword=${Uri.encodeQueryComponent(keyword)}&page=1&pagesize=30',
+    );
+    return [
+      for (final item in _infoList(json))
+        if (item is Map)
+          MusicMv(
+            id: '${item['hash'] ?? ''}',
+            name: '${item['filename'] ?? item['mvname'] ?? ''}',
+            singer: '${item['singername'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            durationSeconds: _int(item['duration']),
+            platform: 'kg',
+          ),
+    ].where((mv) => mv.name.isNotEmpty).toList();
+  }
+
+  Future<List<MusicMv>> _searchMvsWy(String keyword) async {
+    final json = await _wyCloudSearch(keyword, 1004);
+    return [
+      for (final item in _wyResultList(json, 'mvs'))
+        if (item is Map)
+          MusicMv(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            singer: '${item['artistName'] ?? ''}',
+            coverUrl: _cover(item['cover']),
+            durationSeconds: (_int(item['duration']) / 1000).round(),
+            platform: 'wy',
+          ),
+    ].where((mv) => mv.name.isNotEmpty).toList();
+  }
+
+  Future<List<MusicMv>> _searchMvsKw(String keyword) async {
+    final json = await _request(
+      'http://wapi.kuwo.cn/api/www/search/searchMvBykeyWord'
+      '?key=${Uri.encodeQueryComponent(keyword)}&pn=1&rn=30&httpsStatus=1',
+      headers: const {'Referer': 'http://www.kuwo.cn/'},
+    );
+    final data = json is Map ? json['data'] : null;
+    final list = data is Map ? data['mvlist'] : null;
+    if (list is! List) return const [];
+    return [
+      for (final item in list)
+        if (item is Map)
+          MusicMv(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            singer: '${item['artist'] ?? ''}',
+            coverUrl: _cover(item['pic']),
+            durationSeconds: _int(item['duration']),
+            platform: 'kw',
+          ),
+    ].where((mv) => mv.name.isNotEmpty).toList();
+  }
+
+  Future<List<MusicMv>> _searchMvsTx(String keyword) async {
+    final json = await _txSearch(keyword, 12);
+    return [
+      for (final item in _txSearchList(json, 'mv'))
+        if (item is Map)
+          MusicMv(
+            id: '${item['mv_id'] ?? item['vid'] ?? ''}',
+            name: '${item['mv_name'] ?? item['name'] ?? ''}',
+            singer: '${item['singer_name'] ?? item['singerName'] ?? ''}',
+            coverUrl: _cover(item['mv_pic_url'] ?? item['pic']),
+            durationSeconds: _int(item['duration']),
+            platform: 'tx',
+          ),
+    ].where((mv) => mv.name.isNotEmpty).toList();
+  }
+
+  Future<List<MusicSong>> _searchLyricsWy(String keyword) async {
+    final json = await _wyCloudSearch(keyword, 1006);
+    return [
+      for (final item in _wyResultList(json, 'songs'))
+        if (item is Map) _wySong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  Future<List<MusicSong>> _searchLyricsTx(String keyword) async {
+    final json = await _txSearch(keyword, 7);
+    return [
+      for (final item in _txSearchList(json, 'lyric'))
+        if (item is Map)
+          MusicSong(
+            id: 'tx:${item['songmid'] ?? ''}',
+            name: '${item['songname'] ?? item['name'] ?? ''}',
+            singer: '${item['singer'] ?? item['singername'] ?? ''}',
+            albumName: '${item['content'] ?? ''}',
+            source: 'tx',
+            platformId: '${item['songmid'] ?? ''}',
+          ),
+    ].where((song) => song.platformId.isNotEmpty).toList();
   }
 
   // ---------- 热门歌单 ----------
@@ -916,8 +1382,51 @@ class CatalogApi {
     ];
   }
 
+  MusicSong _kwWapiSong(Map<String, dynamic> item) => MusicSong(
+    id: 'kw:${item['rid'] ?? ''}',
+    name: '${item['name'] ?? ''}',
+    singer: '${item['artist'] ?? ''}',
+    albumName: '${item['album'] ?? ''}',
+    albumId: '${item['albumid'] ?? ''}',
+    durationSeconds: _int(item['duration']),
+    coverUrl: _cover(_firstText([item['pic'], item['albumpic']])),
+    source: 'kw',
+    platformId: '${item['rid'] ?? ''}',
+  );
+
   /// 歌手热门歌曲。
   Future<List<MusicSong>> artistSongs(MusicArtist artist) async {
+    if (artist.platform == 'kw') {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/www/artist/artistMusic'
+        '?artistid=${artist.id}&pn=1&rn=100&httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['list'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map) _kwWapiSong(item.cast<String, dynamic>()),
+      ].where((song) => song.platformId.isNotEmpty).toList();
+    }
+    if (artist.platform == 'tx') {
+      final json = await _request(
+        'https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_track_cp.fcg'
+        '?g_tk=5381&uin=0&format=json&inCharset=utf-8&outCharset=utf-8'
+        '&notice=0&platform=h5page&needNewCode=1&singermid=${artist.id}'
+        '&order=listen&begin=0&num=100&songstatus=1',
+        headers: const {'Referer': 'https://y.qq.com/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['list'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map && item['musicData'] is Map)
+            _txSong((item['musicData'] as Map).cast<String, dynamic>()),
+      ].where((song) => song.platformId.isNotEmpty).toList();
+    }
     if (artist.platform == 'kg') {
       final json = await _request(
         'http://mobilecdn.kugou.com/api/v3/singer/song?version=9108&plat=0'
@@ -939,6 +1448,55 @@ class CatalogApi {
 
   /// 歌手专辑列表（复用歌单模型展示，platform 带歌手平台）。
   Future<List<MusicPlaylist>> artistAlbums(MusicArtist artist) async {
+    if (artist.platform == 'kw') {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/www/artist/artistAlbum'
+        '?artistid=${artist.id}&pn=1&rn=50&httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['albumList'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map && '${item['albumid'] ?? ''}'.isNotEmpty)
+            MusicPlaylist(
+              id: '${item['albumid']}',
+              name: '${item['album'] ?? ''}',
+              coverUrl: _cover(item['pic']),
+              intro: '${item['releaseDate'] ?? ''}',
+              platform: 'kw',
+              creator: '${item['artist'] ?? ''}',
+            ),
+      ];
+    }
+    if (artist.platform == 'tx') {
+      final json = await _request(
+        'https://c.y.qq.com/v8/fcg-bin/fcg_v8_singer_album_cp.fcg'
+        '?g_tk=5381&uin=0&format=json&inCharset=utf-8&outCharset=utf-8'
+        '&notice=0&platform=h5page&needNewCode=1&singermid=${artist.id}'
+        '&order=time&begin=0&num=50&exstatus=1',
+        headers: const {'Referer': 'https://y.qq.com/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['list'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map)
+            MusicPlaylist(
+              id: _firstText([item['albumMID'], item['albumMid']]),
+              name: '${item['albumName'] ?? item['name'] ?? ''}',
+              coverUrl:
+                  _firstText([item['albumMID'], item['albumMid']]).isEmpty
+                  ? ''
+                  : 'https://y.gtimg.cn/music/photo_new/T002R300x300M000'
+                        '${_firstText([item['albumMID'], item['albumMid']])}.jpg',
+              intro: '${item['publicTime'] ?? ''}',
+              platform: 'tx',
+            ),
+      ].where((album) => album.id.isNotEmpty).toList();
+    }
     if (artist.platform == 'kg') {
       final json = await _request(
         'http://mobilecdn.kugou.com/api/v3/singer/album?version=9108&plat=0'
@@ -978,6 +1536,35 @@ class CatalogApi {
 
   /// 专辑歌曲。
   Future<List<MusicSong>> albumSongs(String platform, String albumId) async {
+    if (platform == 'kw') {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/www/album/albumInfo'
+        '?albumId=$albumId&pn=1&rn=100&httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['musicList'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map) _kwWapiSong(item.cast<String, dynamic>()),
+      ].where((song) => song.platformId.isNotEmpty).toList();
+    }
+    if (platform == 'tx') {
+      final json = await _request(
+        'https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg'
+        '?g_tk=5381&uin=0&format=json&inCharset=utf-8&outCharset=utf-8'
+        '&notice=0&platform=h5page&needNewCode=1&albummid=$albumId',
+        headers: const {'Referer': 'https://y.qq.com/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final list = data is Map ? data['list'] : null;
+      if (list is! List) return const [];
+      return [
+        for (final item in list)
+          if (item is Map) _txSong(item.cast<String, dynamic>()),
+      ].where((song) => song.platformId.isNotEmpty).toList();
+    }
     if (platform == 'kg') {
       final json = await _request(
         'http://mobilecdn.kugou.com/api/v3/album/song?version=9108&plat=0'
