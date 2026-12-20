@@ -21,7 +21,12 @@ class MusicPlayerController extends ChangeNotifier {
   MusicPlayerController._();
   static final MusicPlayerController instance = MusicPlayerController._();
 
-  final AudioPlayer _player = AudioPlayer();
+  // Android 五段均衡（音效预设/自定义）：必须在建播放器时挂进
+  // AudioPipeline，事后加不生效。非 Android 平台自动忽略。
+  final AndroidEqualizer _equalizer = AndroidEqualizer();
+  late final AudioPlayer _player = AudioPlayer(
+    audioPipeline: AudioPipeline(androidAudioEffects: [_equalizer]),
+  );
   _MusicAudioHandler? _handler;
   MusicStore? _store;
 
@@ -42,9 +47,18 @@ class MusicPlayerController extends ChangeNotifier {
   Stream<Duration?> get durationStream => _player.durationStream;
   Duration get position => _player.position;
   Duration? get duration => _player.duration;
+  double get volume => _player.volume;
+  double get speed => _player.speed;
+  double get pitch => _player.pitch;
+
+  /// 定时关闭剩余（null 未开启）。
+  Duration? sleepRemaining;
+  Timer? _sleepTimer;
+  DateTime? _sleepDeadline;
 
   Future<void> ensureInit(MusicStore store) async {
     _store = store;
+    unawaited(_applyStoredAudio(store));
     // 后台预热音源脚本运行时，点歌时直接取链。
     LxHost.instance.prewarm(store);
     if (_handler != null) return;
@@ -67,6 +81,131 @@ class MusicPlayerController extends ChangeNotifier {
       }
     });
     _player.positionStream.listen((_) => _handler?.syncState());
+  }
+
+
+  Future<void> _applyStoredAudio(MusicStore store) async {
+    try {
+      if (store.playSpeed != 1.0) await _player.setSpeed(store.playSpeed);
+      if (store.playPitch != 1.0) await _player.setPitch(store.playPitch);
+    } catch (_) {}
+    await applyEqualizer(store.eqGains, enabled: store.eqPreset != '原声');
+  }
+
+  Future<void> setVolume(double value) async {
+    await _player.setVolume(value.clamp(0, 1));
+    notifyListeners();
+  }
+
+  Future<void> setSpeed(double value) async {
+    await _player.setSpeed(value.clamp(0.5, 2.0));
+    _store?.updateSettings((s) => s.playSpeed = value);
+    notifyListeners();
+  }
+
+  /// 变调（Android ExoPlayer pitch，真机待验）。
+  Future<void> setPitch(double value) async {
+    try {
+      await _player.setPitch(value.clamp(0.5, 2.0));
+    } catch (_) {}
+    _store?.updateSettings((s) => s.playPitch = value);
+    notifyListeners();
+  }
+
+  /// 五段均衡增益（50/230/910/3.6k/14k Hz，dB）。设备实际频段
+  /// 可能不同，按中心频率就近映射。原声 = 关闭均衡。
+  Future<void> applyEqualizer(
+    List<double> gains, {
+    bool enabled = true,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _equalizer.setEnabled(enabled);
+      if (!enabled) return;
+      final params = await _equalizer.parameters;
+      const targets = [50.0, 230.0, 910.0, 3600.0, 14000.0];
+      for (final band in params.bands) {
+        var best = 0;
+        var bestDiff = double.infinity;
+        for (var i = 0; i < targets.length; i++) {
+          final diff = (band.centerFrequency - targets[i]).abs();
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = i;
+          }
+        }
+        final gain = best < gains.length ? gains[best] : 0.0;
+        await band.setGain(
+          gain.clamp(params.minDecibels, params.maxDecibels),
+        );
+      }
+    } catch (_) {
+      // 均衡不可用（模拟器/个别 ROM）时静默，不挡播放。
+    }
+  }
+
+  /// 定时关闭：到点暂停。传 null 取消。
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (duration == null) {
+      sleepRemaining = null;
+      _sleepDeadline = null;
+      notifyListeners();
+      return;
+    }
+    _sleepDeadline = DateTime.now().add(duration);
+    sleepRemaining = duration;
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final deadline = _sleepDeadline;
+      if (deadline == null) return;
+      final left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) {
+        _sleepTimer?.cancel();
+        _sleepTimer = null;
+        sleepRemaining = null;
+        _sleepDeadline = null;
+        unawaited(_player.pause());
+      } else {
+        sleepRemaining = left;
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  /// 下一首播放：插到当前歌曲之后（已在队列则先移除）。
+  void playNext(MusicSong song) {
+    if (queue.isEmpty) {
+      queue = [song];
+      index = 0;
+      notifyListeners();
+      return;
+    }
+    final existing = queue.indexWhere((item) => item.id == song.id);
+    if (existing == index) return;
+    final next = [...queue];
+    if (existing >= 0) {
+      next.removeAt(existing);
+      if (existing < index) index--;
+    }
+    next.insert(index + 1, song);
+    queue = next;
+    notifyListeners();
+  }
+
+  /// 重新搜词后手动指定歌词文本。
+  void setLyricsText(String text) {
+    lyrics = parseLrc(text);
+    notifyListeners();
+  }
+
+  /// 换音质重播当前歌（保留进度）。
+  Future<void> replayCurrent() async {
+    if (index < 0) return;
+    final pos = _player.position;
+    await _playAt(index);
+    if (pos > Duration.zero) await _player.seek(pos);
   }
 
   Future<void> playSongs(

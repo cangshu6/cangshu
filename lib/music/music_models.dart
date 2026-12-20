@@ -485,6 +485,30 @@ class MusicSourceScript {
       );
 }
 
+/// 歌曲评论（网易评论接口，酷狗等平台按歌名歌手匹配网易同曲）。
+class MusicComment {
+  const MusicComment({
+    required this.userName,
+    required this.content,
+    this.avatarUrl = '',
+    this.timeMillis = 0,
+    this.likedCount = 0,
+    this.replyCount = 0,
+  });
+  final String userName;
+  final String content;
+  final String avatarUrl;
+  final int timeMillis;
+  final int likedCount;
+  final int replyCount;
+}
+
+class MusicCommentPage {
+  const MusicCommentPage({required this.total, required this.comments});
+  final int total;
+  final List<MusicComment> comments;
+}
+
 class LyricLine {
   const LyricLine(this.time, this.text);
   final Duration time;

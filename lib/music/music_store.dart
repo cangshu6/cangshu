@@ -49,7 +49,13 @@ class MusicStore extends ChangeNotifier {
   String downloadNaming = 'name-singer'; // name-singer/singer-name/name
   bool downloadLyricFile = false;
   bool lyricTranslation = true;
-  String lyricAlign = 'left'; // left/center
+  String lyricAlign = 'left'; // left/center/right
+  String lyricHighlight = 'line'; // line/word
+  String playerStyle = 'classic'; // classic/vinyl/immersive
+  String eqPreset = '原声';
+  List<double> eqGains = [0, 0, 0, 0, 0]; // 50/230/910/3.6k/14k dB
+  double playSpeed = 1.0;
+  double playPitch = 1.0;
   String homePlatform = 'kw';
 
   bool isFavorite(String songId) => favorites.any((s) => s.id == songId);
@@ -84,6 +90,15 @@ class MusicStore extends ChangeNotifier {
         downloadLyricFile = settings['downloadLyricFile'] == true;
         lyricTranslation = settings['lyricTranslation'] != false;
         lyricAlign = '${settings['lyricAlign'] ?? lyricAlign}';
+        lyricHighlight = '${settings['lyricHighlight'] ?? lyricHighlight}';
+        playerStyle = '${settings['playerStyle'] ?? playerStyle}';
+        eqPreset = '${settings['eqPreset'] ?? eqPreset}';
+        final gains = settings['eqGains'];
+        if (gains is List && gains.length == 5) {
+          eqGains = [for (final g in gains) (g as num?)?.toDouble() ?? 0];
+        }
+        playSpeed = (settings['playSpeed'] as num?)?.toDouble() ?? 1.0;
+        playPitch = (settings['playPitch'] as num?)?.toDouble() ?? 1.0;
         homePlatform = '${settings['homePlatform'] ?? homePlatform}';
       }
     } catch (_) {
@@ -107,6 +122,12 @@ class MusicStore extends ChangeNotifier {
         'downloadLyricFile': downloadLyricFile,
         'lyricTranslation': lyricTranslation,
         'lyricAlign': lyricAlign,
+        'lyricHighlight': lyricHighlight,
+        'playerStyle': playerStyle,
+        'eqPreset': eqPreset,
+        'eqGains': eqGains,
+        'playSpeed': playSpeed,
+        'playPitch': playPitch,
         'homePlatform': homePlatform,
       },
     };

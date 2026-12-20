@@ -1956,6 +1956,70 @@ class CatalogApi {
     return '';
   }
 
+
+  // ---------- 评论 ----------
+
+  /// 歌曲评论（照慕夏评论区）：网易评论接口。网易歌曲直连 id；
+  /// 酷狗/QQ/酷我等按「歌名 歌手」在网易匹配同曲再拉评论
+  /// （酷狗评论接口需签名 code，云端未通，故统一走网易匹配）。
+  /// [hot] true 热门（hotComments），false 最新（comments 按时间）。
+  Future<MusicCommentPage> comments(
+    MusicSong song, {
+    bool hot = true,
+    int page = 1,
+  }) async {
+    var wyId = song.source == 'wy' ? song.platformId : '';
+    if (wyId.isEmpty) {
+      final keyword = '${song.name} ${song.singer.split('、').first}'.trim();
+      final results = await _searchWy(keyword, 1);
+      MusicSong? best;
+      for (final item in results) {
+        if (item.name == song.name) {
+          best = item;
+          break;
+        }
+      }
+      best ??= results.isEmpty ? null : results.first;
+      wyId = best?.platformId ?? '';
+    }
+    if (wyId.isEmpty) throw Exception('未匹配到评论');
+    const limit = 30;
+    final json = await _request(
+      'https://music.163.com/api/v1/resource/comments/R_SO_4_$wyId'
+      '?limit=$limit&offset=${(page - 1) * limit}',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map) return const MusicCommentPage(total: 0, comments: []);
+    final raw = (hot ? json['hotComments'] : json['comments']) as List? ??
+        const [];
+    // 热门只在第一页返回；翻页时退回最新列表，避免空页。
+    final list = raw.isEmpty && hot && page > 1
+        ? (json['comments'] as List? ?? const [])
+        : raw;
+    return MusicCommentPage(
+      total: _int(json['total']),
+      comments: [
+        for (final item in list)
+          if (item is Map)
+            MusicComment(
+              userName: item['user'] is Map
+                  ? '${(item['user'] as Map)['nickname'] ?? ''}'
+                  : '',
+              avatarUrl: _cover(
+                item['user'] is Map
+                    ? (item['user'] as Map)['avatarUrl']
+                    : '',
+                size: 100,
+              ),
+              content: '${item['content'] ?? ''}',
+              timeMillis: _int(item['time']),
+              likedCount: _int(item['likedCount']),
+              replyCount: _int(item['commentCount']),
+            ),
+      ],
+    );
+  }
+
   // ---------- 歌单导入识别 ----------
 
   /// 识别粘贴的歌单链接/ID，返回 (平台, 歌单id)；识别不了返回 null。
