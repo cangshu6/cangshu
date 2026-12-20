@@ -333,60 +333,95 @@ class LegadoEngine {
     headers.removeWhere((key, _) => key.toLowerCase() == name);
   }
 
-  /// 响应字节解码：选项 charset > 响应头 > meta > UTF-8 严格 >
-  /// GBK > latin1。GBK/GB2312/GB18030 用 fast_gbk（纯 Dart）；
-  /// GB18030 四字节生僻字可能解不出，不整页失败。
+  /// 响应字节解码：选项 charset > 响应头 > meta > UTF-8 严格 > GBK。
+  /// GBK/GB2312/GB18030 用 fast_gbk 容错解码：单个坏字节只丢一个字，
+  /// 绝不整页抛错后降级 UTF-8 乱码（顶点小说发现页乱码根源）。
+  /// 声明与实际不符时用严格 UTF-8 成功与否纠偏。
   static String _decodeBytes(
     List<int> bytes, {
     String optionCharset = '',
     String headerCharset = '',
   }) {
+    if (bytes.isEmpty) return '';
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return utf8.decode(bytes.sublist(3), allowMalformed: true);
+    }
+    if (bytes.length >= 2 &&
+        ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
+            (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+      return _decodeUtf16(bytes, little: bytes[0] == 0xFF);
+    }
     var charset = optionCharset.trim().toLowerCase();
     if (charset.isEmpty) charset = headerCharset.trim().toLowerCase();
     if (charset.isEmpty && bytes.length > 16) {
-      final head = latin1.decode(
-        bytes.sublist(0, bytes.length > 4096 ? 4096 : bytes.length),
-      );
-      final match = RegExp(
-        r'''charset\s*=\s*["']?\s*([\w-]+)''',
-        caseSensitive: false,
-      ).firstMatch(head);
-      if (match != null) charset = match.group(1)!.toLowerCase();
+      charset = _metaCharset(bytes);
     }
-    charset = charset.replaceAll('"', '').replaceAll("'", '');
+    charset = charset.replaceAll('"', '').replaceAll("'", '').trim();
+    final gbkCodec = GbkCodec(allowMalformed: true);
     if (charset.contains('gb') || charset == 'x-gbk') {
-      try {
-        return gbk.decode(bytes);
-      } catch (_) {
-        return utf8.decode(bytes, allowMalformed: true);
+      final decoded = gbkCodec.decode(bytes);
+      if (_replacementRatio(decoded) > 0.02) {
+        try {
+          return utf8.decode(bytes);
+        } catch (_) {}
       }
+      return decoded;
     }
     if (charset.startsWith('utf-16') || charset == 'utf16') {
-      final little = !charset.contains('be');
-      final units = <int>[];
-      var start = 0;
-      if (bytes.length >= 2 &&
-          ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
-              (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
-        start = 2;
-      }
-      for (var i = start; i + 1 < bytes.length; i += 2) {
-        units.add(little
-            ? bytes[i] | (bytes[i + 1] << 8)
-            : (bytes[i] << 8) | bytes[i + 1]);
-      }
-      return String.fromCharCodes(units);
+      return _decodeUtf16(bytes, little: !charset.contains('be'));
     }
-    if (charset.contains('8859') || charset.contains('latin')) {
-      return latin1.decode(bytes);
-    }
+    // utf-8 / latin 声明或无声明：严格 UTF-8，失败说明实际是
+    // GBK（中文站点误标 charset 常见），按 GBK 容错解。
     try {
       return utf8.decode(bytes);
     } catch (_) {}
-    try {
-      return gbk.decode(bytes);
-    } catch (_) {}
-    return latin1.decode(bytes);
+    return gbkCodec.decode(bytes);
+  }
+
+  static double _replacementRatio(String text) {
+    if (text.isEmpty) return 0;
+    var count = 0;
+    for (final unit in text.codeUnits) {
+      if (unit == 0xFFFD) count++;
+    }
+    return count / text.length;
+  }
+
+  /// 只在 <meta ...> 标签里找 charset，避免误匹配脚本里的字样。
+  static String _metaCharset(List<int> bytes) {
+    final head = latin1.decode(
+      bytes.sublist(0, bytes.length > 8192 ? 8192 : bytes.length),
+    );
+    for (final meta in RegExp(
+      r'<meta[^>]*>',
+      caseSensitive: false,
+    ).allMatches(head)) {
+      final match = RegExp(
+        "charset\\s*=\\s*[\"']?\\s*([\\w-]+)",
+        caseSensitive: false,
+      ).firstMatch(meta.group(0)!);
+      if (match != null) return match.group(1)!.toLowerCase();
+    }
+    return '';
+  }
+
+  static String _decodeUtf16(List<int> bytes, {required bool little}) {
+    final units = <int>[];
+    var start = 0;
+    if (bytes.length >= 2 &&
+        ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
+            (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+      start = 2;
+    }
+    for (var i = start; i + 1 < bytes.length; i += 2) {
+      units.add(little
+          ? bytes[i] | (bytes[i + 1] << 8)
+          : (bytes[i] << 8) | bytes[i + 1]);
+    }
+    return String.fromCharCodes(units);
   }
 
   /// 表单 body 编码：保留 = & 与已有 %XX，其余按 charset 字节百分号编码。
@@ -1509,36 +1544,254 @@ class LegadoEngine {
     final root = _asNode(item);
     if (root == null) return const [];
     try {
-      final results = <dom.Element>[];
-      // JSoup 的 select 包含自身，html 包只查后代，手动补自身匹配。
-      if (root is dom.Element && _selfMatches(root, css)) {
-        results.add(root);
-      }
-      results.addAll(_queryAll(root, css));
-      return results;
-    } catch (_) {
+      return _queryCssInner(root, css.trim());
+    } catch (e) {
+      if (e is FormatException) rethrow;
       throw FormatException('选择器不支持：$raw');
     }
   }
 
-  static bool _selfMatches(dom.Element element, String css) {
-    final simple = RegExp(r'^([a-zA-Z][\w-]*)?([.#][\w-]+)?$')
-        .firstMatch(css.trim());
-    if (simple == null) return false;
-    final tag = simple.group(1);
-    final qualifier = simple.group(2);
-    if (tag != null &&
-        (element.localName ?? '').toLowerCase() != tag.toLowerCase()) {
-      return false;
+  /// html 包不支持 JSoup 的 :has/:not/:contains 等伪类，手动拆解：
+  /// 先用去掉伪类的基础选择器查，再按伪类条件过滤。
+  /// 支持 .book_last dd:has(a[href^="/"]) 这类写法（可连写多个伪类）。
+  List<dom.Element> _queryCssInner(dom.Node root, String css) {
+    final pseudos = <(String, String)>[];
+    var base = css;
+    while (true) {
+      final match = RegExp(r':(has|not|containsOwn|contains|matches)\(')
+          .firstMatch(base);
+      if (match == null) break;
+      final open = match.end - 1;
+      final close = _matchingParen(base, open);
+      if (close < 0) throw FormatException('选择器不支持：$css');
+      pseudos.add((match.group(1)!, base.substring(open + 1, close).trim()));
+      base = (base.substring(0, match.start) + base.substring(close + 1))
+          .trim();
     }
-    if (qualifier != null) {
-      if (qualifier.startsWith('.')) {
-        if (!element.classes.contains(qualifier.substring(1))) return false;
-      } else if (element.id != qualifier.substring(1)) {
+    // 逗号分组：每组分别查后合并去重（伪类已在组内处理时 base 含逗号
+    // 的复杂情况少见，这里按组拆分再递归更稳）。
+    if (pseudos.isEmpty && _topLevelComma(css) >= 0) {
+      final seen = <dom.Element>{};
+      final out = <dom.Element>[];
+      for (final part in _splitSelectorGroups(css)) {
+        for (final element in _queryCssInner(root, part)) {
+          if (seen.add(element)) out.add(element);
+        }
+      }
+      return out;
+    }
+    final effectiveBase = base.isEmpty ? '*' : base;
+    var results = <dom.Element>[
+      if (root is dom.Element && _selfMatches(root, effectiveBase)) root,
+      ..._queryAll(root, effectiveBase),
+    ];
+    for (final (name, arg) in pseudos) {
+      results = results
+          .where((element) => _matchesPseudo(element, name, arg))
+          .toList();
+    }
+    return results;
+  }
+
+  static int _matchingParen(String text, int open) {
+    var depth = 0;
+    String? quote;
+    for (var i = open; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '(') {
+        depth++;
+      } else if (char == ')') {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return -1;
+  }
+
+  static int _topLevelComma(String text) {
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(') {
+        depth++;
+      } else if (char == ']' || char == ')') {
+        if (depth > 0) depth--;
+      } else if (char == ',' && depth == 0) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  static List<String> _splitSelectorGroups(String text) {
+    final parts = <String>[];
+    var depth = 0;
+    String? quote;
+    var start = 0;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(') {
+        depth++;
+      } else if (char == ']' || char == ')') {
+        if (depth > 0) depth--;
+      } else if (char == ',' && depth == 0) {
+        parts.add(text.substring(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.add(text.substring(start).trim());
+    return parts.where((part) => part.isNotEmpty).toList();
+  }
+
+  bool _matchesPseudo(dom.Element element, String name, String arg) {
+    switch (name) {
+      case 'has':
+        return _hasDescendant(element, arg);
+      case 'not':
+        // :not(简单选择器)：自身不匹配；含组合符时按后代不存在处理。
+        if (RegExp(r'[\s>+~]').hasMatch(arg.trim())) {
+          return !_hasDescendant(element, arg);
+        }
+        return !_selfMatches(element, arg.trim()) &&
+            _queryCssInner(element, arg.trim())
+                .where((found) => identical(found, element))
+                .isEmpty;
+      case 'contains':
+        return element.text.contains(_unquote(arg));
+      case 'containsOwn':
+        return _ownText(element).contains(_unquote(arg));
+      case 'matches':
+        try {
+          return RegExp(_unquote(arg)).hasMatch(element.text);
+        } catch (_) {
+          return false;
+        }
+      default:
+        return true;
+    }
+  }
+
+  /// :has(相对选择器)：> 子元素 / + 相邻兄弟 / ~ 后续兄弟 / 默认后代。
+  bool _hasDescendant(dom.Element element, String arg) {
+    var selector = arg.trim();
+    if (selector.isEmpty) return false;
+    if (selector.startsWith('>')) {
+      selector = selector.substring(1).trim();
+      return element.children.any(
+        (child) =>
+            _selfMatches(child, selector) ||
+            _queryCssInner(child, selector)
+                .any((found) => identical(found, child)),
+      );
+    }
+    if (selector.startsWith('+') || selector.startsWith('~')) {
+      final adjacent = selector.startsWith('+');
+      selector = selector.substring(1).trim();
+      final parent = element.parent;
+      if (parent == null) return false;
+      final siblings = parent.children;
+      final index = siblings.indexOf(element);
+      if (index < 0) return false;
+      final candidates = adjacent
+          ? siblings.skip(index + 1).take(1)
+          : siblings.skip(index + 1);
+      return candidates.any((sibling) => _selfMatches(sibling, selector));
+    }
+    return _queryCssInner(element, selector)
+        .any((found) => !identical(found, element));
+  }
+
+  static String _unquote(String text) {
+    final trimmed = text.trim();
+    if (trimmed.length >= 2 &&
+        ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+            (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+      return trimmed.substring(1, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  static bool _selfMatches(dom.Element element, String css) {
+    final selector = css.trim();
+    if (selector.isEmpty || selector == '*') return selector == '*';
+    // 复合简单选择器：tag.cls#id[attr][attr^="v"]...（无组合符）
+    if (RegExp(r'[\s>+~]').hasMatch(selector)) return false;
+    var rest = selector;
+    final tagMatch = RegExp(r'^[a-zA-Z][\w-]*').firstMatch(rest);
+    if (tagMatch != null) {
+      if ((element.localName ?? '').toLowerCase() !=
+          tagMatch.group(0)!.toLowerCase()) {
+        return false;
+      }
+      rest = rest.substring(tagMatch.end);
+    }
+    while (rest.isNotEmpty) {
+      if (rest.startsWith('.')) {
+        final match = RegExp(r'^\.([\w-]+)').firstMatch(rest);
+        if (match == null) return false;
+        if (!element.classes.contains(match.group(1))) return false;
+        rest = rest.substring(match.end);
+      } else if (rest.startsWith('#')) {
+        final match = RegExp(r'^#([\w-]+)').firstMatch(rest);
+        if (match == null) return false;
+        if (element.id != match.group(1)) return false;
+        rest = rest.substring(match.end);
+      } else if (rest.startsWith('[')) {
+        final close = rest.indexOf(']');
+        if (close < 0) return false;
+        if (!_attrMatches(element, rest.substring(1, close).trim())) {
+          return false;
+        }
+        rest = rest.substring(close + 1);
+      } else if (rest.startsWith(':')) {
+        // 伪类已在 _queryCssInner 拆解，这里遇到说明无法自判。
+        return false;
+      } else {
         return false;
       }
     }
-    return tag != null || qualifier != null;
+    return true;
+  }
+
+  static bool _attrMatches(dom.Element element, String spec) {
+    final match = RegExp(
+      r'''^([\w-]+)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]]+)))?$''',
+    ).firstMatch(spec);
+    if (match == null) return false;
+    final actual = element.attributes[match.group(1)];
+    if (actual == null) return false;
+    final op = match.group(2);
+    if (op == null) return true;
+    final expected =
+        (match.group(3) ?? match.group(4) ?? match.group(5) ?? '').trim();
+    return switch (op) {
+      '=' => actual == expected,
+      '^=' => actual.startsWith(expected),
+      r'$=' => actual.endsWith(expected),
+      '*=' => actual.contains(expected),
+      '~=' => actual.split(RegExp(r'\s+')).contains(expected),
+      '|=' => actual == expected || actual.startsWith('$expected-'),
+      _ => false,
+    };
   }
 
   static bool _isDescendant(dom.Element node, dom.Element ancestor) {
@@ -2442,13 +2695,13 @@ var cache = {
       books.add(NovelBook.online(
         source: source,
         name: name,
-        author: _cleanField(await field('author')),
+        author: _stripLabel(_cleanField(await field('author'))),
         cover: _resolveUrl(
           fetched.finalUrl,
           (await field('coverUrl')).trim(),
         ),
         intro: _cleanIntro(await field('intro')),
-        kind: _cleanField(await field('kind')),
+        kind: _stripLabel(_cleanField(await field('kind'))),
         lastChapter: _cleanField(await field('lastChapter')),
         wordCount: _cleanField(await field('wordCount')),
         bookUrl: bookUrl,
@@ -2493,17 +2746,28 @@ var cache = {
       baseUrl: fetched.finalUrl,
       bookMap: book.toJson(),
     );
+    // Legado 语义：init 选出的元素是后续字段规则的作用域根，
+    // 不生效时 author/kind 这类相对选择器会串到整页其他位置。
+    dynamic scope = fetched.text;
     final init = rule['init'] ?? '';
     if (init.trim().isNotEmpty) {
       try {
-        await _evalItemsAsync(init, fetched.text, ctx);
+        final scoped = await _evalItemsAsync(init, fetched.text, ctx);
+        if (scoped.isNotEmpty) scope = scoped.first;
       } catch (_) {}
     }
     Future<String> field(String name) async {
       final fieldRule = rule[name] ?? '';
       if (fieldRule.trim().isEmpty) return '';
       try {
-        return await _evalFirstAsync(fieldRule, fetched.text, ctx.fork());
+        final value =
+            await _evalFirstAsync(fieldRule, scope, ctx.fork());
+        if (value.trim().isNotEmpty) return value;
+        // 作用域内没取到时回退整页（部分源 init 只是预处理）。
+        if (!identical(scope, fetched.text)) {
+          return await _evalFirstAsync(fieldRule, fetched.text, ctx.fork());
+        }
+        return value;
       } catch (_) {
         return '';
       }
@@ -2517,13 +2781,13 @@ var cache = {
     );
     return book.copyWith(
       name: pick(_cleanField(await field('name')), book.name),
-      author: pick(_cleanField(await field('author')), book.author),
+      author: pick(_stripLabel(_cleanField(await field('author'))), book.author),
       intro: pick(_cleanIntro(await field('intro')), book.intro),
       cover: pick(
         _resolveUrl(fetched.finalUrl, (await field('coverUrl')).trim()),
         book.cover,
       ),
-      kind: pick(_cleanField(await field('kind')), book.kind),
+      kind: pick(_stripLabel(_cleanField(await field('kind'))), book.kind),
       lastChapter:
           pick(_cleanField(await field('lastChapter')), book.lastChapter),
       wordCount: pick(_cleanField(await field('wordCount')), book.wordCount),
@@ -2614,9 +2878,16 @@ var cache = {
     return chapters;
   }
 
-  Future<String> content(NovelBook book, NovelChapterRef chapter) async {
-    final cached = await store.getCachedChapter(book.id, chapter.url);
-    if (cached != null) return cached;
+  Future<String> content(
+    NovelBook book,
+    NovelChapterRef chapter, {
+    bool applyPurifyRules = true,
+    bool useCache = true,
+  }) async {
+    if (useCache) {
+      final cached = await store.getCachedChapter(book.id, chapter.url);
+      if (cached != null) return cached;
+    }
     final source = _requireSource(book);
     final rule = source.ruleContent;
     final contentRule = rule['content'] ?? rule['_raw'] ?? '';
@@ -2665,15 +2936,23 @@ var cache = {
     if (result.isEmpty) {
       throw const FormatException('正文为空（规则未匹配到内容）');
     }
-    result = store.applyPurify(result, book);
-    await store.cacheChapter(book.id, chapter.url, result);
+    if (applyPurifyRules) {
+      result = store.applyPurify(result, book);
+      await store.cacheChapter(book.id, chapter.url, result);
+    }
     return result;
   }
 
   // ================= 测试 / 测速 =================
 
-  /// 四步测试：搜索/详情/目录/正文，值是成功信息或错误字符串。
-  Future<Map<String, String>> testSource(BookSource source, String key) async {
+  /// 四步测试：搜索/详情/目录/正文，值是成功信息或错误字符串；
+  /// 另含「原始正文」「净化后正文」快照（调试台预览用）。
+  /// onStep(step, status, detail)：status = running/ok/fail。
+  Future<Map<String, String>> testSource(
+    BookSource source,
+    String key, {
+    void Function(String step, String status, String detail)? onStep,
+  }) async {
     final result = <String, String>{
       '搜索': '未执行',
       '详情': '未执行',
@@ -2682,41 +2961,64 @@ var cache = {
     };
     final keyword = key.trim().isEmpty ? '斗破' : key.trim();
     NovelBook book;
+    onStep?.call('搜索', 'running', '');
     try {
       final books = await search(source, keyword, 1);
       if (books.isEmpty) {
         result['搜索'] = '失败：没有搜到书（规则未匹配或站点无结果）';
+        onStep?.call('搜索', 'fail', result['搜索']!);
         return result;
       }
       book = books.first;
       result['搜索'] = '成功：${books.length} 本，首本《${book.name}》';
+      onStep?.call('搜索', 'ok', result['搜索']!);
     } catch (e) {
       result['搜索'] = '失败：$e';
+      onStep?.call('搜索', 'fail', result['搜索']!);
       return result;
     }
+    onStep?.call('详情', 'running', '');
     try {
       book = await bookInfo(book);
       result['详情'] =
           '成功：《${book.name}》${book.author.isEmpty ? '' : ' / ${book.author}'}'
           '${book.intro.isEmpty ? '（无简介）' : ''}';
+      onStep?.call('详情', 'ok', result['详情']!);
     } catch (e) {
       result['详情'] = '失败：$e';
+      onStep?.call('详情', 'fail', result['详情']!);
     }
     List<NovelChapterRef> chapters;
+    onStep?.call('目录', 'running', '');
     try {
       chapters = await toc(book);
       result['目录'] = '成功：${chapters.length} 章，首章「${chapters.first.title}」';
+      onStep?.call('目录', 'ok', result['目录']!);
     } catch (e) {
       result['目录'] = '失败：$e';
+      onStep?.call('目录', 'fail', result['目录']!);
       return result;
     }
+    onStep?.call('正文', 'running', '');
     try {
-      final text = await content(book, chapters.first);
-      final preview = text.replaceAll(RegExp(r'\s+'), ' ');
+      final rawText = await content(
+        book,
+        chapters.first,
+        applyPurifyRules: false,
+        useCache: false,
+      );
+      final purified = store.applyPurify(rawText, book);
+      String snapshot(String text) =>
+          text.length > 3000 ? '${text.substring(0, 3000)}…' : text;
+      result['原始正文'] = snapshot(rawText);
+      result['净化后正文'] = snapshot(purified);
+      final preview = purified.replaceAll(RegExp(r'\s+'), ' ');
       result['正文'] =
-          '成功：${text.length} 字，${preview.length > 40 ? preview.substring(0, 40) : preview}…';
+          '成功：${purified.length} 字，${preview.length > 40 ? preview.substring(0, 40) : preview}…';
+      onStep?.call('正文', 'ok', result['正文']!);
     } catch (e) {
       result['正文'] = '失败：$e';
+      onStep?.call('正文', 'fail', result['正文']!);
     }
     return result;
   }
@@ -2736,6 +3038,16 @@ var cache = {
   }
 
   // ================= 文本清理 =================
+
+  /// 去掉字段值开头的「作者：/分类：/类别：」等标签前缀。
+  static String _stripLabel(String value) {
+    return value
+        .replaceFirst(
+          RegExp(r'^(作者|分类|类别|类型|状态|字数|更新|最新章节)\s*[:：]\s*'),
+          '',
+        )
+        .trim();
+  }
 
   static String _cleanField(String value) {
     var text = value;

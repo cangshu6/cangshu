@@ -27,10 +27,8 @@ String decodeTxtBytes(List<int> bytes) {
   try {
     return utf8.decode(bytes);
   } catch (_) {}
-  try {
-    return gbk.decode(bytes);
-  } catch (_) {}
-  return latin1.decode(bytes);
+  // 容错 GBK：坏字节只丢一字，不整本降级 latin1 乱码。
+  return GbkCodec(allowMalformed: true).decode(bytes);
 }
 
 String _decodeUtf16(List<int> bytes, {required bool littleEndian}) {

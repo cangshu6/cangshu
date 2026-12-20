@@ -38,6 +38,8 @@ class NovelStore extends ChangeNotifier {
   Directory get booksDir => Directory(path.join(rootDir.path, 'books'));
   Directory get cacheDir => Directory(path.join(rootDir.path, 'cache'));
   Directory get fontsDir => Directory(path.join(rootDir.path, 'fonts'));
+  Directory get snapshotsDir =>
+      Directory(path.join(rootDir.path, 'snapshots'));
   File get _storeFile => File(path.join(rootDir.path, 'store.json'));
 
   /// 用户导入的书源（首次为空，零内置）。
@@ -418,6 +420,16 @@ class NovelStore extends ChangeNotifier {
     return total;
   }
 
+  Future<int> cacheFileCount() async {
+    var count = 0;
+    try {
+      await for (final entity in cacheDir.list(recursive: true)) {
+        if (entity is File) count++;
+      }
+    } catch (_) {}
+    return count;
+  }
+
   Future<void> clearCache() async {
     try {
       await cacheDir.delete(recursive: true);
@@ -427,23 +439,120 @@ class NovelStore extends ChangeNotifier {
 
   // ---------- 备份 ----------
 
-  /// 导出备份 JSON：书架/书源/净化规则/源变量/Cookie/设置。
-  Future<String> exportBackup() async {
+  /// 导出备份 JSON：书架/书源/净化规则/源变量/Cookie/设置；
+  /// includeFonts 时把导入字体文件 base64 一并打包。
+  Future<String> exportBackup({bool includeFonts = false}) async {
     final data = _toData();
     data['app'] = 'cangshu-novel';
     data['version'] = 1;
     data['exportedAt'] = DateTime.now().millisecondsSinceEpoch;
+    if (includeFonts && importedFonts.isNotEmpty) {
+      final fonts = <Map<String, String>>[];
+      for (final font in importedFonts) {
+        final file = File(path.join(fontsDir.path, font['file'] ?? ''));
+        if (await file.exists()) {
+          fonts.add({
+            'name': font['name'] ?? '',
+            'file': font['file'] ?? '',
+            'base64': base64Encode(await file.readAsBytes()),
+          });
+        }
+      }
+      if (fonts.isNotEmpty) data['fontsBase64'] = fonts;
+    }
     return const JsonEncoder.withIndent('  ').convert(data);
   }
 
-  /// 导入备份（覆盖现有书架/书源/规则/设置）。
+  /// 校验备份并返回内容摘要（书架/书源/规则数），格式不对抛错。
+  Map<String, int> validateBackup(String text) {
+    final decoded = _extractJson(text);
+    if (decoded is! Map) {
+      throw const FormatException('备份格式不对');
+    }
+    int countOf(String key) {
+      final value = decoded[key];
+      return value is List ? value.length : 0;
+    }
+
+    return {
+      'shelf': countOf('shelf'),
+      'sources': countOf('sources'),
+      'purifyRules': countOf('purifyRules'),
+      'fonts': countOf('fontsBase64'),
+    };
+  }
+
+  /// 导入备份（覆盖现有书架/书源/规则/设置）；恢复前自动快照。
   Future<void> importBackup(String text) async {
     final decoded = _extractJson(text);
     if (decoded is! Map) {
       throw const FormatException('备份格式不对');
     }
+    await createSnapshot();
+    final data = decoded.cast<String, dynamic>();
+    _applyData(data);
+    final fonts = data['fontsBase64'];
+    if (fonts is List) {
+      await fontsDir.create(recursive: true);
+      for (final font in fonts) {
+        if (font is! Map) continue;
+        final fileName = path.basename('${font['file'] ?? ''}');
+        final encoded = '${font['base64'] ?? ''}';
+        if (fileName.isEmpty || encoded.isEmpty) continue;
+        try {
+          await File(path.join(fontsDir.path, fileName))
+              .writeAsBytes(base64Decode(encoded), flush: true);
+        } catch (_) {}
+      }
+    }
+    _changed();
+  }
+
+  // ---------- 数据库自动快照 ----------
+
+  /// 生成一份整库快照（滚动保留最近 3 份），返回快照文件。
+  Future<File?> createSnapshot() async {
+    try {
+      await snapshotsDir.create(recursive: true);
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final file = File(path.join(snapshotsDir.path, 'snapshot-$stamp.json'));
+      await file.writeAsString(await exportBackup(), flush: true);
+      final snapshots = await listSnapshots();
+      for (final old in snapshots.skip(3)) {
+        try {
+          await old.delete();
+        } catch (_) {}
+      }
+      return file;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 快照列表，新的在前。
+  Future<List<File>> listSnapshots() async {
+    final files = <File>[];
+    try {
+      await for (final entity in snapshotsDir.list()) {
+        if (entity is File && entity.path.endsWith('.json')) {
+          files.add(entity);
+        }
+      }
+    } catch (_) {}
+    files.sort((a, b) => b.path.compareTo(a.path));
+    return files;
+  }
+
+  /// 恢复最近一份快照；没有快照返回 false。
+  Future<bool> restoreLatestSnapshot() async {
+    final snapshots = await listSnapshots();
+    if (snapshots.isEmpty) return false;
+    final text = await snapshots.first.readAsString();
+    final decoded = _extractJson(text);
+    if (decoded is! Map) return false;
     _applyData(decoded.cast<String, dynamic>());
     _changed();
+    return true;
   }
 
   // ---------- 字体 ----------
@@ -519,6 +628,36 @@ class NovelStore extends ChangeNotifier {
         'source' =>
           rule.scopeValue == book.sourceId || rule.scopeValue == book.sourceName,
         'book' => rule.scopeValue == book.id || rule.scopeValue == book.name,
+        _ => true,
+      };
+      if (!inScope) continue;
+      RegExp regex;
+      try {
+        regex = RegExp(rule.pattern, multiLine: true);
+      } catch (_) {
+        continue;
+      }
+      result = result.replaceAllMapped(regex, (match) {
+        return _expandReplacement(rule.replacement, match);
+      });
+    }
+    return result;
+  }
+
+  /// 净化预览：按模拟的书源/书籍作用域应用启用规则。
+  /// sourceName/bookName 为空表示不限（只跑全局规则）。
+  String previewPurify(
+    String content, {
+    String sourceName = '',
+    String bookName = '',
+  }) {
+    var result = content;
+    for (final rule in purifyRules) {
+      if (!rule.enabled || rule.pattern.isEmpty) continue;
+      final inScope = switch (rule.scopeType) {
+        'source' =>
+          sourceName.isNotEmpty && rule.scopeValue == sourceName,
+        'book' => bookName.isNotEmpty && rule.scopeValue == bookName,
         _ => true,
       };
       if (!inScope) continue;
