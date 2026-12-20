@@ -445,9 +445,9 @@ class _MusicPlayerPageState extends State<MusicPlayerPage>
         final position = snapshot.data ?? Duration.zero;
         final total =
             player.duration ?? Duration(seconds: song.durationSeconds);
-        final max = max(total.inMilliseconds.toDouble(), 1.0);
+        final maxMs = max(total.inMilliseconds.toDouble(), 1.0);
         final value = (_dragValue ?? position.inMilliseconds.toDouble())
-            .clamp(0, max);
+            .clamp(0.0, maxMs);
         return Padding(
           padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
           child: Column(
@@ -462,7 +462,7 @@ class _MusicPlayerPageState extends State<MusicPlayerPage>
                 ),
                 child: Slider(
                   value: value,
-                  max: max,
+                  max: maxMs,
                   onChanged: (v) => setState(() => _dragValue = v),
                   onChangeEnd: (v) {
                     player.seek(Duration(milliseconds: v.toInt()));
