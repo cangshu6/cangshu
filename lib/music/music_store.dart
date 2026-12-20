@@ -45,7 +45,7 @@ class MusicStore extends ChangeNotifier {
   List<String> searchHistory = [];
 
   // 设置
-  String themeMode = 'dark'; // light / dark / system
+  String themeMode = 'light'; // light / dark / system（默认浅色）
   String fontName = ''; // 空 = 系统默认
   String quality = '320k';
   String downloadNaming = 'name-singer'; // name-singer/singer-name/name
@@ -116,7 +116,11 @@ class MusicStore extends ChangeNotifier {
       ];
       final settings = json['settings'];
       if (settings is Map) {
-        themeMode = '${settings['themeMode'] ?? themeMode}';
+        final savedThemeMode = '${settings['themeMode'] ?? ''}';
+        // 无设置/值无效时保持默认浅色；已保存的选择不覆盖。
+        if (const {'light', 'dark', 'system'}.contains(savedThemeMode)) {
+          themeMode = savedThemeMode;
+        }
         fontName = '${settings['fontName'] ?? ''}';
         quality = '${settings['quality'] ?? quality}';
         downloadNaming = '${settings['downloadNaming'] ?? downloadNaming}';

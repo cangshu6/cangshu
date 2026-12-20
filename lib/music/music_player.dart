@@ -292,29 +292,6 @@ class MusicPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 下一首播放：真插队到当前歌曲之后（已在队列则先移除再插）。
-  /// 点的就是当前歌时插一份副本，本首播完再播一次——以前直接
-  /// return，点了跟没点一样（hao 实测没效果）。
-  void playNext(MusicSong song) {
-    if (queue.isEmpty) {
-      queue = [song];
-      index = 0;
-      notifyListeners();
-      return;
-    }
-    final existing = queue.indexWhere((item) => item.id == song.id);
-    final next = [...queue];
-    if (existing >= 0 && existing != index) {
-      next.removeAt(existing);
-      if (existing < index) index--;
-    }
-    next.insert(index + 1, song);
-    queue = next;
-    notifyListeners();
-    final store = _store;
-    if (store != null) _prefetchNext(store);
-  }
-
   /// 重新搜词后手动指定歌词文本。
   void setLyricsText(String text) {
     lyrics = parseLrc(text);
