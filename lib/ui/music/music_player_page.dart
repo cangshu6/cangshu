@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../music/catalog_api.dart';
 import '../../music/music_models.dart';
@@ -173,54 +174,68 @@ class _MusicPlayerPageState extends State<MusicPlayerPage>
     );
   }
 
+  /// 横屏（照慕夏）：左封面+歌名歌手，右大歌词，底部进度+控件。
+  /// 封面按可用高度自适应，不再写死 300 溢出。
   Widget _landscapeBody(BuildContext context, MusicSong song) {
-    return Row(
-      children: [
-        Expanded(
-          flex: 5,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 20, 8),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 4,
             child: Column(
               children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: IconButton(
-                    icon: const Icon(Icons.arrow_back_ios_new_rounded),
-                    color: Colors.white,
-                    onPressed: _toggleLandscape,
+                Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 30),
+                      color: Colors.white,
+                      tooltip: zh('竖屏'),
+                      onPressed: _toggleLandscape,
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.share_rounded),
+                      color: Colors.white,
+                      tooltip: zh('分享'),
+                      onPressed: () => _share(context, song),
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => Center(
+                      child: _cover(
+                        context,
+                        song,
+                        min(
+                          constraints.maxWidth - 16,
+                          constraints.maxHeight - 8,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                Expanded(child: Center(child: _cover(context, song, 300))),
+                const SizedBox(height: 10),
+                _titleBlock(context, song, center: true),
+                const SizedBox(height: 6),
               ],
             ),
           ),
-        ),
-        Expanded(
-          flex: 6,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 16, 28, 16),
+          const SizedBox(width: 16),
+          Expanded(
+            flex: 6,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${song.name} - ${song.singer}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
                 Expanded(child: _BigLyricView(store: store)),
+                _actionRow(context, song),
                 _progress(context, song),
                 _controls(context, compact: true),
               ],
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -569,16 +584,8 @@ class _MusicPlayerPageState extends State<MusicPlayerPage>
     return '$minutes:$seconds';
   }
 
-  Future<void> _share(BuildContext context, MusicSong song) async {
-    await Clipboard.setData(
-      ClipboardData(text: '${song.name} - ${song.singer}'),
-    );
-    if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(zh('已复制歌名，去分享吧'))));
-    }
-  }
+  void _share(BuildContext context, MusicSong song) =>
+      showMusicShareSheet(context, song);
 
   Future<void> _download(BuildContext context, MusicSong song) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -1259,28 +1266,129 @@ Future<void> _researchLyric(BuildContext context, MusicStore store) async {
   }
 }
 
-/// 音质 / 音效面板（照慕夏双页签）。
-void showQualityEqSheet(BuildContext context, MusicStore store) {
+/// 分享文本弹窗（照慕夏）：文案卡 + 复制 + 系统分享。
+void showMusicShareSheet(BuildContext context, MusicSong song) {
+  final text = zh('我在仓鼠音乐听《${song.name}》- ${song.singer}，一起来听吧！');
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
     ),
-    builder: (context) => _QualityEqSheet(store: store),
+    builder: (context) {
+      final scheme = Theme.of(context).colorScheme;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Spacer(),
+                  Text(
+                    zh('分享文本'),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.fromLTRB(18, 16, 8, 16),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(text, style: const TextStyle(fontSize: 16, height: 1.5)),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy_rounded),
+                      tooltip: zh('复制'),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: text));
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(zh('已复制分享文本'))),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.share_rounded),
+                  label: Text(zh('分享到…')),
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                  ),
+                  onPressed: () async {
+                    final box = context.findRenderObject() as RenderBox?;
+                    await SharePlus.instance.share(
+                      ShareParams(
+                        text: text,
+                        subject: zh('分享歌曲'),
+                        sharePositionOrigin: box == null
+                            ? null
+                            : box.localToGlobal(Offset.zero) & box.size,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// 音质 / 音效面板（照慕夏双页签）。initialTab 0 音质 1 音效，
+/// 点哪个入口就进哪个页（以前都进音效）。
+void showQualityEqSheet(
+  BuildContext context,
+  MusicStore store, {
+  int initialTab = 0,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    builder: (context) => _QualityEqSheet(store: store, initialTab: initialTab),
   );
 }
 
 class _QualityEqSheet extends StatefulWidget {
-  const _QualityEqSheet({required this.store});
+  const _QualityEqSheet({required this.store, this.initialTab = 0});
   final MusicStore store;
+  final int initialTab;
 
   @override
   State<_QualityEqSheet> createState() => _QualityEqSheetState();
 }
 
 class _QualityEqSheetState extends State<_QualityEqSheet> {
-  var _tab = 1; // 0 音质 1 音效（慕夏点音效进音效页）
+  late var _tab = widget.initialTab; // 0 音质 1 音效
 
   MusicStore get store => widget.store;
   MusicPlayerController get player => MusicPlayerController.instance;
@@ -1382,7 +1490,38 @@ class _QualityEqSheetState extends State<_QualityEqSheet> {
                           shrinkWrap: true,
                           padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                           children: [
-                            GridView.count(
+                            if (!player.eqAvailable) ...[
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.surfaceContainerLow,
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.info_outline_rounded),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        zh('当前设备不支持音效均衡，已自动关闭，不影响播放'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                            IgnorePointer(
+                              ignoring: !player.eqAvailable,
+                              child: Opacity(
+                                opacity: player.eqAvailable ? 1 : 0.45,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    GridView.count(
                               crossAxisCount: 2,
                               shrinkWrap: true,
                               physics: const NeverScrollableScrollPhysics(),
@@ -1514,6 +1653,10 @@ class _QualityEqSheetState extends State<_QualityEqSheet> {
                                   ),
                                 ],
                               ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                 ),
@@ -1539,11 +1682,40 @@ void showPlayerMoreSheet(BuildContext context, MusicStore store) {
   );
 }
 
-class _PlayerMoreSheet extends StatelessWidget {
+class _PlayerMoreSheet extends StatefulWidget {
   const _PlayerMoreSheet({required this.store});
   final MusicStore store;
 
+  @override
+  State<_PlayerMoreSheet> createState() => _PlayerMoreSheetState();
+}
+
+class _PlayerMoreSheetState extends State<_PlayerMoreSheet> {
+  final _scrollController = ScrollController();
+  // 调音空间 / 界面设置 / 更多 三个锚点，点页签滚到对应位置。
+  final _sectionKeys = [GlobalKey(), GlobalKey(), GlobalKey()];
+  var _tab = 0;
+
+  MusicStore get store => widget.store;
   MusicPlayerController get player => MusicPlayerController.instance;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _jumpToSection(int index) {
+    setState(() => _tab = index);
+    final target = _sectionKeys[index].currentContext;
+    if (target == null) return;
+    Scrollable.ensureVisible(
+      target,
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOut,
+      alignment: 0,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1589,11 +1761,58 @@ class _PlayerMoreSheet extends StatelessWidget {
             ],
           ),
         );
-        Widget section(String title) => Padding(
+        Widget section(String title, int index) => Padding(
+          key: _sectionKeys[index],
           padding: const EdgeInsets.fromLTRB(4, 22, 4, 12),
           child: Text(
             zh(title),
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+        );
+        Widget tabBar() => Padding(
+          padding: const EdgeInsets.only(top: 18),
+          child: Row(
+            children: [
+              for (final (index, label) in [
+                (0, '调音空间'),
+                (1, '界面设置'),
+                (2, '更多'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 22),
+                  child: InkWell(
+                    onTap: () => _jumpToSection(index),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          zh(label),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: _tab == index
+                                ? FontWeight.w800
+                                : FontWeight.normal,
+                            color: _tab == index
+                                ? scheme.onSurface
+                                : scheme.onSurface.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Container(
+                          width: 26,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: _tab == index
+                                ? scheme.primary
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
         return SafeArea(
@@ -1601,21 +1820,24 @@ class _PlayerMoreSheet extends StatelessWidget {
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(context).size.height * 0.88,
             ),
-            child: ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Center(
-                  child: Container(
-                    width: 44,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: scheme.onSurface.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                  child: Column(
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 44,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: scheme.onSurface.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
                 Row(
                   children: [
                     ClipRRect(
@@ -1704,20 +1926,20 @@ class _PlayerMoreSheet extends StatelessWidget {
                         );
                       }
                     }),
-                    action(Icons.share_rounded, '分享', () async {
-                      await Clipboard.setData(
-                        ClipboardData(text: '${song.name} - ${song.singer}'),
-                      );
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(zh('已复制歌名，去分享吧'))),
-                        );
-                      }
-                    }),
+                    action(
+                      Icons.share_rounded,
+                      '分享',
+                      () => showMusicShareSheet(context, song),
+                    ),
                     action(Icons.skip_next_rounded, '下一首播放', () {
+                      final isCurrent = player.current?.id == song.id;
                       player.playNext(song);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(zh('已设为下一首播放'))),
+                        SnackBar(
+                          content: Text(
+                            zh(isCurrent ? '本首播完再播一次' : '已设为下一首播放'),
+                          ),
+                        ),
                       );
                     }),
                     action(
@@ -1728,19 +1950,21 @@ class _PlayerMoreSheet extends StatelessWidget {
                       () => store.toggleFavorite(song),
                       active: store.isFavorite(song.id),
                     ),
-                    action(
-                      Icons.phone_iphone_rounded,
-                      '播放器样式',
-                      () {},
-                      subtitle: switch (store.playerStyle) {
-                        'vinyl' => '炫胶唱片',
-                        'immersive' => '沉浸封面',
-                        _ => '经典封面',
-                      },
-                    ),
                   ],
                 ),
-                section('调音空间'),
+                tabBar(),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView(
+                    controller: _scrollController,
+                    shrinkWrap: true,
+                    // 三个分区全建出来，页签锚点才找得到位置。
+                    cacheExtent: 3000,
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+                    children: [
+                      section('调音空间', 0),
                 _sliderRow(
                   context,
                   '音量',
@@ -1781,7 +2005,8 @@ class _PlayerMoreSheet extends StatelessWidget {
                         Icons.graphic_eq_rounded,
                         '音质',
                         qualityLabel(store.quality),
-                        () => showQualityEqSheet(context, store),
+                        () =>
+                            showQualityEqSheet(context, store, initialTab: 0),
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -1790,13 +2015,14 @@ class _PlayerMoreSheet extends StatelessWidget {
                         context,
                         Icons.tune_rounded,
                         '音效',
-                        store.eqPreset,
-                        () => showQualityEqSheet(context, store),
+                        player.eqAvailable ? store.eqPreset : '不可用',
+                        () =>
+                            showQualityEqSheet(context, store, initialTab: 1),
                       ),
                     ),
                   ],
                 ),
-                section('界面设置'),
+                section('界面设置', 1),
                 Text(
                   zh('播放器样式'),
                   style: const TextStyle(fontWeight: FontWeight.w700),
@@ -1853,7 +2079,7 @@ class _PlayerMoreSheet extends StatelessWidget {
                     ),
                   ],
                 ),
-                section('更多'),
+                section('更多', 2),
                 Row(
                   children: [
                     Expanded(
@@ -1900,6 +2126,9 @@ class _PlayerMoreSheet extends StatelessWidget {
                     ),
                     const Spacer(),
                   ],
+                ),
+                    ],
+                  ),
                 ),
               ],
             ),
