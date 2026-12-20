@@ -51,6 +51,9 @@ class NovelStore extends ChangeNotifier {
   /// 净化规则。
   List<PurifyRule> purifyRules = [];
 
+  /// 阅读书签（全部书籍混存，按 bookId 过滤）。
+  List<NovelBookmark> bookmarks = [];
+
   /// 书源变量：key = sourceId + '|' + 变量名（source.put/get、getVariable）。
   Map<String, String> sourceVars = {};
 
@@ -72,6 +75,52 @@ class NovelStore extends ChangeNotifier {
   double ttsRate = 1.0;
   double ttsPitch = 1.0;
 
+  // ---------- 排版与主题（照 PureRead 设置弹窗） ----------
+  /// 段间距（逻辑像素）。
+  double paragraphSpacing = 12;
+
+  /// 字间距。
+  double letterSpacing = 0.2;
+
+  /// 左右 / 上下边距。
+  double marginHorizontal = 20;
+  double marginVertical = 24;
+
+  /// 字重：细 / 标准 / 中 / 粗。
+  String fontWeightName = '标准';
+
+  /// 分栏：auto 自动 / single 单栏 / double 双栏。
+  String columnMode = 'auto';
+
+  /// 翻页模式：none 无 / slide 平移 / cover 覆盖 / simulation 仿真 /
+  /// scroll 滚动。与 pageMode 同步（scroll=滚动，其余=左右翻页）。
+  String pageTurnMode = 'scroll';
+
+  /// 自定义配色（themeName='自定义' 时生效，ARGB 整数）。
+  int customBg = 0xFFF3E9D2;
+  int customFg = 0xFF4A3A20;
+
+  /// 段首双字缩进。
+  bool firstLineIndent = true;
+
+  /// 中文行尾标点避头尾禁则（标点不落在行首）。
+  bool punctuationRules = true;
+
+  /// 中英文与数字混排微距。
+  bool mixedSpacing = true;
+
+  /// 音量键翻页（Android）。
+  bool volumeKeyTurn = false;
+
+  /// 阅读时保持屏幕常亮。
+  bool keepScreenOn = false;
+
+  /// 全面屏安全区边距。
+  bool safeAreaPadding = true;
+
+  /// 全屏沉浸模式。
+  bool immersiveMode = false;
+
   /// 导入字体：[{name: family 名, file: novel/fonts/ 下文件名}]。
   List<Map<String, String>> importedFonts = [];
 
@@ -81,6 +130,7 @@ class NovelStore extends ChangeNotifier {
     '羊皮纸',
     '静谧暗夜',
     'OLED纯黑',
+    '自定义',
   ];
 
   BookSource? sourceById(String id) {
@@ -120,6 +170,9 @@ class NovelStore extends ChangeNotifier {
     if (json['purifyRules'] is List) {
       purifyRules = parseList('purifyRules', PurifyRule.fromJson);
     }
+    if (json['bookmarks'] is List) {
+      bookmarks = parseList('bookmarks', NovelBookmark.fromJson);
+    }
     if (json['sourceVars'] is Map) {
       sourceVars = {
         for (final entry in (json['sourceVars'] as Map).entries)
@@ -143,6 +196,42 @@ class NovelStore extends ChangeNotifier {
       if (mode == 'scroll' || mode == 'page') pageMode = mode;
       ttsRate = (settings['ttsRate'] as num?)?.toDouble() ?? ttsRate;
       ttsPitch = (settings['ttsPitch'] as num?)?.toDouble() ?? ttsPitch;
+      paragraphSpacing =
+          (settings['paragraphSpacing'] as num?)?.toDouble() ??
+              paragraphSpacing;
+      letterSpacing =
+          (settings['letterSpacing'] as num?)?.toDouble() ?? letterSpacing;
+      marginHorizontal =
+          (settings['marginHorizontal'] as num?)?.toDouble() ??
+              marginHorizontal;
+      marginVertical =
+          (settings['marginVertical'] as num?)?.toDouble() ?? marginVertical;
+      final weight = '${settings['fontWeightName'] ?? ''}';
+      if (const {'细', '标准', '中', '粗'}.contains(weight)) {
+        fontWeightName = weight;
+      }
+      final columns = '${settings['columnMode'] ?? ''}';
+      if (const {'auto', 'single', 'double'}.contains(columns)) {
+        columnMode = columns;
+      }
+      final turn = '${settings['pageTurnMode'] ?? ''}';
+      if (const {'none', 'slide', 'cover', 'simulation', 'scroll'}
+          .contains(turn)) {
+        pageTurnMode = turn;
+        pageMode = turn == 'scroll' ? 'scroll' : 'page';
+      } else {
+        pageTurnMode = pageMode == 'page' ? 'slide' : 'scroll';
+      }
+      customBg = (settings['customBg'] as num?)?.toInt() ?? customBg;
+      customFg = (settings['customFg'] as num?)?.toInt() ?? customFg;
+      firstLineIndent = settings['firstLineIndent'] as bool? ?? firstLineIndent;
+      punctuationRules =
+          settings['punctuationRules'] as bool? ?? punctuationRules;
+      mixedSpacing = settings['mixedSpacing'] as bool? ?? mixedSpacing;
+      volumeKeyTurn = settings['volumeKeyTurn'] as bool? ?? volumeKeyTurn;
+      keepScreenOn = settings['keepScreenOn'] as bool? ?? keepScreenOn;
+      safeAreaPadding = settings['safeAreaPadding'] as bool? ?? safeAreaPadding;
+      immersiveMode = settings['immersiveMode'] as bool? ?? immersiveMode;
       final fonts = settings['importedFonts'];
       if (fonts is List) {
         importedFonts = [
@@ -161,6 +250,7 @@ class NovelStore extends ChangeNotifier {
         'sources': [for (final source in sources) source.toJson()],
         'shelf': [for (final book in shelf) book.toJson()],
         'purifyRules': [for (final rule in purifyRules) rule.toJson()],
+        'bookmarks': [for (final mark in bookmarks) mark.toJson()],
         'sourceVars': sourceVars,
         'sourceCookies': sourceCookies,
         'settings': {
@@ -171,6 +261,22 @@ class NovelStore extends ChangeNotifier {
           'pageMode': pageMode,
           'ttsRate': ttsRate,
           'ttsPitch': ttsPitch,
+          'paragraphSpacing': paragraphSpacing,
+          'letterSpacing': letterSpacing,
+          'marginHorizontal': marginHorizontal,
+          'marginVertical': marginVertical,
+          'fontWeightName': fontWeightName,
+          'columnMode': columnMode,
+          'pageTurnMode': pageTurnMode,
+          'customBg': customBg,
+          'customFg': customFg,
+          'firstLineIndent': firstLineIndent,
+          'punctuationRules': punctuationRules,
+          'mixedSpacing': mixedSpacing,
+          'volumeKeyTurn': volumeKeyTurn,
+          'keepScreenOn': keepScreenOn,
+          'safeAreaPadding': safeAreaPadding,
+          'immersiveMode': immersiveMode,
           'importedFonts': importedFonts,
         },
       };
@@ -351,6 +457,26 @@ class NovelStore extends ChangeNotifier {
 
   void removeFromShelf(String id) {
     shelf = shelf.where((book) => book.id != id).toList();
+    bookmarks = bookmarks.where((mark) => mark.bookId != id).toList();
+    _changed();
+  }
+
+  // ---------- 书签 ----------
+
+  /// 某本书的书签，新的在前。
+  List<NovelBookmark> bookmarksOf(String bookId) {
+    final list = bookmarks.where((mark) => mark.bookId == bookId).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  void addBookmark(NovelBookmark mark) {
+    bookmarks = [mark, ...bookmarks.where((item) => item.id != mark.id)];
+    _changed();
+  }
+
+  void deleteBookmark(String id) {
+    bookmarks = bookmarks.where((mark) => mark.id != id).toList();
     _changed();
   }
 
@@ -384,7 +510,8 @@ class NovelStore extends ChangeNotifier {
   // ---------- 章节缓存 ----------
 
   File _cacheFile(String bookId, String chapterUrl) {
-    final digest = md5.convert(utf8.encode('$bookId|$chapterUrl')).toString();
+    final digest =
+        md5.convert(utf8.encode('v2|$bookId|$chapterUrl')).toString();
     return File(path.join(cacheDir.path, '$digest.txt'));
   }
 

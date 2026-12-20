@@ -605,3 +605,56 @@ class NovelLocalChapter {
   final String title;
   final String content;
 }
+
+/// 阅读书签：某本书某章某位置（章内比例），带可选备注。
+class NovelBookmark {
+  const NovelBookmark({
+    required this.id,
+    required this.bookId,
+    this.bookName = '',
+    this.chapterIndex = 0,
+    this.chapterTitle = '',
+    this.offset = 0,
+    this.note = '',
+    this.excerpt = '',
+    this.createdAt = 0,
+  });
+
+  final String id;
+  final String bookId;
+  final String bookName;
+  final int chapterIndex;
+  final String chapterTitle;
+
+  /// 章内进度比例 0~1。
+  final double offset;
+  final String note;
+
+  /// 书签处正文摘录（列表展示用）。
+  final String excerpt;
+  final int createdAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'bookId': bookId,
+        'bookName': bookName,
+        'chapterIndex': chapterIndex,
+        'chapterTitle': chapterTitle,
+        'offset': offset,
+        'note': note,
+        'excerpt': excerpt,
+        'createdAt': createdAt,
+      };
+
+  factory NovelBookmark.fromJson(Map<String, dynamic> json) => NovelBookmark(
+        id: _s(json['id']),
+        bookId: _s(json['bookId']),
+        bookName: _s(json['bookName']),
+        chapterIndex: _i(json['chapterIndex']),
+        chapterTitle: _s(json['chapterTitle']),
+        offset: _d(json['offset']).clamp(0.0, 1.0).toDouble(),
+        note: _s(json['note']),
+        excerpt: _s(json['excerpt']),
+        createdAt: _i(json['createdAt']),
+      );
+}

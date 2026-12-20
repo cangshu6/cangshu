@@ -3005,7 +3005,12 @@ var cache = {
       if (nextUrl.isEmpty || visited.contains(nextUrl)) break;
       pageUrl = nextUrl;
     }
-    var result = paragraphs.join('\n\n').trim();
+    var result = cleanChapterText(
+      paragraphs.join('\n\n'),
+      bookName: book.name,
+      chapterTitle: chapter.title,
+      sourceName: source.name,
+    );
     if (result.isEmpty) {
       throw const FormatException('正文为空（规则未匹配到内容）');
     }
@@ -3110,6 +3115,100 @@ var cache = {
     }
   }
 
+
+  // ================= 正文净化（照 PureRead 同源效果） =================
+
+  /// 站点导航/工具行词表（整行命中即丢弃）。
+  static const Set<String> _navWords = {
+    '上一章', '下一章', '上章', '下章', '上一页', '下一页', '目录', '章节目录',
+    '返回目录', '返回顶部', '回顶部', '顶部', '加入书签', '加入书架', '我的书架',
+    '书架', '首页', '返回首页', '返回书页', '书页', '护眼', '关灯', '开灯',
+    '夜间模式', '日间模式', '阅读设置', '字体设置', '背景颜色', '纯净版',
+    '收藏本站', '请收藏本站', '推荐阅读', '投推荐票', '章节错误', '点此举报',
+    '报错', '举报', '分享', '上一节', '下一节', '回书目', '书目',
+  };
+
+  static String _normLine(String line) =>
+      line.replaceAll(RegExp(r'[\s　【】\[\]（）()《》<>|｜·・\-—_~～:：,，.。!！?？]'), '');
+
+  /// 整行是不是导航/工具文字（含多词拼一行，如「上一章 目录 下一章」）。
+  static bool _isNavText(String line) {
+    final text = line.trim();
+    if (text.isEmpty) return true;
+    if (_navWords.contains(_normLine(text))) return true;
+    final tokens = text
+        .split(RegExp(r'[\s　|｜/·・\-—]+'))
+        .map(_normLine)
+        .where((token) => token.isNotEmpty)
+        .toList();
+    return tokens.isNotEmpty &&
+        tokens.length <= 8 &&
+        tokens.every(_navWords.contains);
+  }
+
+  /// 正文净化：去站点导航/广告行、重复章名、页码与工具行，
+  /// 只留干净段落（同源同章对齐 PureRead 的效果）。
+  static String cleanChapterText(
+    String text, {
+    String bookName = '',
+    String chapterTitle = '',
+    String sourceName = '',
+  }) {
+    final titleNorm = _normLine(chapterTitle);
+    final bookNorm = _normLine(bookName);
+    final sourceNorm = _normLine(sourceName);
+    final out = <String>[];
+    var seenBody = false;
+    for (final rawLine in text.replaceAll('\r\n', '\n').split('\n')) {
+      var line = rawLine.replaceAll('　', ' ').trim();
+      line = line.replaceAll(RegExp(r'[ \t]+'), ' ');
+      if (line.isEmpty) continue;
+      final norm = _normLine(line);
+      if (norm.isEmpty) continue;
+      // 重复章名/书名行（含「章名_书名」「书名 章名」拼法）。
+      if (titleNorm.isNotEmpty &&
+          (norm == titleNorm ||
+              norm == '$titleNorm$bookNorm' ||
+              norm == '$bookNorm$titleNorm' ||
+              (norm.startsWith(titleNorm) &&
+                  norm.length - titleNorm.length <= 6))) {
+        continue;
+      }
+      if (bookNorm.isNotEmpty && norm == bookNorm) continue;
+      if (sourceNorm.isNotEmpty && norm == sourceNorm) continue;
+      if (_isNavText(line)) continue;
+      // 工具/页码行：字：大中小、第(1/3)页、背景：护眼 等。
+      if (RegExp(r'^(字|字体|字号|背景|主题)\s*[:：]').hasMatch(line)) continue;
+      if (RegExp(r'^第\s*[（(]?\d+\s*/\s*\d+\s*[)）]?\s*页$').hasMatch(line)) {
+        continue;
+      }
+      // 站点广告/引流短行。
+      if (line.length <= 60 &&
+          RegExp(
+            r'(请记住本站|记住本站域名|记手机网址|手机阅读|加入书签|方便阅读|'
+            r'天才一秒记住|一秒记住|最新网址|请收藏|收藏本站|章节错误|点此举报|'
+            r'本章未完|点击下一页|继续阅读|求推荐票|投推荐票|笔趣阁|'
+            r'www\.|https?://|\.cc\b|\.com\b|\.net\b)',
+          ).hasMatch(line) &&
+          !RegExp(r'^[pP][sS]\s*[:：]').hasMatch(line)) {
+        continue;
+      }
+      // 正文开始前的短信息行（作者/字数/更新/最新章节等页眉）。
+      if (!seenBody &&
+          line.length <= 40 &&
+          RegExp(r'^(作者|字数|更新|最新章节|分类|类别|状态|来源|发布|点击|收藏)\s*[:：]')
+              .hasMatch(line)) {
+        continue;
+      }
+      if (line.length >= 30) seenBody = true;
+      // （本章完…）之后只留 ps 类作者话，其余尾巴丢弃。
+      if (RegExp(r'^[（(]?\s*本章完').hasMatch(line)) continue;
+      if (out.isNotEmpty && out.last == line) continue;
+      out.add(line);
+    }
+    return out.join('\n').trim();
+  }
+
   // ================= 文本清理 =================
 
   /// 去掉字段值开头的「作者：/分类：/类别：」等标签前缀。
@@ -3157,6 +3256,7 @@ var cache = {
       if (node is! dom.Element) return;
       final tag = (node.localName ?? '').toLowerCase();
       if (tag == 'script' || tag == 'style' || tag == 'noscript') return;
+      if (tag == 'a' && _isNavText(node.text.trim())) return;
       if (tag == 'br') {
         buffer.write('\n');
         return;
