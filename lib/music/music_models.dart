@@ -445,6 +445,9 @@ class MusicSourceScript {
     this.enabled = true,
     this.platforms = const [],
     this.qualities = const [],
+    this.origin = '',
+    this.importedAt = 0,
+    this.updatedAt = 0,
   });
 
   final String id;
@@ -461,6 +464,12 @@ class MusicSourceScript {
   final List<String> platforms;
   final List<String> qualities;
 
+  /// 导入来源（文件导入/链接导入/粘贴代码）与导入/更新时间（毫秒），
+  /// 音源详情弹窗显示；旧数据为空/0，详情里回退文件修改时间。
+  final String origin;
+  final int importedAt;
+  final int updatedAt;
+
   MusicSourceScript copyWith({
     bool? enabled,
     List<String>? platforms,
@@ -475,6 +484,9 @@ class MusicSourceScript {
     enabled: enabled ?? this.enabled,
     platforms: platforms ?? this.platforms,
     qualities: qualities ?? this.qualities,
+    origin: origin,
+    importedAt: importedAt,
+    updatedAt: updatedAt,
   );
 
   Map<String, Object?> toJson() => {
@@ -487,6 +499,9 @@ class MusicSourceScript {
     'enabled': enabled,
     'platforms': platforms,
     'qualities': qualities,
+    'origin': origin,
+    'importedAt': importedAt,
+    'updatedAt': updatedAt,
   };
 
   factory MusicSourceScript.fromJson(Map<String, dynamic> json) =>
@@ -504,6 +519,9 @@ class MusicSourceScript {
         qualities: [
           for (final item in (json['qualities'] as List? ?? const [])) '$item',
         ],
+        origin: '${json['origin'] ?? ''}',
+        importedAt: (json['importedAt'] as num?)?.toInt() ?? 0,
+        updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
       );
 }
 

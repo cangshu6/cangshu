@@ -241,7 +241,10 @@ class MusicStore extends ChangeNotifier {
     return header;
   }
 
-  Future<MusicSourceScript> importSource(String scriptText) async {
+  Future<MusicSourceScript> importSource(
+    String scriptText, {
+    String origin = '文件导入',
+  }) async {
     final header = parseScriptHeader(scriptText);
     final id = 'src-${DateTime.now().millisecondsSinceEpoch}';
     final fileName = '$id.js';
@@ -254,6 +257,9 @@ class MusicStore extends ChangeNotifier {
       version: header['version'] ?? '',
       author: header['author'] ?? '',
       description: header['description'] ?? '',
+      origin: origin,
+      importedAt: DateTime.now().millisecondsSinceEpoch,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
     sources = [...sources, source];
     _changed();
