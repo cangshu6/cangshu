@@ -291,8 +291,8 @@ class _MusicAppPageState extends State<MusicAppPage> {
         return Theme(
           data: theme,
           // 返回逻辑（hao 指定）：歌单/本地/我的页签按返回键/手势
-          // 先回广场首页，只有在广场首页返回（或点左上小仓鼠）
-          // 才回大厅。推上去的子页面（详情/搜索/播放页等）是
+          // 先回广场首页，只有在广场首页按系统返回键才回大厅
+          //（左上小仓鼠不可点）。推上去的子页面（详情/搜索/播放页等）是
           // 独立路由，返回先 pop 子页面，不受这里影响。
           child: PopScope(
             canPop: _tab == 0,
@@ -706,9 +706,11 @@ class _MusicHomePageState extends State<MusicHomePage> {
         children: [
           Row(
             children: [
-              // 左上小仓鼠：点返回大厅主窗口（hao 指定）。
-              IconButton(
-                icon: ClipRRect(
+              // 左上小仓鼠：只作标识，不可点（hao 指定取消点击
+              // 返回大厅，广场首页用系统返回键回大厅）。
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: ClipRRect(
                   borderRadius: BorderRadius.circular(10),
                   child: Image.asset(
                     'assets/cangshu-icon-1024.png',
@@ -719,8 +721,6 @@ class _MusicHomePageState extends State<MusicHomePage> {
                         const Icon(Icons.grid_view_rounded),
                   ),
                 ),
-                tooltip: zh('返回大厅'),
-                onPressed: () => Navigator.of(context).pop(),
               ),
               Expanded(
                 child: InkWell(
