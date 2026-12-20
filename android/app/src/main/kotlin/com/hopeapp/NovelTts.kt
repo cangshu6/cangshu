@@ -1,4 +1,4 @@
-package com.guoapp
+package com.hopeapp
 
 // 仓鼠小说听书原生层：TextToSpeech + 前台服务（mediaPlayback）+ 通知栏控制。
 //
