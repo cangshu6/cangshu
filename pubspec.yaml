@@ -41,7 +41,7 @@ dependencies:
   just_audio: ^0.10.4
   audio_service: ^0.18.18
   encrypt: ^5.0.3
-  share_plus: ^11.1.0
+  share_plus: ^13.3.1
   pointycastle: ^3.9.1
   desktop_drop: ^0.8.4
 
