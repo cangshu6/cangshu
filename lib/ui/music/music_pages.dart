@@ -2603,6 +2603,78 @@ Widget _mineTile(
   );
 }
 
+/// 所有文件访问行：状态查系统真实值（Environment
+/// .isExternalStorageManager，经 duanju/device 通道），点击直达
+/// 本应用的系统「所有文件访问」权限页；从系统设置返回
+/// （resumed）时重查，开关状态立刻刷新。
+class _AllFilesAccessTile extends StatefulWidget {
+  const _AllFilesAccessTile();
+
+  @override
+  State<_AllFilesAccessTile> createState() => _AllFilesAccessTileState();
+}
+
+class _AllFilesAccessTileState extends State<_AllFilesAccessTile>
+    with WidgetsBindingObserver {
+  static const _channel = MethodChannel('duanju/device');
+  bool? _granted; // null = 还没查到
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final granted = await _channel.invokeMethod<bool>(
+        'isAllFilesAccessGranted',
+      );
+      if (mounted) setState(() => _granted = granted ?? false);
+    } catch (_) {
+      // 通道不可用（非安卓/旧原生层）时按未开启显示，不挡页面。
+      if (mounted) setState(() => _granted = false);
+    }
+  }
+
+  Future<void> _openSettings() async {
+    var opened = false;
+    try {
+      opened =
+          await _channel.invokeMethod<bool>('openAllFilesAccessSettings') ??
+          false;
+    } catch (_) {}
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(zh('打不开系统权限页，请到系统设置里给仓鼠开启「所有文件访问」')),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _mineTile(
+    context,
+    Icons.folder_rounded,
+    '所有文件访问',
+    value: _granted == null ? '…' : (_granted! ? '已开启' : '未开启'),
+    onTap: _openSettings,
+  );
+}
+
 String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -3437,17 +3509,7 @@ class MusicMoreSettingsPage extends StatelessWidget {
                     onChanged: (v) =>
                         store.updateSettings((s) => s.filterRecordings = v),
                   ),
-                  _mineTile(
-                    context,
-                    Icons.folder_rounded,
-                    '所有文件访问',
-                    value: '未开启',
-                    onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(zh('在系统设置里给仓鼠开启「所有文件访问」后，本地扫描更全')),
-                      ),
-                    ),
-                  ),
+                  const _AllFilesAccessTile(),
                 ],
               ),
             ),

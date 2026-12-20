@@ -1992,16 +1992,11 @@ class _PlayerMoreSheetState extends State<_PlayerMoreSheet> {
                       '分享',
                       () => showMusicShareSheet(context, song),
                     ),
+                    // 下一首播放 = 立即切到播放列表下一首（不是排队
+                    // 等本首播完）；随机模式按随机下一首，单曲循环
+                    // 也照样切下一首。面板头部随 player.current 刷新。
                     action(Icons.skip_next_rounded, '下一首播放', () {
-                      final isCurrent = player.current?.id == song.id;
-                      player.playNext(song);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            zh(isCurrent ? '本首播完再播一次' : '已设为下一首播放'),
-                          ),
-                        ),
-                      );
+                      unawaited(player.next());
                     }),
                     action(
                       store.isFavorite(song.id)
