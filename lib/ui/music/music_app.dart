@@ -1,5 +1,8 @@
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../music/catalog_api.dart';
 import '../../music/music_models.dart';
@@ -112,6 +115,8 @@ Color musicPlatformColor(String platform) => switch (platform) {
   'wy' => const Color(0xFFE05252),
   'tx' => const Color(0xFF31C27C),
   'kw' => const Color(0xFFE8A13A),
+  'mg' => const Color(0xFFE86AA8),
+  'qs' => const Color(0xFF7E57C2),
   _ => const Color(0xFF888888),
 };
 
@@ -132,6 +137,26 @@ Widget musicPlatformBadge(String platform) => Container(
   ),
 );
 
+/// 加载用户导入的字体（music/fonts/ 下 ttf/otf，FontLoader 注册
+/// family 名 = 文件名），重启后保留、点选立即生效。
+final _loadedMusicFonts = <String>{};
+Future<void> loadMusicFonts(MusicStore store) async {
+  for (final font in store.importedFonts) {
+    final name = font['name'] ?? '';
+    final file = font['file'] ?? '';
+    if (name.isEmpty || file.isEmpty || _loadedMusicFonts.contains(name)) {
+      continue;
+    }
+    try {
+      final bytes = await File('${store.fontsDir.path}/$file').readAsBytes();
+      final loader = FontLoader(name)
+        ..addFont(Future.value(ByteData.sublistView(bytes)));
+      await loader.load();
+      _loadedMusicFonts.add(name);
+    } catch (_) {}
+  }
+}
+
 /// 仓鼠音乐子软件：照慕夏音乐结构——首页 / 歌单 / 本地 / 我的，
 /// 底部迷你播放条。catalog 四平台直连，播放走用户导入的 LX 音源，
 /// 源与影视/漫画物理分开存（music/ 目录）。
@@ -150,6 +175,7 @@ class _MusicAppPageState extends State<MusicAppPage> {
   void initState() {
     super.initState();
     MusicStore.instance().then((store) async {
+      await loadMusicFonts(store);
       await MusicPlayerController.instance.ensureInit(store);
       if (mounted) setState(() => _store = store);
     });
@@ -167,10 +193,20 @@ class _MusicAppPageState extends State<MusicAppPage> {
         final dark = store.themeMode == 'dark' ||
             (store.themeMode == 'system' &&
                 MediaQuery.platformBrightnessOf(context) == Brightness.dark);
-        final scheme = ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2ECC9A),
+        // 自定义颜色照慕夏：只在深色模式生效，0 = 默认。
+        final accent = dark && store.themeAccentColor != 0
+            ? Color(store.themeAccentColor)
+            : const Color(0xFF2ECC9A);
+        var scheme = ColorScheme.fromSeed(
+          seedColor: accent,
           brightness: dark ? Brightness.dark : Brightness.light,
         );
+        if (dark && store.themeBgColor != 0) {
+          scheme = scheme.copyWith(surface: Color(store.themeBgColor));
+        }
+        if (dark && store.themeTextColor != 0) {
+          scheme = scheme.copyWith(onSurface: Color(store.themeTextColor));
+        }
         final theme = ThemeData(
           brightness: dark ? Brightness.dark : Brightness.light,
           colorScheme: scheme,
@@ -584,8 +620,19 @@ class _MusicHomePageState extends State<MusicHomePage> {
         children: [
           Row(
             children: [
+              // 左上小仓鼠：点返回大厅主窗口（hao 指定）。
               IconButton(
-                icon: const Icon(Icons.grid_view_rounded),
+                icon: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset(
+                    'assets/cangshu-icon-1024.png',
+                    width: 36,
+                    height: 36,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) =>
+                        const Icon(Icons.grid_view_rounded),
+                  ),
+                ),
                 tooltip: zh('返回大厅'),
                 onPressed: () => Navigator.of(context).pop(),
               ),
@@ -1321,13 +1368,26 @@ void showMusicQueue(BuildContext context, MusicStore store) {
           children: [
             ListTile(
               title: Text(zh('播放队列（${player.queue.length} 首）')),
-              trailing: IconButton(
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (player.queue.isNotEmpty)
+                    TextButton(
+                      onPressed: () async {
+                        await player.clearQueue();
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                      child: Text(zh('清空')),
+                    ),
+                  IconButton(
                 icon: Icon(switch (player.mode) {
                   MusicPlayMode.loop => Icons.repeat_rounded,
                   MusicPlayMode.shuffle => Icons.shuffle_rounded,
                   MusicPlayMode.single => Icons.repeat_one_rounded,
                 }),
-                onPressed: player.cycleMode,
+                    onPressed: player.cycleMode,
+                  ),
+                ],
               ),
             ),
             Flexible(

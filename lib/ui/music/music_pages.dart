@@ -2256,6 +2256,7 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
     setState(() => _scanning = true);
     final songs = <MusicSong>[];
     final dirs = <Directory>[
+      widget.store.effectiveDownloadsDir,
       widget.store.downloadsDir,
       Directory('/storage/emulated/0/Music'),
       Directory('/storage/emulated/0/Download'),
@@ -2271,6 +2272,16 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
             continue;
           }
           final base = path.basenameWithoutExtension(entity.path);
+          if (widget.store.filterRecordings) {
+            final lower = entity.path.toLowerCase();
+            final size = await entity.length();
+            if (lower.contains('/record') ||
+                lower.contains('录音') ||
+                RegExp(r'audio_\d').hasMatch(base.toLowerCase()) ||
+                size < 300 * 1024) {
+              continue;
+            }
+          }
           final parts = base.split(' - ');
           songs.add(
             MusicSong(
@@ -2336,7 +2347,8 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
   }
 }
 
-/// 我的页签：音源管理 / 主题 / 字体 / 下载 / 歌词 / 音质。
+/// 我的页（照慕夏）：品牌卡、音源管理、设置分组、标语。
+/// 播放音质行已按 hao 要求取消（音质在播放页调音空间里选）。
 class MusicMinePage extends StatelessWidget {
   const MusicMinePage({super.key, required this.store});
   final MusicStore store;
@@ -2345,175 +2357,661 @@ class MusicMinePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: store,
-      builder: (context, _) => Scaffold(
-        appBar: AppBar(title: Text(zh('我的'))),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.library_music_rounded),
-                title: Text(zh('仓鼠音乐')),
-                subtitle: Text(zh('空壳播放器 · 音源由你导入')),
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        return Scaffold(
+          appBar: AppBar(title: Text(zh('我的'))),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [scheme.primaryContainer, scheme.surfaceContainerHigh],
+                  ),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.asset(
+                        'assets/cangshu-icon-1024.png',
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) =>
+                            const Icon(Icons.library_music_rounded, size: 48),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          zh('仓鼠音乐'),
+                          style: const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(zh('空壳播放器 · 音源由你导入')),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            Text(zh('音乐'), style: Theme.of(context).textTheme.titleMedium),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.source_rounded),
-                title: Text(zh('音源管理')),
-                subtitle: Text(
-                  zh(
-                    '已导入 ${store.sources.length} 个 · '
-                    '已启用 ${store.sources.where((s) => s.enabled).length} 个',
+              const SizedBox(height: 20),
+              _mineLabel(context, '音乐'),
+              Card(
+                child: _mineTile(
+                  context,
+                  Icons.source_rounded,
+                  '音源管理',
+                  subtitle:
+                      '已导入 ${store.sources.length} 个 · '
+                      '已启用 ${store.sources.where((s) => s.enabled).length} 个',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MusicSourcesPage(store: store),
+                    ),
                   ),
                 ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => MusicSourcesPage(store: store),
-                  ),
-                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            Text(zh('设置'), style: Theme.of(context).textTheme.titleMedium),
-            Card(
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.brightness_6_rounded),
-                    title: Text(zh('主题')),
-                    subtitle: Text(
-                      zh(switch (store.themeMode) {
+              const SizedBox(height: 20),
+              _mineLabel(context, '设置'),
+              Card(
+                child: Column(
+                  children: [
+                    _mineTile(
+                      context,
+                      Icons.brightness_6_rounded,
+                      '主题',
+                      value: switch (store.themeMode) {
                         'light' => '浅色',
                         'system' => '跟随系统',
                         _ => '深色',
-                      }),
-                    ),
-                    onTap: () => _pickTheme(context),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.text_fields_rounded),
-                    title: Text(zh('字体')),
-                    subtitle: Text(
-                      store.fontName.isEmpty ? zh('默认') : store.fontName,
-                    ),
-                    onTap: () => _pickFont(context),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.high_quality_rounded),
-                    title: Text(zh('播放音质')),
-                    subtitle: Text(qualityLabel(store.quality)),
-                    onTap: () => _pickQuality(context),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.download_rounded),
-                    title: Text(zh('下载设置')),
-                    subtitle: Text(zh('命名方式、歌词文件')),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => MusicDownloadSettingsPage(store: store),
+                      },
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MusicThemePage(store: store),
+                        ),
                       ),
                     ),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.lyrics_rounded),
-                    title: Text(zh('歌词设置')),
-                    subtitle: Text(zh('对齐、翻译')),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => MusicLyricSettingsPage(store: store),
+                    _mineTile(
+                      context,
+                      Icons.text_fields_rounded,
+                      '字体',
+                      value: store.fontName.isEmpty ? '默认' : store.fontName,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MusicFontPage(store: store),
+                        ),
                       ),
                     ),
+                    _mineTile(
+                      context,
+                      Icons.download_rounded,
+                      '下载设置',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              MusicDownloadSettingsPage(store: store),
+                        ),
+                      ),
+                    ),
+                    _mineTile(
+                      context,
+                      Icons.lyrics_rounded,
+                      '歌词设置',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MusicLyricSettingsPage(store: store),
+                        ),
+                      ),
+                    ),
+                    _mineTile(
+                      context,
+                      Icons.tune_rounded,
+                      '更多设置',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => MusicMoreSettingsPage(store: store),
+                        ),
+                      ),
+                    ),
+                    _mineTile(
+                      context,
+                      Icons.cleaning_services_rounded,
+                      '清理缓存',
+                      subtitle: '图片 / 歌词 / 解析 / 磁盘缓存',
+                      onTap: () => showMusicCacheDialog(context, store),
+                    ),
+                    _mineTile(
+                      context,
+                      Icons.explore_rounded,
+                      '使用引导',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const MusicGuidePage(),
+                        ),
+                      ),
+                    ),
+                    _mineTile(
+                      context,
+                      Icons.info_outline_rounded,
+                      '关于',
+                      onTap: () => showDialog<void>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: Text(zh('仓鼠音乐')),
+                          content: Text(
+                            zh('空壳播放器 · 音源由你导入\n搜索/歌单/榜单走平台接口，播放链接由导入的 LX 音源实时解析。'),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: Text(zh('关闭')),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: scheme.primary,
+                    borderRadius: BorderRadius.circular(2),
                   ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Center(child: Text(zh('仓鼠陪你，歌声相伴'))),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+Widget _mineLabel(BuildContext context, String label) => Padding(
+  padding: const EdgeInsets.only(left: 4, bottom: 10),
+  child: Text(
+    zh(label),
+    style: TextStyle(
+      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+      fontWeight: FontWeight.w600,
+    ),
+  ),
+);
+
+Widget _mineTile(
+  BuildContext context,
+  IconData icon,
+  String title, {
+  String? subtitle,
+  String? value,
+  VoidCallback? onTap,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  return ListTile(
+    leading: Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Icon(icon, color: scheme.primary, size: 22),
+    ),
+    title: Text(zh(title)),
+    subtitle: subtitle == null ? null : Text(zh(subtitle)),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (value != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(zh(value), style: const TextStyle(fontSize: 12)),
+          ),
+        const Icon(Icons.chevron_right_rounded),
+      ],
+    ),
+    onTap: onTap,
+  );
+}
+
+String _formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+}
+
+/// 清理缓存弹窗（照慕夏）：分项大小，只清缓存不动收藏/下载/音源。
+Future<void> showMusicCacheDialog(BuildContext context, MusicStore store) async {
+  final sizes = await store.cacheSizes();
+  // Flutter 图片内存缓存也算图片缓存、也一并清。
+  final imageCache = PaintingBinding.instance.imageCache;
+  sizes['image'] = (sizes['image'] ?? 0) + imageCache.currentSizeBytes;
+  final total = sizes.values.fold(0, (a, b) => a + b);
+  if (!context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      title: Text(zh('清理缓存')),
+      content: Text(
+        zh(
+          '当前缓存共 ${_formatBytes(total)}：\n'
+          '· 图片缓存 ${_formatBytes(sizes['image'] ?? 0)}\n'
+          '· 歌词缓存 ${_formatBytes(sizes['lyric'] ?? 0)}\n'
+          '· 解析缓存 ${_formatBytes(sizes['parse'] ?? 0)}\n'
+          '· 磁盘缓存 ${_formatBytes(sizes['disk'] ?? 0)}\n\n'
+          '只清理缓存，不会删除收藏、下载的歌曲和导入的音源。'
+          '清理后封面和歌词会重新加载。',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(zh('取消')),
+        ),
+        TextButton(
+          onPressed: () async {
+            imageCache.clear();
+            imageCache.clearLiveImages();
+            await store.clearCache();
+            if (context.mounted) {
+              Navigator.of(context).pop();
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text(zh('缓存已清理'))));
+            }
+          },
+          child: Text(zh('清理')),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 主题页（照慕夏）：外观模式 + 自定义颜色（深色模式生效）。
+class MusicThemePage extends StatelessWidget {
+  const MusicThemePage({super.key, required this.store});
+  final MusicStore store;
+
+  static const _palette = <int>[
+    0xFF000000, 0xFF2B2B2B, 0xFF5D4037, 0xFF1A3A5C, 0xFF6A1B9A,
+    0xFFC62828, 0xFF2E7D32, 0xFFFFFFFF, 0xFFF5EFE0, 0xFFFCE4EC,
+    0xFFE8EAF6, 0xFFF3E5F5, 0xFF101418, 0xFF0B1D2A, 0xFF1B1035,
+    0xFF7DE8C3, 0xFF1B5E20, 0xFF00838F, 0xFF2962FF, 0xFFAA00FF,
+    0xFFFF4081, 0xFFFF3D00, 0xFFFF9100, 0xFF00BFA5, 0xFF304FFE,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(title: Text(zh('主题'))),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          children: [
+            _mineLabel(context, '外观模式'),
+            Card(
+              child: Column(
+                children: [
+                  for (final (value, label, subtitle, icon) in [
+                    ('light', '浅色', '始终使用浅色外观', Icons.light_mode_rounded),
+                    ('dark', '深色', '始终使用深色外观', Icons.dark_mode_rounded),
+                    ('system', '跟随系统', '跟随手机系统设置', Icons.brightness_auto_rounded),
+                  ])
+                    ListTile(
+                      leading: Icon(icon),
+                      title: Text(zh(label)),
+                      subtitle: Text(zh(subtitle)),
+                      selected: store.themeMode == value,
+                      trailing: store.themeMode == value
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () =>
+                          store.updateSettings((s) => s.themeMode = value),
+                    ),
                 ],
               ),
             ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '自定义颜色'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _colorGroup(context, '全局文字颜色', store.themeTextColor,
+                        (v) => store.updateSettings((s) => s.themeTextColor = v)),
+                    const Divider(height: 28),
+                    _colorGroup(context, '背景颜色', store.themeBgColor,
+                        (v) => store.updateSettings((s) => s.themeBgColor = v)),
+                    const Divider(height: 28),
+                    _colorGroup(context, '主色调', store.themeAccentColor,
+                        (v) => store.updateSettings((s) => s.themeAccentColor = v)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: () => store.updateSettings((s) {
+                s.themeTextColor = 0;
+                s.themeBgColor = 0;
+                s.themeAccentColor = 0;
+              }),
+              icon: const Icon(Icons.restart_alt_rounded),
+              label: Text(zh('恢复默认颜色')),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              zh('点选立即生效，自定义颜色只作用于深色模式'),
+              textAlign: TextAlign.center,
+            ),
           ],
         ),
+        bottomNavigationBar: MiniPlayerBar(store: store),
       ),
     );
   }
 
-  Future<void> _pickTheme(BuildContext context) async {
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(zh('主题')),
-        children: [
-          for (final (value, label) in [
-            ('light', '浅色'),
-            ('dark', '深色'),
-            ('system', '跟随系统'),
-          ])
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(value),
-              child: Text(zh(label)),
+  Widget _colorGroup(
+    BuildContext context,
+    String label,
+    int current,
+    ValueChanged<int> onPick,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(zh(label), style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            _colorDot(
+              context,
+              label: '默认',
+              selected: current == 0,
+              onTap: () => onPick(0),
             ),
-        ],
-      ),
+            for (final value in _palette)
+              _colorDot(
+                context,
+                color: Color(value),
+                selected: current == value,
+                onTap: () => onPick(value),
+              ),
+            _colorDot(
+              context,
+              icon: Icons.colorize_rounded,
+              selected: false,
+              onTap: () async {
+                final picked = await _pickCustomColor(
+                  context,
+                  current == 0 ? const Color(0xFF7DE8C3) : Color(current),
+                );
+                if (picked != null) onPick(picked.toARGB32());
+              },
+            ),
+          ],
+        ),
+      ],
     );
-    if (picked != null) store.updateSettings((s) => s.themeMode = picked);
   }
 
-  Future<void> _pickFont(BuildContext context) async {
-    // 字体导入：选 ttf/otf 后以文件名记为字体名（系统字体回退）。
-    // 真正加载需 FontLoader，文件名即 family 名时生效。
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(zh('字体')),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop(''),
-            child: Text(zh('系统默认字体')),
+  Widget _colorDot(
+    BuildContext context, {
+    Color? color,
+    String? label,
+    IconData? icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(26),
+      onTap: onTap,
+      child: Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          color: color ?? scheme.surfaceContainerHighest,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected ? scheme.primary : scheme.outlineVariant,
+            width: selected ? 3 : 1,
           ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(context).pop('__import__'),
-            child: Text(zh('导入字体添加（可多选）')),
-          ),
-        ],
+        ),
+        child: selected && color != null
+            ? const Icon(Icons.check_rounded, color: Colors.white)
+            : label != null
+            ? Center(child: Text(zh(label), style: const TextStyle(fontSize: 12)))
+            : icon != null
+            ? Icon(icon, size: 22)
+            : null,
       ),
     );
-    if (picked == null) return;
-    if (picked != '__import__') {
-      store.updateSettings((s) => s.fontName = picked);
-      return;
-    }
+  }
+
+  Future<Color?> _pickCustomColor(BuildContext context, Color initial) async {
+    var r = (initial.r * 255).round().toDouble();
+    var g = (initial.g * 255).round().toDouble();
+    var b = (initial.b * 255).round().toDouble();
+    return showDialog<Color>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) {
+          final color = Color.fromARGB(255, r.round(), g.round(), b.round());
+          Widget slider(String label, double value, ValueChanged<double> onChanged) =>
+              Row(
+                children: [
+                  Text(label),
+                  Expanded(
+                    child: Slider(
+                      value: value,
+                      min: 0,
+                      max: 255,
+                      onChanged: (v) => setState(() => onChanged(v)),
+                    ),
+                  ),
+                  SizedBox(width: 36, child: Text('${value.round()}')),
+                ],
+              );
+          return AlertDialog(
+            title: Text(zh('自定义颜色')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                slider('R', r, (v) => r = v),
+                slider('G', g, (v) => g = v),
+                slider('B', b, (v) => b = v),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(zh('取消')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(color),
+                child: Text(zh('确定')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 字体页（照慕夏）：字体库、预览、导入 ttf/otf 多选、点选生效。
+class MusicFontPage extends StatelessWidget {
+  const MusicFontPage({super.key, required this.store});
+  final MusicStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final family = store.fontName.isEmpty ? null : store.fontName;
+        return Scaffold(
+          appBar: AppBar(title: Text(zh('字体'))),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              _mineLabel(context, '字体库'),
+              Card(
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.text_fields_rounded),
+                      title: Text(zh('系统默认字体')),
+                      subtitle: Text(zh('仓鼠音乐 Aa · 仓鼠陪你')),
+                      selected: store.fontName.isEmpty,
+                      trailing: store.fontName.isEmpty
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () => store.updateSettings((s) => s.fontName = ''),
+                    ),
+                    for (final font in store.importedFonts)
+                      ListTile(
+                        leading: const Icon(Icons.text_fields_rounded),
+                        title: Text(font['name'] ?? ''),
+                        subtitle: Text(
+                          zh('仓鼠音乐 Aa · 仓鼠陪你'),
+                          style: TextStyle(fontFamily: font['name']),
+                        ),
+                        selected: store.fontName == font['name'],
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (store.fontName == font['name'])
+                              const Icon(Icons.check_rounded),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              onPressed: () => store.removeFont(font['name'] ?? ''),
+                            ),
+                          ],
+                        ),
+                        onTap: () async {
+                          await loadMusicFonts(store);
+                          store.updateSettings((s) => s.fontName = font['name'] ?? '');
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              _mineLabel(context, '预览'),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        zh('仓鼠音乐 · 仓鼠陪你，歌声相伴'),
+                        style: TextStyle(
+                          fontFamily: family,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        zh('为你弹奏肖邦的夜曲，纪念我死去的爱情'),
+                        style: TextStyle(fontFamily: family),
+                      ),
+                      Text('0123456789', style: TextStyle(fontFamily: family)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: () => _importFonts(context),
+                icon: const Icon(Icons.upload_rounded),
+                label: Text(zh('导入字体添加（可多选）')),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                zh('支持 ttf / otf，可多选一次导入；点选启用立即全应用生效，重启保留'),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+          bottomNavigationBar: MiniPlayerBar(store: store),
+        );
+      },
+    );
+  }
+
+  Future<void> _importFonts(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
     final files = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['ttf', 'otf'],
     );
     if (files.isEmpty) return;
-    final name = path.basenameWithoutExtension(files.first.name);
-    store.updateSettings((s) => s.fontName = name);
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(zh('已记录字体 $name，重启后生效'))),
-      );
+    var last = '';
+    for (final file in files) {
+      try {
+        if (file.path != null) {
+          last = await store.importFontFile(file.path!, file.name);
+        } else {
+          await store.fontsDir.create(recursive: true);
+          final dest = File(path.join(store.fontsDir.path, file.name));
+          await dest.writeAsBytes(await file.readAsBytes());
+          last = await store.importFontFile(dest.path, file.name);
+        }
+      } catch (_) {}
     }
-  }
-
-  Future<void> _pickQuality(BuildContext context) async {
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(zh('播放音质')),
-        children: [
-          for (final quality in musicQualities)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(quality),
-              child: Text(qualityLabel(quality)),
-            ),
-        ],
-      ),
+    await loadMusicFonts(store);
+    if (last.isNotEmpty) store.updateSettings((s) => s.fontName = last);
+    messenger.showSnackBar(
+      SnackBar(content: Text(zh('已导入 ${files.length} 个字体并启用'))),
     );
-    if (picked != null) store.updateSettings((s) => s.quality = picked);
   }
 }
 
+/// 下载设置（照慕夏）：目录、命名、内嵌/另外文件、翻译、同名覆盖。
 class MusicDownloadSettingsPage extends StatelessWidget {
   const MusicDownloadSettingsPage({super.key, required this.store});
   final MusicStore store;
@@ -2527,33 +3025,104 @@ class MusicDownloadSettingsPage extends StatelessWidget {
         body: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
-            ListTile(
-              leading: const Icon(Icons.folder_rounded),
-              title: Text(zh('保存目录')),
-              subtitle: Text(store.downloadsDir.path),
-            ),
-            const Divider(),
-            Text(zh('歌曲命名方式')),
-            for (final (value, label) in [
-              ('name-singer', '歌名 - 歌手'),
-              ('singer-name', '歌手 - 歌名'),
-              ('name', '仅歌名'),
-            ])
-              ListTile(
-                title: Text(zh(label)),
-                trailing: store.downloadNaming == value
-                    ? const Icon(Icons.check_rounded)
-                    : null,
-                onTap: () =>
-                    store.updateSettings((s) => s.downloadNaming = value),
+            _mineLabel(context, '下载路径'),
+            Card(
+              child: _mineTile(
+                context,
+                Icons.folder_rounded,
+                '保存目录',
+                subtitle: store.effectiveDownloadsDir.path,
+                onTap: () async {
+                  final picked = await FilePicker.getDirectoryPath();
+                  if (picked != null && picked.isNotEmpty) {
+                    store.updateSettings((s) => s.downloadDir = picked);
+                  }
+                },
               ),
-            SwitchListTile(
-              title: Text(zh('另外下载歌词文件')),
-              subtitle: Text(zh('在歌曲同目录保存 .lrc 歌词文件')),
-              value: store.downloadLyricFile,
-              onChanged: (value) =>
-                  store.updateSettings((s) => s.downloadLyricFile = value),
             ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '歌曲命名方式'),
+            Card(
+              child: Column(
+                children: [
+                  for (final (value, label, example) in [
+                    ('name-singer', '歌名 - 歌手', '如：稻香 - 周杰伦.mp3'),
+                    ('singer-name', '歌手 - 歌名', '如：周杰伦 - 稻香.mp3'),
+                    ('name', '仅歌名', '如：稻香.mp3'),
+                  ])
+                    ListTile(
+                      leading: Icon(
+                        store.downloadNaming == value
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                      ),
+                      title: Text(zh(label)),
+                      subtitle: Text(zh(example)),
+                      selected: store.downloadNaming == value,
+                      trailing: store.downloadNaming == value
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () =>
+                          store.updateSettings((s) => s.downloadNaming = value),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '歌词与封面'),
+            Card(
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    title: Text(zh('内嵌歌词')),
+                    subtitle: Text(zh('下载到文件时写入歌词元数据')),
+                    value: store.embedLyric,
+                    onChanged: (v) => store.updateSettings((s) => s.embedLyric = v),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('内嵌封面')),
+                    subtitle: Text(zh('下载到文件时嵌入封面图')),
+                    value: store.embedCover,
+                    onChanged: (v) => store.updateSettings((s) => s.embedCover = v),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('另外下载歌词文件')),
+                    subtitle: Text(zh('在歌曲同目录保存 .lrc 歌词文件')),
+                    value: store.downloadLyricFile,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.downloadLyricFile = v),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('下载的歌词是否带翻译')),
+                    subtitle: Text(zh('下载的内嵌或歌词文件是否带翻译（如果有翻译）')),
+                    value: store.downloadWithTranslation,
+                    onChanged: (v) => store.updateSettings(
+                      (s) => s.downloadWithTranslation = v,
+                    ),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('另外下载歌曲封面文件')),
+                    subtitle: Text(zh('在歌曲同目录保存封面图片')),
+                    value: store.downloadCoverFile,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.downloadCoverFile = v),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '同名文件'),
+            Card(
+              child: SwitchListTile(
+                title: Text(zh('下载同名是否覆盖')),
+                subtitle: Text(zh('关闭后同名文件会自动加序号，避免覆盖原文件')),
+                value: store.overwriteSameName,
+                onChanged: (v) =>
+                    store.updateSettings((s) => s.overwriteSameName = v),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(zh('改目录只影响新下载，已下载歌曲留在原处'), textAlign: TextAlign.center),
           ],
         ),
         bottomNavigationBar: MiniPlayerBar(store: store),
@@ -2562,6 +3131,7 @@ class MusicDownloadSettingsPage extends StatelessWidget {
   }
 }
 
+/// 歌词设置（照慕夏）：对齐、高亮、逐字跳动、桌面歌词、重新搜词。
 class MusicLyricSettingsPage extends StatelessWidget {
   const MusicLyricSettingsPage({super.key, required this.store});
   final MusicStore store;
@@ -2575,32 +3145,117 @@ class MusicLyricSettingsPage extends StatelessWidget {
         body: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
-            Text(zh('对齐方式')),
-            for (final (value, label) in [('left', '左对齐'), ('center', '中对齐'), ('right', '右对齐')])
-              ListTile(
-                title: Text(zh(label)),
-                trailing: store.lyricAlign == value
-                    ? const Icon(Icons.check_rounded)
-                    : null,
-                onTap: () =>
-                    store.updateSettings((s) => s.lyricAlign = value),
+            Row(
+              children: [
+                Text(zh('对齐方式'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                const SizedBox(width: 8),
+                Text(zh('歌词页大歌词的对齐方式')),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                for (final (value, label, icon) in [
+                  ('left', '左对齐', Icons.format_align_left_rounded),
+                  ('center', '中对齐', Icons.format_align_center_rounded),
+                  ('right', '右对齐', Icons.format_align_right_rounded),
+                ])
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: ChoiceChip(
+                        avatar: Icon(icon, size: 18),
+                        label: Text(zh(label)),
+                        selected: store.lyricAlign == value,
+                        onSelected: (_) =>
+                            store.updateSettings((s) => s.lyricAlign = value),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Text(zh('高亮方式'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                const SizedBox(width: 8),
+                Text(zh('当前行歌词的高亮方式')),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: Column(
+                children: [
+                  for (final (value, label, subtitle) in [
+                    ('line', '整行高亮', '当前行整行变色高亮'),
+                    ('word', '逐字高亮', '当前行随演唱逐字变色'),
+                  ])
+                    ListTile(
+                      leading: Icon(
+                        store.lyricHighlight == value
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                      ),
+                      title: Text(zh(label)),
+                      subtitle: Text(zh(subtitle)),
+                      selected: store.lyricHighlight == value,
+                      trailing: store.lyricHighlight == value
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onTap: () => store.updateSettings(
+                        (s) => s.lyricHighlight = value,
+                      ),
+                    ),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.waves_rounded),
+                    title: Text(zh('逐字跳动高亮')),
+                    subtitle: Text(zh('先选择逐字高亮后才能开启')),
+                    value: store.lyricBounce && store.lyricHighlight == 'word',
+                    onChanged: store.lyricHighlight == 'word'
+                        ? (v) => store.updateSettings((s) => s.lyricBounce = v)
+                        : null,
+                  ),
+                ],
               ),
-            Text(zh('高亮方式')),
-            for (final (value, label) in [('line', '整行高亮'), ('word', '逐字高亮')])
-              ListTile(
-                title: Text(zh(label)),
-                trailing: store.lyricHighlight == value
-                    ? const Icon(Icons.check_rounded)
-                    : null,
-                onTap: () =>
-                    store.updateSettings((s) => s.lyricHighlight = value),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              children: [
+                Text(zh('桌面歌词'), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                const SizedBox(width: 8),
+                Text(zh('在其他应用上方悬浮显示歌词')),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.picture_in_picture_alt_rounded),
+                title: Text(zh('桌面歌词')),
+                subtitle: Text(zh('还在开发中，敬请期待')),
+                value: false,
+                onChanged: null,
               ),
-            SwitchListTile(
-              title: Text(zh('显示翻译')),
-              subtitle: Text(zh('外语歌原文下方显示中文译文（歌词源有翻译时）')),
-              value: store.lyricTranslation,
-              onChanged: (value) =>
-                  store.updateSettings((s) => s.lyricTranslation = value),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.translate_rounded),
+                title: Text(zh('显示翻译')),
+                subtitle: Text(zh('外语歌原文下方显示中文译文（歌词源有翻译时）')),
+                value: store.lyricTranslation,
+                onChanged: (v) =>
+                    store.updateSettings((s) => s.lyricTranslation = v),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: _mineTile(
+                context,
+                Icons.search_rounded,
+                '重新搜词',
+                subtitle: '重新搜索并选择歌词',
+                onTap: () => showLyricSettingsSheet(context, store),
+              ),
             ),
           ],
         ),
@@ -2610,7 +3265,280 @@ class MusicLyricSettingsPage extends StatelessWidget {
   }
 }
 
-/// 音源管理：链接导入 / 文件多选导入 / 粘贴代码导入。
+/// 更多设置（照慕夏）：播放/界面/桌面歌词/缓存/本地音乐。
+class MusicMoreSettingsPage extends StatelessWidget {
+  const MusicMoreSettingsPage({super.key, required this.store});
+  final MusicStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = MusicPlayerController.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([store, player]),
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(title: Text(zh('更多设置'))),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          children: [
+            _mineLabel(context, '播放'),
+            Card(
+              child: Column(
+                children: [
+                  _mineTile(
+                    context,
+                    Icons.volume_up_rounded,
+                    '音频打断',
+                    value: switch (store.audioInterrupt) {
+                      'duck' => '降低音量',
+                      'ignore' => '忽略',
+                      _ => '打断暂停',
+                    },
+                    onTap: () => _pick(
+                      context,
+                      '音频打断',
+                      [
+                        ('pause', '打断暂停'),
+                        ('duck', '降低音量'),
+                        ('ignore', '忽略'),
+                      ],
+                      store.audioInterrupt,
+                      (v) => store.updateSettings((s) => s.audioInterrupt = v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('播放淡入淡出')),
+                    subtitle: Text(zh('播放、暂停和切歌时音量平滑过渡')),
+                    value: store.fadeEnabled,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.fadeEnabled = v),
+                  ),
+                  _mineTile(
+                    context,
+                    Icons.graphic_eq_rounded,
+                    '淡入淡出时长',
+                    value: '${store.fadeSeconds} 秒',
+                    onTap: () => _pick(
+                      context,
+                      '淡入淡出时长',
+                      [
+                        ('0.3', '0.3 秒'),
+                        ('0.5', '0.5 秒'),
+                        ('1.0', '1.0 秒'),
+                        ('2.0', '2.0 秒'),
+                      ],
+                      '${store.fadeSeconds}',
+                      (v) => store.updateSettings(
+                        (s) => s.fadeSeconds = double.parse(v),
+                      ),
+                    ),
+                  ),
+                  _mineTile(
+                    context,
+                    Icons.timer_rounded,
+                    '定时关闭',
+                    value: player.sleepRemaining == null
+                        ? '关'
+                        : '${player.sleepRemaining!.inMinutes} 分钟',
+                    onTap: () => _pickSleep(context, player),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('定时到后播完当前首')),
+                    subtitle: Text(zh('开：设定时间到后不打断，当前歌曲播完再停止；关：到时淡出停止')),
+                    value: store.sleepFinishCurrent,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.sleepFinishCurrent = v),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('定时结束后关闭应用')),
+                    subtitle: Text(zh('定时到或播完这首后，停止播放并退出应用')),
+                    value: store.sleepExitApp,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.sleepExitApp = v),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '界面'),
+            Card(
+              child: Column(
+                children: [
+                  _mineTile(
+                    context,
+                    Icons.swap_horiz_rounded,
+                    '页面切换效果',
+                    value: switch (store.pageTransition) {
+                      'fade' => '淡入淡出',
+                      'none' => '无动画',
+                      _ => '系统默认',
+                    },
+                    onTap: () => _pick(
+                      context,
+                      '页面切换效果',
+                      [
+                        ('system', '系统默认'),
+                        ('fade', '淡入淡出'),
+                        ('none', '无动画'),
+                      ],
+                      store.pageTransition,
+                      (v) => store.updateSettings((s) => s.pageTransition = v),
+                    ),
+                  ),
+                  SwitchListTile(
+                    title: Text(zh('预测性返回')),
+                    subtitle: Text(zh('滑动返回时预览上一页，松手才真正返回；需安卓 13 以上')),
+                    value: store.predictiveBack,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.predictiveBack = v),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '桌面歌词'),
+            Card(
+              child: _mineTile(
+                context,
+                Icons.picture_in_picture_alt_rounded,
+                '桌面歌词',
+                subtitle: '还在开发中，敬请期待',
+                onTap: () {},
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '缓存'),
+            Card(
+              child: SwitchListTile(
+                title: Text(zh('下一首预加载')),
+                subtitle: Text(zh('播放时提前解析下一首链接并预取歌词、封面，切歌更快；随机播放时下一首不确定，不预加载')),
+                value: store.preloadNext,
+                onChanged: (v) =>
+                    store.updateSettings((s) => s.preloadNext = v),
+              ),
+            ),
+            const SizedBox(height: 20),
+            _mineLabel(context, '本地音乐'),
+            Card(
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    title: Text(zh('过滤录音文件')),
+                    subtitle: Text(zh('扫描本地音乐时排除录音机录音、Audio_日期命名和短音频；关掉则全部扫进来，改完需重新扫描生效')),
+                    value: store.filterRecordings,
+                    onChanged: (v) =>
+                        store.updateSettings((s) => s.filterRecordings = v),
+                  ),
+                  _mineTile(
+                    context,
+                    Icons.folder_rounded,
+                    '所有文件访问',
+                    value: '未开启',
+                    onTap: () => ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(zh('在系统设置里给仓鼠开启「所有文件访问」后，本地扫描更全')),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              zh('预加载只提前解析链接，不会下载整首歌，也不会提前播放'),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+        bottomNavigationBar: MiniPlayerBar(store: store),
+      ),
+    );
+  }
+
+  Future<void> _pick(
+    BuildContext context,
+    String title,
+    List<(String, String)> options,
+    String current,
+    ValueChanged<String> onPick,
+  ) async {
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(zh(title)),
+        children: [
+          for (final (value, label) in options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(value),
+              child: Row(
+                children: [
+                  Expanded(child: Text(zh(label))),
+                  if (value == current) const Icon(Icons.check_rounded),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) onPick(picked);
+  }
+
+  Future<void> _pickSleep(
+    BuildContext context,
+    MusicPlayerController player,
+  ) async {
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(zh('定时关闭')),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.of(context).pop(0),
+            child: Text(zh('关')),
+          ),
+          for (final minutes in [10, 20, 30, 45, 60, 90])
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(minutes),
+              child: Text(zh('$minutes 分钟')),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) {
+      player.setSleepTimer(picked == 0 ? null : Duration(minutes: picked));
+    }
+  }
+}
+
+/// 使用引导。
+class MusicGuidePage extends StatelessWidget {
+  const MusicGuidePage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(zh('使用引导'))),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        children: [
+          for (final (title, body) in [
+            ('1. 导入音源', '仓鼠音乐是空壳播放器，不内置音源。在「我的 → 音源管理」用链接、文件或粘贴代码导入 LX Music 自定义音源脚本（.js），启用后才能解析播放链接。'),
+            ('2. 搜歌播放', '首页搜索或逛歌单广场、排行榜、歌手，点歌即播。搜索范围可切综合或单平台。'),
+            ('3. 歌单', '歌单页可新建歌单，也可粘贴网易/QQ/酷狗/酷我歌单链接导入。'),
+            ('4. 本地音乐', '本地页扫描手机里的音乐文件直接播放，下载的歌曲也在那里。'),
+            ('5. 调音', '播放页点「…」打开更多面板：音量、变速、变调、音质、音效均衡、歌词设置、横屏都在里面。'),
+          ])
+            Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(title: Text(zh(title)), subtitle: Text(zh(body))),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 音源管理（照慕夏）：三卡导入、已导入/已启用、拖拽排序、
+/// 平台色标、开关、更多菜单。
 class MusicSourcesPage extends StatelessWidget {
   const MusicSourcesPage({super.key, required this.store});
   final MusicStore store;
@@ -2654,14 +3582,17 @@ class MusicSourcesPage extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
-            Text(
-              zh(
-                '已导入 (${store.sources.length}) · '
-                '已启用 ${store.sources.where((s) => s.enabled).length} 个',
-              ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Text(zh('已导入 (${store.sources.length})')),
+                const Spacer(),
+                Text(
+                  zh('已启用 ${store.sources.where((s) => s.enabled).length} 个'),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             if (store.sources.isEmpty)
               Card(
                 child: Padding(
@@ -2671,9 +3602,7 @@ class MusicSourcesPage extends StatelessWidget {
                       Text(zh('还没有音源')),
                       const SizedBox(height: 8),
                       Text(
-                        zh(
-                          '本 App 是空壳，不内置音源。导入 LX Music 自定义音源脚本（.js）后即可解析播放。',
-                        ),
+                        zh('本 App 是空壳，不内置音源。导入 LX Music 自定义音源脚本（.js）后即可解析播放。'),
                         textAlign: TextAlign.center,
                       ),
                     ],
@@ -2681,46 +3610,96 @@ class MusicSourcesPage extends StatelessWidget {
                 ),
               )
             else
-              for (final source in store.sources)
-                Card(
-                  child: ListTile(
-                    title: Text(source.name),
-                    subtitle: Text(
-                      [
-                        if (source.version.isNotEmpty) 'v${source.version}',
-                        if (source.platforms.isNotEmpty)
-                          source.platforms
-                              .map(platformName)
-                              .join(' / '),
-                        if (source.qualities.isNotEmpty)
-                          source.qualities.join(' '),
-                      ].join(' · '),
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: store.sources.length,
+                onReorderItem: store.reorderSources,
+                itemBuilder: (context, index) {
+                  final source = store.sources[index];
+                  return Card(
+                    key: ValueKey(source.id),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 14, 8, 14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ReorderableDragStartListener(
+                            index: index,
+                            child: const Padding(
+                              padding: EdgeInsets.only(top: 6),
+                              child: Icon(Icons.drag_indicator_rounded),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  source.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  zh(
+                                    '文件导入 · ${source.enabled ? '已启用' : '未启用'}'
+                                    '${source.version.isEmpty ? '' : ' · v${source.version}'}',
+                                  ),
+                                ),
+                                if (source.platforms.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      for (final platform in source.platforms)
+                                        musicPlatformBadge(platform),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: source.enabled,
+                            onChanged: (value) {
+                              store.updateSource(
+                                source.copyWith(enabled: value),
+                              );
+                              LxHost.instance.invalidate(source.id);
+                              if (value) LxHost.instance.prewarm(store);
+                            },
+                          ),
+                          PopupMenuButton<String>(
+                            icon: const Icon(Icons.more_vert_rounded),
+                            onSelected: (value) async {
+                              if (value == 'delete') {
+                                LxHost.instance.invalidate(source.id);
+                                await store.removeSource(source);
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text(zh('删除音源')),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Switch(
-                          value: source.enabled,
-                          onChanged: (value) {
-                            store.updateSource(
-                              source.copyWith(enabled: value),
-                            );
-                            LxHost.instance.invalidate(source.id);
-                            if (value) LxHost.instance.prewarm(store);
-                          },
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_rounded),
-                          onPressed: () async {
-                            LxHost.instance.invalidate(source.id);
-                            await store.removeSource(source);
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            const SizedBox(height: 16),
+                  );
+                },
+              ),
+            const SizedBox(height: 8),
             Text(
               zh('文件导入可多选；播放链接由已启用的音源实时解析'),
               textAlign: TextAlign.center,
@@ -2738,14 +3717,27 @@ class MusicSourcesPage extends StatelessWidget {
     String label,
     VoidCallback onTap,
   ) {
+    final scheme = Theme.of(context).colorScheme;
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 18),
+          padding: const EdgeInsets.symmetric(vertical: 20),
           child: Column(
-            children: [Icon(icon), const SizedBox(height: 8), Text(zh(label))],
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(icon, color: scheme.primary, size: 26),
+              ),
+              const SizedBox(height: 10),
+              Text(zh(label)),
+            ],
           ),
         ),
       ),

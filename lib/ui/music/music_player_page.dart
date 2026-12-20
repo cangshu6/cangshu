@@ -654,6 +654,44 @@ Widget _lyricLineText(
     );
   }
   final lit = (text.length * fraction.clamp(0, 1)).round();
+  if (store.lyricBounce && lit > 0 && lit <= text.length) {
+    // 逐字跳动：当前唱到的字上抬放大。
+    return RichText(
+      textAlign: _lyricTextAlign(store),
+      text: TextSpan(
+        style: TextStyle(
+          fontSize: fontSize + 2,
+          fontWeight: FontWeight.w700,
+          height: 1.5,
+        ),
+        children: [
+          TextSpan(
+            text: text.substring(0, lit - 1),
+            style: const TextStyle(color: accent),
+          ),
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Transform.translate(
+              offset: const Offset(0, -4),
+              child: Text(
+                text.substring(lit - 1, lit),
+                style: TextStyle(
+                  color: accent,
+                  fontSize: fontSize + 6,
+                  fontWeight: FontWeight.w800,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ),
+          TextSpan(
+            text: text.substring(lit),
+            style: TextStyle(color: Colors.white.withValues(alpha: 0.55)),
+          ),
+        ],
+      ),
+    );
+  }
   return RichText(
     textAlign: _lyricTextAlign(store),
     text: TextSpan(
@@ -1204,7 +1242,30 @@ void showLyricSettingsSheet(BuildContext context, MusicStore store) {
                   onTap: () =>
                       store.updateSettings((s) => s.lyricHighlight = value),
                 ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.waves_rounded),
+                title: Text(zh('逐字跳动高亮')),
+                subtitle: Text(zh('先选择逐字高亮后才能开启')),
+                value: store.lyricBounce && store.lyricHighlight == 'word',
+                onChanged: store.lyricHighlight == 'word'
+                    ? (value) =>
+                          store.updateSettings((s) => s.lyricBounce = value)
+                    : null,
+              ),
               const SizedBox(height: 8),
+              Text(
+                zh('桌面歌词'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.picture_in_picture_alt_rounded),
+                title: Text(zh('桌面歌词')),
+                subtitle: Text(zh('还在开发中，敬请期待')),
+                value: false,
+                onChanged: null,
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.search_rounded),
@@ -1965,6 +2026,14 @@ class _PlayerMoreSheetState extends State<_PlayerMoreSheet> {
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
                     children: [
                       section('调音空间', 0),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => player.resetSpeedPitch(),
+                    icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                    label: Text(zh('恢复')),
+                  ),
+                ),
                 _sliderRow(
                   context,
                   '音量',
