@@ -210,6 +210,7 @@ class MusicPlaylist {
     this.platform = 'kg',
     this.creator = '',
     this.creatorAvatar = '',
+    this.tags = const [],
   });
 
   /// 酷狗 specialid 或本地歌单 id（local-<时间戳>）。
@@ -231,6 +232,9 @@ class MusicPlaylist {
   final String creator;
   final String creatorAvatar;
 
+  /// 歌单标签（网易/QQ 详情给，如 欧美/流行/怀旧）。
+  final List<String> tags;
+
   String get playCountText {
     if (playCount <= 0) return '';
     if (playCount >= 100000000) {
@@ -251,6 +255,7 @@ class MusicPlaylist {
     String? creatorAvatar,
     int? playCount,
     int? songCount,
+    List<String>? tags,
   }) => MusicPlaylist(
     id: id,
     name: name ?? this.name,
@@ -263,12 +268,20 @@ class MusicPlaylist {
     platform: platform,
     creator: creator ?? this.creator,
     creatorAvatar: creatorAvatar ?? this.creatorAvatar,
+    tags: tags ?? this.tags,
   );
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
     'coverUrl': coverUrl,
+    'playCount': playCount,
+    'songCount': songCount,
+    'intro': intro,
+    'platform': platform,
+    'creator': creator,
+    'creatorAvatar': creatorAvatar,
+    'tags': tags,
     'songs': [for (final song in songs) song.toJson()],
   };
 
@@ -276,6 +289,15 @@ class MusicPlaylist {
     id: '${json['id'] ?? ''}',
     name: '${json['name'] ?? ''}',
     coverUrl: '${json['coverUrl'] ?? ''}',
+    playCount: (json['playCount'] as num?)?.toInt() ?? 0,
+    songCount: (json['songCount'] as num?)?.toInt() ?? 0,
+    intro: '${json['intro'] ?? ''}',
+    platform: '${json['platform'] ?? ''}',
+    creator: '${json['creator'] ?? ''}',
+    creatorAvatar: '${json['creatorAvatar'] ?? ''}',
+    tags: [
+      for (final tag in (json['tags'] as List? ?? const [])) '$tag',
+    ],
     local: true,
     songs: [
       for (final song in (json['songs'] as List? ?? const []))

@@ -1342,6 +1342,10 @@ class CatalogApi {
     ].where((song) => song.platformId.isNotEmpty).toList();
   }
 
+  /// 网易歌单歌曲：v6/detail 未登录时 tracks 只回前 10 首，
+  /// 全部歌曲 id 在 trackIds 里，必须再用 song/detail 分批拉全
+  /// （含每首专辑封面）。2026-12-20 云端实测歌单 18610714444：
+  /// tracks=10、trackIds=61，song/detail 一批 61 首全回、封面齐全。
   Future<List<MusicSong>> _playlistSongsWy(String id, int page) async {
     final json = await _request(
       'https://music.163.com/api/v6/playlist/detail?id=$id&n=1000',
@@ -1349,12 +1353,112 @@ class CatalogApi {
     );
     if (json is! Map) return const [];
     final playlist = json['playlist'];
-    final tracks = playlist is Map ? playlist['tracks'] : null;
-    if (tracks is! List) return const [];
+    if (playlist is! Map) return const [];
+    final tracks = playlist['tracks'];
+    final fallback = <String, MusicSong>{
+      if (tracks is List)
+        for (final item in tracks)
+          if (item is Map)
+            '${item['id'] ?? ''}': _wySong(item.cast<String, dynamic>()),
+    };
+    final trackIds = playlist['trackIds'];
+    final ids = <String>[
+      if (trackIds is List)
+        for (final item in trackIds)
+          if (item is Map && '${item['id'] ?? ''}'.isNotEmpty)
+            '${item['id']}',
+    ];
+    if (ids.isEmpty) {
+      return fallback.values
+          .where((song) => song.platformId.isNotEmpty)
+          .toList();
+    }
+    final byId = <String, MusicSong>{...fallback};
+    // 分批拉详情（每批 200 首），单批失败不丢整单：
+    // 缺失的先用 tracks 兜底（前 10 首），其余跳过。
+    for (var start = 0; start < ids.length; start += 200) {
+      final chunk = ids.sublist(
+        start,
+        start + 200 > ids.length ? ids.length : start + 200,
+      );
+      try {
+        final c = jsonEncode([
+          for (final songId in chunk) {'id': int.tryParse(songId) ?? songId},
+        ]);
+        final detail = await _request(
+          'https://music.163.com/api/v3/song/detail'
+          '?c=${Uri.encodeQueryComponent(c)}',
+          headers: const {'Referer': 'https://music.163.com/'},
+        );
+        if (detail is! Map) continue;
+        // privilege 与 songs 分开回，按 id 合并 maxbr 供音质体积估算。
+        final privileges = <String, Map>{};
+        final rawPrivileges = detail['privileges'];
+        if (rawPrivileges is List) {
+          for (final item in rawPrivileges) {
+            if (item is Map) privileges['${item['id'] ?? ''}'] = item;
+          }
+        }
+        final songs = detail['songs'];
+        if (songs is List) {
+          for (final item in songs) {
+            if (item is! Map) continue;
+            final map = item.cast<String, dynamic>();
+            final privilege = privileges['${map['id'] ?? ''}'];
+            if (privilege != null && map['privilege'] == null) {
+              map['privilege'] = privilege;
+            }
+            final song = _wySong(map);
+            if (song.platformId.isNotEmpty) byId[song.platformId] = song;
+          }
+        }
+      } catch (_) {}
+    }
+    // 按歌单原顺序输出；同一首歌在歌单里重复出现也保留。
     return [
-      for (final item in tracks)
-        if (item is Map) _wySong(item.cast<String, dynamic>()),
-    ].where((song) => song.platformId.isNotEmpty).toList();
+      for (final songId in ids)
+        if (byId[songId] != null) byId[songId]!,
+    ];
+  }
+
+  /// 导入歌单（链接/ID）：拉全详情 + 全部歌曲，返回可直接存本地的
+  /// 歌单（真名/封面/创建者/简介/标签齐全，不再拼「平台歌单 id」）。
+  /// 酷狗/酷我分页拉完（每页 100），QQ/网易一次拉全。
+  Future<MusicPlaylist> importPlaylist(String platform, String id) async {
+    final info = await playlistInfo(
+      MusicPlaylist(id: id, name: '', platform: platform),
+    );
+    final songs = <MusicSong>[];
+    if (platform == 'kg' || platform == 'kw') {
+      for (var page = 1; page <= 50; page++) {
+        final batch = await playlistSongs(platform, id, page: page);
+        if (batch.isEmpty) break;
+        songs.addAll(batch);
+        if (batch.length < 100) break;
+        if (info.songCount > 0 && songs.length >= info.songCount) break;
+      }
+    } else {
+      songs.addAll(await playlistSongs(platform, id));
+    }
+    if (songs.isEmpty) throw Exception('歌单里没有歌曲或接口无数据');
+    return MusicPlaylist(
+      id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+      name: info.name.isNotEmpty
+          ? info.name
+          : '${platformName(platform)}歌单 $id',
+      coverUrl: info.coverUrl.isNotEmpty
+          ? info.coverUrl
+          : songs.first.coverUrl,
+      playCount: info.playCount,
+      songCount: songs.length,
+      intro: info.intro,
+      songs: songs,
+      local: true,
+      platform: platform,
+      creator: info.creator,
+      creatorAvatar: info.creatorAvatar,
+      tags: info.tags,
+    );
   }
 
   // ---------- 歌手 / 专辑 ----------
@@ -1841,6 +1945,7 @@ class CatalogApi {
         final data = json is Map ? json['data'] : null;
         if (data is! Map) return playlist;
         return playlist.copyWith(
+          name: _firstText([data['specialname'], data['name'], playlist.name]),
           coverUrl: _firstText([_cover(data['imgurl']), playlist.coverUrl]),
           intro: _firstText([data['intro'], playlist.intro]),
           creator: _firstText([data['nickname'], playlist.creator]),
@@ -1859,6 +1964,10 @@ class CatalogApi {
         if (data is! Map) return playlist;
         final creator = data['creator'];
         return playlist.copyWith(
+          name: _firstText([data['name'], playlist.name]),
+          tags: [
+            for (final tag in (data['tags'] as List? ?? const [])) '$tag',
+          ].where((tag) => tag.isNotEmpty).toList(),
           coverUrl: _firstText([
             _cover(data['coverImgUrl']),
             playlist.coverUrl,
@@ -1891,6 +2000,11 @@ class CatalogApi {
             : null;
         if (data is! Map) return playlist;
         return playlist.copyWith(
+          name: _firstText([data['dissname'], playlist.name]),
+          tags: [
+            for (final tag in (data['tags'] as List? ?? const []))
+              if (tag is Map) '${tag['name'] ?? ''}' else '$tag',
+          ].where((tag) => tag.isNotEmpty).toList(),
           coverUrl: _firstText([_cover(data['logo']), playlist.coverUrl]),
           intro: _firstText([data['desc'], playlist.intro]),
           creator: _firstText([data['nickname'], playlist.creator]),
@@ -1908,6 +2022,7 @@ class CatalogApi {
         final data = json is Map ? json['data'] : null;
         if (data is! Map) return playlist;
         return playlist.copyWith(
+          name: _firstText([data['name'], playlist.name]),
           coverUrl: _firstText([_cover(data['pic']), playlist.coverUrl]),
           intro: _firstText([data['desc'], data['info'], playlist.intro]),
           creator: _firstText([data['uname'], playlist.creator]),

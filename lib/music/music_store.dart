@@ -285,6 +285,7 @@ class MusicStore extends ChangeNotifier {
       id: 'local-${DateTime.now().millisecondsSinceEpoch}',
       name: name,
       local: true,
+      platform: '',
     );
     playlists = [...playlists, playlist];
     _changed();
