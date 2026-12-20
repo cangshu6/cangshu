@@ -20,6 +20,11 @@ class LxHost {
 
   final _runtimes = <String, _SourceRuntime>{};
 
+  /// 播放链接缓存：同歌同音质 20 分钟内复用（链接时效短，
+  /// 不宜更久）。切歌回来/单曲循环/预取下一首直接命中。
+  final _urlCache = <String, (String, DateTime)>{};
+  static const _urlCacheTtl = Duration(minutes: 20);
+
   Future<_SourceRuntime> _runtimeFor(
     MusicStore store,
     MusicSourceScript source,
@@ -54,40 +59,116 @@ class LxHost {
     _runtimes.remove(sourceId)?.dispose();
   }
 
-  /// 取播放链接。无已启用音源时抛错提示导入。
+  /// 预热已启用音源运行时：进音乐子软件/启用开关时后台加载脚本，
+  /// 点歌时不用再等脚本初始化（冷启动每个源要读文件+跑脚本+
+  /// 等 inited，最长 8 秒，串在点歌链路上就是「不秒播」主因之一）。
+  void prewarm(MusicStore store) {
+    for (final source in store.sources.where((s) => s.enabled)) {
+      unawaited(_runtimeFor(store, source).catchError((_) => _dummyRuntime));
+    }
+  }
+
+  // prewarm 失败占位（catchError 需要同类型返回值，实际不使用）。
+  static final _dummyRuntime = _SourceRuntime(
+    const MusicSourceScript(id: '', name: '', fileName: ''),
+    '',
+  );
+
+  /// 取播放链接（秒播竞速版）。
+  ///
+  /// 旧版串行：音质降档链 × 音源逐个试，单次取链超时 30 秒。
+  /// hao 5 个源 + 默认 320k（2 档）最坏 10 次串行尝试，
+  /// 全部超时要 5 分钟（选母带档 6 档则 15 分钟），常见也要等排在前面的慢源逐个失败。
+  ///
+  /// 新版：目标音质全部已启用源同时竞速，先到先播；1.2 秒
+  /// 还没出结果就把低一档也加入竞速（再 1.2 秒下一档），
+  /// 既保音质优先又不被单个慢源/高档无资源拖住。单次尝试
+  /// 超时压到 12 秒。成功链接进 20 分钟缓存。
   Future<String> resolveMusicUrl(
     MusicStore store,
     MusicSong song,
     String quality,
   ) async {
+    final cacheKey = '${song.id}|$quality';
+    final cached = _urlCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.$2) < _urlCacheTtl) {
+      return cached.$1;
+    }
     final enabled = store.sources.where((source) => source.enabled).toList();
     if (enabled.isEmpty) {
       throw Exception('还没有导入音源：到「我的 → 音源管理」导入 LX 音源脚本');
     }
-    // 音质降档链：用户档 → 更低档。
     final start = musicQualities.indexOf(quality);
     final qualities = start < 0
         ? [quality]
         : musicQualities.sublist(0, start + 1).reversed.toList();
+
+    final completer = Completer<String>();
+    var launched = 0;
+    var settled = 0;
+    var launchingDone = false;
     Object? lastError;
-    for (final tryQuality in qualities) {
-      for (final source in enabled) {
-        try {
-          final runtime = await _runtimeFor(store, source);
-          if (runtime.platforms.isNotEmpty &&
-              !runtime.platforms.contains(song.source)) {
-            continue;
-          }
-          var url = (await runtime.callMusicUrl(song, tryQuality)).trim();
-          if (url.startsWith('//')) url = 'https:$url';
-          if (url.startsWith('http')) return url;
-          lastError = Exception('${source.name} 返回的链接无效');
-        } catch (error) {
-          lastError = error;
-        }
+
+    void maybeFail() {
+      if (!completer.isCompleted &&
+          launchingDone &&
+          settled >= launched) {
+        completer.completeError(Exception('取播放链接失败：$lastError'));
       }
     }
-    throw Exception('取播放链接失败：$lastError');
+
+    Future<void> attempt(MusicSourceScript source, String tryQuality) async {
+      launched++;
+      try {
+        final runtime = await _runtimeFor(store, source);
+        if (runtime.platforms.isNotEmpty &&
+            !runtime.platforms.contains(song.source)) {
+          return;
+        }
+        var url = (await runtime.callMusicUrl(song, tryQuality)).trim();
+        if (url.startsWith('//')) url = 'https:$url';
+        if (!url.startsWith('http')) {
+          throw Exception('${source.name} 返回的链接无效');
+        }
+        if (!completer.isCompleted) {
+          _urlCache[cacheKey] = (url, DateTime.now());
+          completer.complete(url);
+        }
+      } catch (error) {
+        lastError = error;
+      } finally {
+        settled++;
+        maybeFail();
+      }
+    }
+
+    // 目标音质立即全源竞速，低档延迟 1.2 秒/档加入。
+    for (var tier = 0; tier < qualities.length; tier++) {
+      final tryQuality = qualities[tier];
+      if (tier == 0) {
+        for (final source in enabled) {
+          unawaited(attempt(source, tryQuality));
+        }
+      } else {
+        Timer(Duration(milliseconds: 1200 * tier), () {
+          if (completer.isCompleted) return;
+          for (final source in enabled) {
+            unawaited(attempt(source, tryQuality));
+          }
+        });
+      }
+    }
+    // 全部档位都已排入发射计划后，才允许「全失败」判定；
+    // 延迟档未发射前 settled==launched 不能误判失败。
+    Timer(
+      Duration(milliseconds: 1200 * (qualities.length - 1) + 50),
+      () {
+        launchingDone = true;
+        maybeFail();
+      },
+    );
+    return completer.future;
   }
 
   /// 导入后试运行一次，拿平台/音质声明（失败抛错给 UI）。
@@ -311,7 +392,7 @@ class _SourceRuntime {
     );
     return completer.future
         .timeout(
-          const Duration(seconds: 30),
+          const Duration(seconds: 12),
           onTimeout: () {
             _pendingCalls.remove(callId);
             throw Exception('${source.name} 取链超时');

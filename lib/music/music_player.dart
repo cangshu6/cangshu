@@ -32,6 +32,9 @@ class MusicPlayerController extends ChangeNotifier {
   String? error;
   List<LyricLine> lyrics = [];
 
+  /// 点歌代次：连点多首时只认最后一次，慢的旧取链回来不抢播。
+  var _playGeneration = 0;
+
   MusicSong? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
   bool get playing => _player.playing;
@@ -42,6 +45,8 @@ class MusicPlayerController extends ChangeNotifier {
 
   Future<void> ensureInit(MusicStore store) async {
     _store = store;
+    // 后台预热音源脚本运行时，点歌时直接取链。
+    LxHost.instance.prewarm(store);
     if (_handler != null) return;
     _handler = await AudioService.init(
       builder: () => _MusicAudioHandler(this),
@@ -76,6 +81,7 @@ class MusicPlayerController extends ChangeNotifier {
     final store = _store;
     if (store == null || target < 0 || target >= queue.length) return;
     index = target;
+    final generation = ++_playGeneration;
     final song = queue[index];
     resolving = true;
     error = null;
@@ -91,6 +97,7 @@ class MusicPlayerController extends ChangeNotifier {
           song,
           store.quality,
         );
+        if (generation != _playGeneration) return;
         await _player.setUrl(
           url,
           headers: const {
@@ -101,16 +108,31 @@ class MusicPlayerController extends ChangeNotifier {
           },
         );
       }
+      if (generation != _playGeneration) return;
       store.recordRecent(song);
+      // 先出声：歌词/封面都是后补，不挡播放。
       await _player.play();
       unawaited(_loadLyric(song));
+      _prefetchNext(store);
     } catch (e) {
-      error = '$e';
+      if (generation == _playGeneration) error = '$e';
     } finally {
-      resolving = false;
+      if (generation == _playGeneration) resolving = false;
       notifyListeners();
       _handler?.syncState();
     }
+  }
+
+  /// 预取下一首播放链接进缓存（切歌/自动下一首直接命中）。
+  void _prefetchNext(MusicStore store) {
+    if (queue.length < 2 || mode == MusicPlayMode.single) return;
+    final nextSong = queue[(index + 1) % queue.length];
+    if (nextSong.isLocal) return;
+    unawaited(
+      LxHost.instance
+          .resolveMusicUrl(store, nextSong, store.quality)
+          .catchError((_) => ''),
+    );
   }
 
   Future<void> _loadLyric(MusicSong song) async {

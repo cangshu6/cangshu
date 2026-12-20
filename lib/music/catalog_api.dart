@@ -62,12 +62,57 @@ class CatalogApi {
       if (response.statusCode != 200) {
         throw Exception('接口 HTTP ${response.statusCode}');
       }
-      final start = text.indexOf('{');
-      if (start < 0) throw Exception('接口返回异常');
-      return jsonDecode(text.substring(start));
+      return _decodeJson(text);
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// 容错解析接口 JSON：酷狗响应头尾带
+  /// `<!--KG_TAG_RES_START-->` / `<!--KG_TAG_RES_END-->` 注释，
+  /// QQ 等接口偶有 JSONP 包裹。按括号配平（跳过字符串内括号）
+  /// 截出第一段完整 JSON 再解码，尾部垃圾一律忽略。
+  Object? _decodeJson(String text) {
+    var start = text.indexOf('{');
+    final arrayStart = text.indexOf('[');
+    if (arrayStart >= 0 && (start < 0 || arrayStart < start)) {
+      start = arrayStart;
+    }
+    if (start < 0) throw Exception('接口返回异常');
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = start; i < text.length; i++) {
+      final char = text[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (char == '\\') {
+          escaped = true;
+        } else if (char == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (char == '"') {
+        inString = true;
+      } else if (char == '{' || char == '[') {
+        depth++;
+      } else if (char == '}' || char == ']') {
+        depth--;
+        if (depth == 0) return jsonDecode(text.substring(start, i + 1));
+      }
+    }
+    throw Exception('接口返回异常');
+  }
+
+  /// 第一个非空文本（接口字段常给空串，`??` 链会误取空串）。
+  String _firstText(List<Object?> values) {
+    for (final value in values) {
+      final text = '${value ?? ''}'.trim();
+      if (text.isNotEmpty && text != 'null') return text;
+    }
+    return '';
   }
 
   String _cover(Object? raw, {int size = 400}) {
@@ -124,7 +169,12 @@ class CatalogApi {
   MusicSong _kgSong(Map<String, dynamic> item) {
     final hash = '${item['hash'] ?? ''}'.toLowerCase();
     final trans = item['trans_param'];
-    final cover = trans is Map ? trans['union_cover'] : item['imgurl'];
+    final cover = _firstText([
+      if (trans is Map) trans['union_cover'],
+      item['imgurl'],
+      item['img'],
+      item['album_img'],
+    ]);
     final filename = '${item['filename'] ?? ''}';
     var name = '${item['songname'] ?? ''}';
     var singer = '${item['singername'] ?? ''}';
@@ -519,15 +569,22 @@ class CatalogApi {
     void collect(List<dynamic> items) {
       for (final item in items) {
         if (item is! Map) continue;
-        final id = '${item['id'] ?? item['rankid'] ?? ''}';
+        // rankid 才是榜单歌曲接口要的 id，id 只是行号（TOP500 的
+        // id=2、rankid=8888），取错会拉到别的榜。
+        final id = _firstText([item['rankid'], item['id']]);
         final name = '${item['rankname'] ?? ''}';
         if (id.isNotEmpty && name.isNotEmpty) {
           ranks.add(
             MusicRank(
               id: id,
               name: name,
+              // img_cover 常为空串，要逐个挑非空的，否则卡片没封面。
               coverUrl: _cover(
-                item['img_cover'] ?? item['imgurl'] ?? item['banner_9'],
+                _firstText([
+                  item['img_cover'],
+                  item['imgurl'],
+                  item['banner_9'],
+                ]),
               ),
               intro: '${item['intro'] ?? ''}',
               platform: 'kg',
