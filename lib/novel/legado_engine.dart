@@ -1,0 +1,2840 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:fast_gbk/fast_gbk.dart';
+import 'package:flutter_js/flutter_js.dart';
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html_parser;
+
+import '../app_http.dart';
+import 'novel_models.dart';
+import 'novel_store.dart';
+
+/// Legado（阅读）书源引擎 v1：HTTP + 规则引擎（CSS/JSONPath/XPath/
+/// 正则/简单 JS）+ 发现/搜索/详情/目录/正文。
+/// 不支持：webView 规则、Packages/Java 互操作、登录表单自动化
+/// （loginUrl 仅保存，Cookie 可由 JS source.put('__cookie') 或
+/// 响应 set-cookie 写入）。复杂 JS 里 java.ajax/md5Encode/
+/// getString 通过「记录需求 -> Dart 侧 fulfilling -> 重跑」实现。
+
+const String _defaultUa =
+    'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+
+class _Fetched {
+  const _Fetched(this.text, this.finalUrl, this.status);
+  final String text;
+  final String finalUrl;
+  final int status;
+}
+
+/// JS 同步执行时缺 Dart 侧数据（ajax/md5/getString）抛出的内部信号，
+/// 异步入口捕获后 fulfilling 并重跑整条规则。
+class _JsNeed implements Exception {
+  const _JsNeed(this.kind, this.payload);
+  final String kind; // AJAX / POST / MD5 / GETSTRING
+  final String payload;
+  @override
+  String toString() => 'JS 规则需要异步数据：$kind';
+}
+
+class _Ctx {
+  _Ctx({
+    required this.source,
+    this.baseUrl = '',
+    this.key = '',
+    this.page = 1,
+    Map<String, String>? vars,
+    this.bookMap = const {},
+    this.chapterMap = const {},
+    this.title = '',
+  }) : vars = vars ?? <String, String>{};
+
+  final BookSource source;
+  String baseUrl;
+  final String key;
+  final int page;
+
+  /// @put/@get 变量（与书源持久变量分开）。
+  final Map<String, String> vars;
+  final Map<String, dynamic> bookMap;
+  final Map<String, dynamic> chapterMap;
+  final String title;
+
+  final Map<String, String> ajaxCache = {};
+  final Map<String, String> md5Cache = {};
+  final Map<String, String> getStringCache = {};
+
+  /// JS source.put 收集，规则成功后回写 store。
+  final Map<String, String> pendingPuts = {};
+
+  /// java.getString 的求值对象（当前内容）。
+  dynamic currentContent;
+
+  _Ctx fork({String? baseUrl, Map<String, String>? vars}) {
+    final next = _Ctx(
+      source: source,
+      baseUrl: baseUrl ?? this.baseUrl,
+      key: key,
+      page: page,
+      vars: vars ?? Map<String, String>.from(this.vars),
+      bookMap: bookMap,
+      chapterMap: chapterMap,
+      title: title,
+    );
+    next.ajaxCache.addAll(ajaxCache);
+    next.md5Cache.addAll(md5Cache);
+    next.getStringCache.addAll(getStringCache);
+    next.pendingPuts.addAll(pendingPuts);
+    next.currentContent = currentContent;
+    return next;
+  }
+
+}
+
+class LegadoEngine {
+  LegadoEngine(this.store);
+
+  final NovelStore store;
+
+  HttpClient? _client;
+  final Map<String, Map<String, String>> _headerCache = {};
+
+  HttpClient get _http {
+    final existing = _client;
+    if (existing != null) return existing;
+    final client = HttpClient(context: appSecurityContext);
+    client.connectionTimeout = const Duration(seconds: 20);
+    client.autoUncompress = true;
+    client.userAgent = _defaultUa;
+    return _client = client;
+  }
+
+  // ================= HTTP =================
+
+  /// 抓取一个 URL 规格（可带 ,{method,body,headers,charset} 选项、
+  /// {{key}}/{{page}} 模板、@js: 生成）。
+  Future<_Fetched> _fetchSpec(
+    BookSource source,
+    String spec, {
+    String key = '',
+    int page = 1,
+    String baseUrl = '',
+  }) async {
+    var text = spec.trim();
+    if (text.isEmpty) throw const FormatException('URL 为空');
+    if (text.startsWith('@js:') || text.startsWith('<js>')) {
+      final ctx = _Ctx(
+        source: source,
+        baseUrl: baseUrl.isEmpty ? source.url : baseUrl,
+        key: key,
+        page: page,
+      );
+      final code = text.startsWith('@js:')
+          ? text.substring(4)
+          : text.replaceFirst('<js>', '').replaceFirst('</js>', '');
+      final produced = await _runJsAsync(code, '', ctx);
+      text = produced.trim();
+      if (text.isEmpty) throw const FormatException('JS 生成的 URL 为空');
+    }
+    final parsed = _parseUrlSpec(text);
+    final charset = '${parsed.options['charset'] ?? ''}'.trim().toLowerCase();
+    final url = _applyTemplate(parsed.url, key, page, charset: charset);
+    final resolved = _resolveUrl(baseUrl.isEmpty ? source.url : baseUrl, url);
+    final method =
+        '${parsed.options['method'] ?? 'GET'}'.trim().toUpperCase();
+    var body = '';
+    final rawBody = parsed.options['body'];
+    if (rawBody is Map || rawBody is List) {
+      body = jsonEncode(rawBody);
+    } else if (rawBody != null) {
+      body = _applyTemplate('$rawBody', key, page, forUrl: false);
+    }
+    final headers = <String, String>{};
+    final rawHeaders = parsed.options['headers'];
+    if (rawHeaders is Map) {
+      rawHeaders.forEach((k, v) {
+        headers['$k'] = _applyTemplate('$v', key, page, forUrl: false);
+      });
+    }
+    if (parsed.options['webView'] == true) {
+      throw const FormatException('该书源需要 webView 抓取，暂不支持');
+    }
+    return _fetchRaw(
+      source,
+      resolved,
+      method: method,
+      body: body,
+      headers: headers,
+      charset: charset,
+    );
+  }
+
+  Future<_Fetched> _fetchRaw(
+    BookSource source,
+    String url, {
+    String method = 'GET',
+    String body = '',
+    Map<String, String> headers = const {},
+    String charset = '',
+  }) async {
+    final uri = _safeUri(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw FormatException('URL 不合法：$url');
+    }
+    final merged = <String, String>{
+      'User-Agent': _defaultUa,
+      'Accept':
+          'text/html,application/xhtml+xml,application/json,text/plain,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    };
+    merged.addAll(await _sourceHeaders(source));
+    merged.addAll(headers);
+    // Cookie：store 里存的 + 显式 header 里的合并（显式优先）。
+    final cookie = _mergeCookies(
+      store.getCookie(source.id),
+      _headerValue(merged, 'cookie'),
+    );
+    _removeHeader(merged, 'cookie');
+    if (cookie.isNotEmpty) merged['Cookie'] = cookie;
+
+    final request = method == 'POST'
+        ? await _http.postUrl(uri).timeout(const Duration(seconds: 20))
+        : await _http.getUrl(uri).timeout(const Duration(seconds: 20));
+    request.followRedirects = true;
+    request.maxRedirects = 5;
+    merged.forEach((name, value) {
+      try {
+        request.headers.set(name, value);
+      } catch (_) {}
+    });
+    if (method == 'POST') {
+      final isJson = body.trimLeft().startsWith('{') ||
+          body.trimLeft().startsWith('[');
+      if (_headerValue(merged, 'content-type') == null) {
+        request.headers.set(
+          HttpHeaders.contentTypeHeader,
+          isJson
+              ? 'application/json; charset=utf-8'
+              : 'application/x-www-form-urlencoded'
+                  '${charset.isEmpty ? '' : '; charset=$charset'}',
+        );
+      }
+      final List<int> bytes;
+      if (isJson) {
+        bytes = utf8.encode(body);
+      } else {
+        bytes = ascii.encode(_encodeFormBody(body, charset));
+      }
+      request.contentLength = bytes.length;
+      request.add(bytes);
+    }
+    final response = await request.close().timeout(
+          const Duration(seconds: 20),
+        );
+    final chunks = <int>[];
+    await for (final chunk in response.timeout(
+      const Duration(seconds: 20),
+    )) {
+      chunks.addAll(chunk);
+      if (chunks.length > 20 * 1024 * 1024) break;
+    }
+    _saveResponseCookies(source, response);
+    var finalUrl = url;
+    if (response.redirects.isNotEmpty) {
+      finalUrl = _resolveUrl(url, response.redirects.last.location.toString());
+    }
+    if (response.statusCode >= 400) {
+      throw HttpException('HTTP ${response.statusCode}：$finalUrl');
+    }
+    final headerCharset = response.headers.contentType?.charset ?? '';
+    final text = _decodeBytes(
+      chunks,
+      optionCharset: charset,
+      headerCharset: headerCharset,
+    );
+    return _Fetched(text, finalUrl, response.statusCode);
+  }
+
+  Future<Map<String, String>> _sourceHeaders(BookSource source) async {
+    final header = source.header.trim();
+    if (header.isEmpty) return const {};
+    final cacheKey = '${source.id}|${source.updatedAt}';
+    final cached = _headerCache[cacheKey];
+    if (cached != null) return cached;
+    var text = header;
+    if (text.startsWith('@js:') || text.startsWith('<js>')) {
+      final ctx = _Ctx(source: source, baseUrl: source.url);
+      final code = text.startsWith('@js:')
+          ? text.substring(4)
+          : text.replaceFirst('<js>', '').replaceFirst('</js>', '');
+      text = await _runJsAsync(code, '', ctx);
+    }
+    final parsed = _looseJson(text);
+    final out = <String, String>{};
+    if (parsed is Map) {
+      parsed.forEach((k, v) => out['$k'] = '$v');
+    }
+    _headerCache[cacheKey] = out;
+    return out;
+  }
+
+  void _saveResponseCookies(BookSource source, HttpClientResponse response) {
+    try {
+      if (response.cookies.isEmpty) return;
+      final jar = _parseCookieString(store.getCookie(source.id));
+      var changed = false;
+      for (final cookie in response.cookies) {
+        final expired = cookie.expires != null &&
+            cookie.expires!.isBefore(DateTime.now());
+        if (expired || cookie.value.isEmpty) {
+          if (jar.remove(cookie.name) != null) changed = true;
+        } else if (jar[cookie.name] != cookie.value) {
+          jar[cookie.name] = cookie.value;
+          changed = true;
+        }
+      }
+      if (changed) {
+        store.setCookie(
+          source.id,
+          jar.entries.map((e) => '${e.key}=${e.value}').join('; '),
+        );
+      }
+    } catch (_) {}
+  }
+
+  static Map<String, String> _parseCookieString(String text) {
+    final out = <String, String>{};
+    for (final part in text.split(';')) {
+      final index = part.indexOf('=');
+      if (index <= 0) continue;
+      out[part.substring(0, index).trim()] =
+          part.substring(index + 1).trim();
+    }
+    return out;
+  }
+
+  static String _mergeCookies(String stored, String? explicit) {
+    final jar = _parseCookieString(stored);
+    if (explicit != null) jar.addAll(_parseCookieString(explicit));
+    return jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  static String? _headerValue(Map<String, String> headers, String name) {
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == name) return entry.value;
+    }
+    return null;
+  }
+
+  static void _removeHeader(Map<String, String> headers, String name) {
+    headers.removeWhere((key, _) => key.toLowerCase() == name);
+  }
+
+  /// 响应字节解码：选项 charset > 响应头 > meta > UTF-8 严格 >
+  /// GBK > latin1。GBK/GB2312/GB18030 用 fast_gbk（纯 Dart）；
+  /// GB18030 四字节生僻字可能解不出，不整页失败。
+  static String _decodeBytes(
+    List<int> bytes, {
+    String optionCharset = '',
+    String headerCharset = '',
+  }) {
+    var charset = optionCharset.trim().toLowerCase();
+    if (charset.isEmpty) charset = headerCharset.trim().toLowerCase();
+    if (charset.isEmpty && bytes.length > 16) {
+      final head = latin1.decode(
+        bytes.sublist(0, bytes.length > 4096 ? 4096 : bytes.length),
+      );
+      final match = RegExp(
+        r'''charset\s*=\s*["']?\s*([\w-]+)''',
+        caseSensitive: false,
+      ).firstMatch(head);
+      if (match != null) charset = match.group(1)!.toLowerCase();
+    }
+    charset = charset.replaceAll('"', '').replaceAll("'", '');
+    if (charset.contains('gb') || charset == 'x-gbk') {
+      try {
+        return gbk.decode(bytes);
+      } catch (_) {
+        return utf8.decode(bytes, allowMalformed: true);
+      }
+    }
+    if (charset.startsWith('utf-16') || charset == 'utf16') {
+      final little = !charset.contains('be');
+      final units = <int>[];
+      var start = 0;
+      if (bytes.length >= 2 &&
+          ((bytes[0] == 0xFF && bytes[1] == 0xFE) ||
+              (bytes[0] == 0xFE && bytes[1] == 0xFF))) {
+        start = 2;
+      }
+      for (var i = start; i + 1 < bytes.length; i += 2) {
+        units.add(little
+            ? bytes[i] | (bytes[i + 1] << 8)
+            : (bytes[i] << 8) | bytes[i + 1]);
+      }
+      return String.fromCharCodes(units);
+    }
+    if (charset.contains('8859') || charset.contains('latin')) {
+      return latin1.decode(bytes);
+    }
+    try {
+      return utf8.decode(bytes);
+    } catch (_) {}
+    try {
+      return gbk.decode(bytes);
+    } catch (_) {}
+    return latin1.decode(bytes);
+  }
+
+  /// 表单 body 编码：保留 = & 与已有 %XX，其余按 charset 字节百分号编码。
+  static String _encodeFormBody(String body, String charset) {
+    final useGbk = charset.contains('gb');
+    final buffer = StringBuffer();
+    for (var i = 0; i < body.length; i++) {
+      final char = body[i];
+      final code = char.codeUnitAt(0);
+      final unreserved = (code >= 0x41 && code <= 0x5A) ||
+          (code >= 0x61 && code <= 0x7A) ||
+          (code >= 0x30 && code <= 0x39) ||
+          char == '-' ||
+          char == '_' ||
+          char == '.' ||
+          char == '~' ||
+          char == '=' ||
+          char == '&';
+      if (unreserved) {
+        buffer.write(char);
+      } else if (char == '%' &&
+          i + 2 < body.length &&
+          RegExp(r'^[0-9A-Fa-f]{2}$').hasMatch(body.substring(i + 1, i + 3))) {
+        buffer.write(body.substring(i, i + 3));
+        i += 2;
+      } else if (char == ' ') {
+        buffer.write('+');
+      } else if (char == '+') {
+        buffer.write('%2B');
+      } else {
+        List<int> bytes;
+        try {
+          bytes = useGbk ? gbk.encode(char) : utf8.encode(char);
+        } catch (_) {
+          bytes = utf8.encode(char);
+        }
+        for (final byte in bytes) {
+          buffer.write('%${byte.toRadixString(16).toUpperCase().padLeft(2, '0')}');
+        }
+      }
+    }
+    return buffer.toString();
+  }
+
+  // ================= URL 规格 / 模板 =================
+
+  /// 拆 url,{options}：options 是 JSON 或单引号宽松写法。
+  static ({String url, Map<String, dynamic> options}) _parseUrlSpec(
+    String spec,
+  ) {
+    final candidates = <int>[];
+    var index = spec.indexOf(',{');
+    while (index >= 0) {
+      candidates.add(index);
+      index = spec.indexOf(',{', index + 1);
+    }
+    // 从最后一个候选往前试，options 在末尾的概率最高。
+    for (final candidate in candidates.reversed) {
+      final tail = spec.substring(candidate + 1).trim();
+      if (!tail.endsWith('}')) continue;
+      final parsed = _looseJson(tail);
+      if (parsed is Map) {
+        return (
+          url: spec.substring(0, candidate).trim(),
+          options: parsed.cast<String, dynamic>(),
+        );
+      }
+    }
+    return (url: spec.trim(), options: const <String, dynamic>{});
+  }
+
+  /// {{key}} / {{page}} / {{page-1}} / {{(page-1)*20}} 模板，
+  /// 以及 Legado 的 <1,2,3> 按页选值写法。
+  static String _applyTemplate(
+    String text,
+    String key,
+    int page, {
+    bool forUrl = true,
+    String charset = '',
+  }) {
+    var result = text.replaceAllMapped(
+      RegExp(r'<([^<>]+,[^<>]+)>'),
+      (match) {
+        final parts = match.group(1)!.split(',');
+        final index = page - 1;
+        if (index < 0) return parts.first.trim();
+        return parts[index >= parts.length ? parts.length - 1 : index]
+            .trim();
+      },
+    );
+    result = result.replaceAllMapped(
+      RegExp(r'\{\{(.*?)\}\}', dotAll: true),
+      (match) {
+        final expr = match.group(1)!.trim();
+        if (expr == 'key') {
+          if (!forUrl) return key;
+          if (charset.contains('gb')) {
+            try {
+              return gbk
+                  .encode(key)
+                  .map((b) =>
+                      '%${b.toRadixString(16).toUpperCase().padLeft(2, '0')}')
+                  .join();
+            } catch (_) {}
+          }
+          return Uri.encodeComponent(key);
+        }
+        if (expr == 'page') return '$page';
+        final arithmetic = _evalPageExpr(expr, page);
+        if (arithmetic != null) return '$arithmetic';
+        return '';
+      },
+    );
+    return result;
+  }
+
+  /// 简单整数四则表达式（只含 page 与数字、+-*/()），调度场算法。
+  static int? _evalPageExpr(String expr, int page) {
+    final substituted = expr.replaceAll('page', '$page');
+    if (!RegExp(r'^[\d\s+\-*/()]+$').hasMatch(substituted)) return null;
+    // 分词：一元负号转成 0-x。
+    final tokens = <String>[];
+    var i = 0;
+    var expectOperand = true;
+    while (i < substituted.length) {
+      final char = substituted[i];
+      if (char == ' ') {
+        i++;
+        continue;
+      }
+      if (char.codeUnitAt(0) >= 0x30 && char.codeUnitAt(0) <= 0x39) {
+        final start = i;
+        while (i < substituted.length &&
+            substituted[i].codeUnitAt(0) >= 0x30 &&
+            substituted[i].codeUnitAt(0) <= 0x39) {
+          i++;
+        }
+        tokens.add(substituted.substring(start, i));
+        expectOperand = false;
+        continue;
+      }
+      if (char == '-' && expectOperand) {
+        tokens.add('0');
+        tokens.add('-');
+        i++;
+        continue;
+      }
+      tokens.add(char);
+      expectOperand = char != ')';
+      i++;
+    }
+    int precedence(String op) => (op == '*' || op == '/') ? 2 : 1;
+    final output = <String>[];
+    final operators = <String>[];
+    for (final token in tokens) {
+      if (RegExp(r'^\d+$').hasMatch(token)) {
+        output.add(token);
+      } else if (token == '(') {
+        operators.add(token);
+      } else if (token == ')') {
+        while (operators.isNotEmpty && operators.last != '(') {
+          output.add(operators.removeLast());
+        }
+        if (operators.isEmpty) return null;
+        operators.removeLast();
+      } else {
+        while (operators.isNotEmpty &&
+            operators.last != '(' &&
+            precedence(operators.last) >= precedence(token)) {
+          output.add(operators.removeLast());
+        }
+        operators.add(token);
+      }
+    }
+    while (operators.isNotEmpty) {
+      final op = operators.removeLast();
+      if (op == '(') return null;
+      output.add(op);
+    }
+    final stack = <int>[];
+    for (final token in output) {
+      final number = int.tryParse(token);
+      if (number != null) {
+        stack.add(number);
+        continue;
+      }
+      if (stack.length < 2) return null;
+      final b = stack.removeLast();
+      final a = stack.removeLast();
+      switch (token) {
+        case '+':
+          stack.add(a + b);
+        case '-':
+          stack.add(a - b);
+        case '*':
+          stack.add(a * b);
+        case '/':
+          if (b == 0) return null;
+          stack.add(a ~/ b);
+        default:
+          return null;
+      }
+    }
+    return stack.length == 1 ? stack.first : null;
+  }
+
+  static Uri? _safeUri(String url) {
+    try {
+      return Uri.parse(url);
+    } catch (_) {}
+    try {
+      return Uri.parse(Uri.encodeFull(url));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 相对链接按 base 补全。
+  static String resolveUrl(String base, String url) => _resolveUrl(base, url);
+
+  static String _resolveUrl(String base, String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:')) {
+      return trimmed;
+    }
+    final baseUri = _safeUri(base);
+    if (baseUri == null) return trimmed;
+    var target = trimmed;
+    if (target.startsWith('//')) {
+      target = '${baseUri.scheme}:$target';
+    }
+    final targetUri = _safeUri(target);
+    if (targetUri == null) return trimmed;
+    try {
+      return baseUri.resolveUri(targetUri).toString();
+    } catch (_) {
+      return trimmed;
+    }
+  }
+
+  /// 宽松 JSON：容忍单引号字符串、无引号键、尾逗号。
+  static Object? _looseJson(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      return jsonDecode(trimmed);
+    } catch (_) {}
+    try {
+      return jsonDecode(_loosenJson(trimmed));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _loosenJson(String text) {
+    final buffer = StringBuffer();
+    var i = 0;
+    while (i < text.length) {
+      final char = text[i];
+      if (char == "'") {
+        // 单引号字符串 -> 双引号，内部双引号转义。
+        buffer.write('"');
+        i++;
+        while (i < text.length && text[i] != "'") {
+          if (text[i] == r'\' && i + 1 < text.length) {
+            final next = text[i + 1];
+            if (next == "'") {
+              buffer.write("'");
+            } else {
+              buffer.write(r'\');
+              buffer.write(next);
+            }
+            i += 2;
+          } else if (text[i] == '"') {
+            buffer.write(r'\"');
+            i++;
+          } else if (text[i] == '\n') {
+            buffer.write(r'\n');
+            i++;
+          } else {
+            buffer.write(text[i]);
+            i++;
+          }
+        }
+        buffer.write('"');
+        i++; // 跳过收尾单引号（若已到末尾则越界无害）
+      } else if (char == '"') {
+        // 双引号字符串原样复制。
+        buffer.write(char);
+        i++;
+        while (i < text.length && text[i] != '"') {
+          if (text[i] == r'\' && i + 1 < text.length) {
+            buffer.write(text[i]);
+            buffer.write(text[i + 1]);
+            i += 2;
+          } else {
+            buffer.write(text[i]);
+            i++;
+          }
+        }
+        if (i < text.length) {
+          buffer.write('"');
+          i++;
+        }
+      } else if (RegExp(r'[A-Za-z_$]').hasMatch(char)) {
+        final start = i;
+        while (i < text.length && RegExp(r'[\w$]').hasMatch(text[i])) {
+          i++;
+        }
+        final word = text.substring(start, i);
+        var j = i;
+        while (j < text.length && text[j] == ' ') {
+          j++;
+        }
+        if (j < text.length &&
+            text[j] == ':' &&
+            word != 'true' &&
+            word != 'false' &&
+            word != 'null') {
+          buffer.write('"$word"');
+        } else {
+          buffer.write(word);
+        }
+      } else if (char == ',') {
+        var j = i + 1;
+        while (j < text.length && ' \n\r\t'.contains(text[j])) {
+          j++;
+        }
+        if (j < text.length && (text[j] == '}' || text[j] == ']')) {
+          i++; // 尾逗号丢弃
+        } else {
+          buffer.write(char);
+          i++;
+        }
+      } else {
+        buffer.write(char);
+        i++;
+      }
+    }
+    return buffer.toString();
+  }
+
+  // ================= 规则引擎（公开入口） =================
+
+  /// 同步求值一条规则，返回字符串列表。
+  /// JS 规则若需要 java.ajax 等异步数据会抛可读错误，请用 [evalRuleAsync]。
+  List<String> evalRule(
+    String rule,
+    dynamic content, {
+    String baseUrl = '',
+    BookSource? source,
+    Map<String, String>? vars,
+    String key = '',
+    int page = 1,
+  }) {
+    final ctx = _Ctx(
+      source: source ??
+          const BookSource(id: '', name: '', url: ''),
+      baseUrl: baseUrl,
+      key: key,
+      page: page,
+      vars: vars ?? <String, String>{},
+    );
+    try {
+      final items = _evalItems(rule, content, ctx);
+      _applyPuts(ctx);
+      return [for (final item in items) _itemToString(item, ctx)];
+    } on _JsNeed catch (need) {
+      throw Exception(
+        '该规则的 JS 需要异步数据（${need.kind}），同步求值不支持',
+      );
+    }
+  }
+
+  String evalRuleFirst(
+    String rule,
+    dynamic content, {
+    String baseUrl = '',
+    BookSource? source,
+    Map<String, String>? vars,
+    String key = '',
+    int page = 1,
+  }) {
+    final values = evalRule(
+      rule,
+      content,
+      baseUrl: baseUrl,
+      source: source,
+      vars: vars,
+      key: key,
+      page: page,
+    );
+    return values.isEmpty ? '' : values.first;
+  }
+
+  /// 异步求值：JS 里 java.ajax/post/md5Encode/getString
+  /// 由 Dart 侧 fulfilling 后重跑，最多 10 轮。
+  Future<List<String>> evalRuleAsync(
+    String rule,
+    dynamic content, {
+    String baseUrl = '',
+    BookSource? source,
+    Map<String, String>? vars,
+    String key = '',
+    int page = 1,
+  }) async {
+    final ctx = _Ctx(
+      source: source ?? const BookSource(id: '', name: '', url: ''),
+      baseUrl: baseUrl,
+      key: key,
+      page: page,
+      vars: vars ?? <String, String>{},
+    );
+    final items = await _evalItemsAsync(rule, content, ctx);
+    return [for (final item in items) _itemToString(item, ctx)];
+  }
+
+  Future<List<dynamic>> _evalItemsAsync(
+    String rule,
+    dynamic content,
+    _Ctx ctx,
+  ) async {
+    for (var round = 0; round < 10; round++) {
+      try {
+        final items = _evalItems(rule, content, ctx);
+        _applyPuts(ctx);
+        return items;
+      } on _JsNeed catch (need) {
+        await _fulfill(need, ctx);
+      }
+    }
+    throw const FormatException('JS 规则异步数据轮次过多（java.ajax 循环？）');
+  }
+
+  Future<String> _evalFirstAsync(
+    String rule,
+    dynamic content,
+    _Ctx ctx,
+  ) async {
+    if (rule.trim().isEmpty) return '';
+    final items = await _evalItemsAsync(rule, content, ctx);
+    if (items.isEmpty) return '';
+    return _itemToString(items.first, ctx);
+  }
+
+  Future<void> _fulfill(_JsNeed need, _Ctx ctx) async {
+    switch (need.kind) {
+      case 'AJAX':
+        final fetched = await _fetchSpec(
+          ctx.source,
+          need.payload,
+          key: ctx.key,
+          page: ctx.page,
+          baseUrl: ctx.baseUrl,
+        );
+        ctx.ajaxCache[need.payload] = fetched.text;
+      case 'POST':
+        final decoded = _looseJson(need.payload);
+        var url = '';
+        var body = '';
+        if (decoded is Map) {
+          url = '${decoded['url'] ?? ''}';
+          body = '${decoded['body'] ?? ''}';
+        }
+        final fetched = await _fetchRaw(
+          ctx.source,
+          _resolveUrl(ctx.baseUrl.isEmpty ? ctx.source.url : ctx.baseUrl, url),
+          method: 'POST',
+          body: body,
+        );
+        ctx.ajaxCache['POST:$url\n$body'] = fetched.text;
+      case 'MD5':
+        ctx.md5Cache[need.payload] =
+            md5.convert(utf8.encode(need.payload)).toString();
+      case 'GETSTRING':
+        final value = await _evalFirstAsync(
+          need.payload,
+          ctx.currentContent,
+          ctx.fork(),
+        );
+        ctx.getStringCache[need.payload] = value;
+      default:
+        throw FormatException('不支持的 JS 能力：${need.kind}');
+    }
+  }
+
+  void _applyPuts(_Ctx ctx) {
+    if (ctx.pendingPuts.isEmpty || ctx.source.id.isEmpty) return;
+    ctx.pendingPuts.forEach((key, value) {
+      if (key == '__cookie') {
+        store.setCookie(
+          ctx.source.id,
+          _mergeCookies(store.getCookie(ctx.source.id), value),
+        );
+      } else {
+        store.setSourceVar(ctx.source.id, key, value);
+      }
+    });
+    ctx.pendingPuts.clear();
+  }
+
+  String _itemToString(dynamic item, _Ctx ctx) {
+    if (item == null) return '';
+    if (item is String) return item;
+    if (item is dom.Element) {
+      // 未指定 @text/@html 时：有子元素给 outerHtml（正文保段落），
+      // 纯文本元素给 text。字段层再做标签清理。
+      if (item.children.isNotEmpty) return item.outerHtml;
+      return item.text;
+    }
+    if (item is dom.Document) return item.documentElement?.outerHtml ?? '';
+    if (item is Map || item is List) return jsonEncode(item);
+    return '$item';
+  }
+
+  // ================= 规则引擎（同步核心） =================
+
+  List<dynamic> _evalItems(String rule, dynamic content, _Ctx ctx) {
+    var text = rule.trim();
+    if (text.isEmpty) return const [];
+    ctx.currentContent = content;
+
+    // @put:{...} 提取（可出现在规则任意位置，通常在末尾）。
+    text = _extractPut(text, content, ctx);
+    // @get:{key} 替换。
+    text = text.replaceAllMapped(
+      RegExp(r'@get:\{([^}]*)\}'),
+      (match) => ctx.vars[match.group(1)!.trim()] ?? '',
+    );
+    if (text.trim().isEmpty) return const [];
+
+    // || 或（取第一个非空）> && 与（拼接）> %% 交错。
+    final orParts = _splitTop(text, '||');
+    if (orParts.length > 1) {
+      for (final part in orParts) {
+        final values = _evalItems(part, content, ctx);
+        if (values.any((v) => _itemToString(v, ctx).trim().isNotEmpty)) {
+          return values;
+        }
+      }
+      return const [];
+    }
+    final andParts = _splitTop(text, '&&');
+    if (andParts.length > 1) {
+      return [
+        for (final part in andParts) ..._evalItems(part, content, ctx),
+      ];
+    }
+    final interleaveParts = _splitTop(text, '%%');
+    if (interleaveParts.length > 1) {
+      final lists = [
+        for (final part in interleaveParts) _evalItems(part, content, ctx),
+      ];
+      final out = <dynamic>[];
+      var index = 0;
+      var added = true;
+      while (added) {
+        added = false;
+        for (final list in lists) {
+          if (index < list.length) {
+            out.add(list[index]);
+            added = true;
+          }
+        }
+        index++;
+      }
+      return out;
+    }
+    return _evalSingle(text, content, ctx);
+  }
+
+  String _extractPut(String rule, dynamic content, _Ctx ctx) {
+    var text = rule;
+    while (true) {
+      final start = text.indexOf('@put:');
+      if (start < 0) return text;
+      final braceStart = text.indexOf('{', start);
+      if (braceStart < 0) return text;
+      var depth = 0;
+      var end = -1;
+      for (var i = braceStart; i < text.length; i++) {
+        if (text[i] == '{') depth++;
+        if (text[i] == '}') {
+          depth--;
+          if (depth == 0) {
+            end = i;
+            break;
+          }
+        }
+      }
+      if (end < 0) return text;
+      final parsed = _looseJson(text.substring(braceStart, end + 1));
+      if (parsed is Map) {
+        parsed.forEach((key, value) {
+          var stored = '$value';
+          // 值本身是规则时先求值（如 {"id": ".a@href"}）。
+          if (stored.startsWith('.') ||
+              stored.startsWith('@') ||
+              stored.startsWith(r'$') ||
+              stored.contains('@')) {
+            try {
+              final values = _evalItems(stored, content, ctx);
+              if (values.isNotEmpty) {
+                stored = _itemToString(values.first, ctx);
+              }
+            } catch (_) {}
+          }
+          ctx.vars['$key'] = stored;
+        });
+      }
+      text = (text.substring(0, start) + text.substring(end + 1)).trim();
+    }
+  }
+
+  /// 按分隔符切分，跳过引号/括号/<js>...</js>/@js: 之后的内容。
+  static List<String> _splitTop(String text, String separator) {
+    final parts = <String>[];
+    var depth = 0;
+    String? quote;
+    var start = 0;
+    var i = 0;
+    while (i < text.length) {
+      if (text.startsWith('<js>', i)) {
+        final end = text.indexOf('</js>', i);
+        i = end < 0 ? text.length : end + 5;
+        continue;
+      }
+      if (text.startsWith('@js:', i)) break;
+      final char = text[i];
+      if (quote != null) {
+        if (char == r'\') {
+          i += 2;
+          continue;
+        }
+        if (char == quote) quote = null;
+        i++;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(' || char == '{') {
+        depth++;
+      } else if (char == ']' || char == ')' || char == '}') {
+        if (depth > 0) depth--;
+      } else if (depth == 0 && text.startsWith(separator, i)) {
+        parts.add(text.substring(start, i).trim());
+        i += separator.length;
+        start = i;
+        continue;
+      }
+      i++;
+    }
+    parts.add(text.substring(start).trim());
+    return parts.where((part) => part.isNotEmpty).toList();
+  }
+
+  List<dynamic> _evalSingle(String rule, dynamic content, _Ctx ctx) {
+    var text = rule.trim();
+
+    // 前缀类型标记。
+    var forced = '';
+    for (final prefix in ['@css:', '@json:', '@xpath:', '@regex:']) {
+      if (text.startsWith(prefix)) {
+        forced = prefix;
+        text = text.substring(prefix.length).trim();
+        break;
+      }
+    }
+
+    // <js>...</js> / @js:... 段：前段规则求值后喂给 JS，
+    // JS 之后若还有 ##正则##替换 继续处理。
+    final jsSegment = _findJsSegment(text);
+    if (jsSegment != null) {
+      final before = text.substring(0, jsSegment.$1).trim();
+      final after = text.substring(jsSegment.$2).trim();
+      final dynamic input;
+      if (before.isEmpty) {
+        input = _jsInput(content, ctx);
+      } else {
+        final values = _evalItems(before, content, ctx);
+        input = values.isEmpty
+            ? ''
+            : values.length == 1
+                ? _jsInput(values.first, ctx)
+                : [for (final v in values) _itemToString(v, ctx)];
+      }
+      final output = _runJs(jsSegment.$3, input, ctx);
+      if (after.isEmpty) {
+        return output is List ? output : [output];
+      }
+      final base = output is List
+          ? [for (final v in output) '$v']
+          : ['$output'];
+      return _applyRuleSuffix(after, base, content, ctx);
+    }
+
+    // {{JS表达式}}（规则语境，非 URL 模板）。
+    if (text.contains('{{') && text.contains('}}')) {
+      final input = _jsInput(content, ctx);
+      final replaced = text.replaceAllMapped(
+        RegExp(r'\{\{(.*?)\}\}', dotAll: true),
+        (match) => '${_runJs(match.group(1)!.trim(), input, ctx)}',
+      );
+      if (replaced.trim() == text.trim()) return [replaced];
+      // 替换后若整体是新规则再求值一次；纯文本直接返回。
+      if (RegExp(r'^[\w.#\[@$/:]').hasMatch(replaced.trim()) &&
+          (replaced.contains('@') || replaced.startsWith(r'$'))) {
+        return _evalItems(replaced, content, ctx);
+      }
+      return [replaced];
+    }
+
+    // ##正则##替换## 后缀。
+    final hashIndex = _indexOfTopHash(text);
+    if (hashIndex > 0) {
+      final baseRule = text.substring(0, hashIndex).trim();
+      final suffix = text.substring(hashIndex);
+      final values = _evalItems(baseRule, content, ctx);
+      return _applyRuleSuffix(
+        suffix,
+        [for (final v in values) _itemToString(v, ctx)],
+        content,
+        ctx,
+      );
+    }
+    if (hashIndex == 0) {
+      // 以 ## 开头：对内容本身做正则替换。
+      return _applyRuleSuffix(
+        text,
+        [_itemToString(content, ctx)],
+        content,
+        ctx,
+      );
+    }
+
+    // :正则 规则（捕获组）。
+    if (forced == '@regex:' || text.startsWith(':')) {
+      final pattern = text.startsWith(':') ? text.substring(1) : text;
+      return _evalRegexRule(pattern, content, ctx);
+    }
+
+    // $1/$2 正则组引用（内容是正则匹配 Map 时）。
+    if (RegExp(r'^\$\d+$').hasMatch(text) && content is Map) {
+      final value = content[text];
+      return value == null ? const [] : [value];
+    }
+
+    // JSONPath。
+    if (forced == '@json:' ||
+        text.startsWith(r'$.') ||
+        text.startsWith(r'$[') ||
+        text.startsWith(r'$..') ||
+        text == r'$') {
+      return _evalJsonPath(text, content);
+    }
+    if ((content is Map || content is List) &&
+        !text.contains('@') &&
+        !text.contains(' ') &&
+        !text.startsWith('.') &&
+        !text.startsWith('#')) {
+      // JSON 内容上的裸字段路径，如 data.list / name。
+      final values = _evalJsonPath('\$.$text', content);
+      if (values.isNotEmpty) return values;
+    }
+
+    // XPath。
+    if (forced == '@xpath:' || text.startsWith('/')) {
+      return _evalXPath(text, content, ctx);
+    }
+
+    // 默认 CSS/JSoup 链式规则。
+    return _evalCssChain(text, content, ctx);
+  }
+
+  /// 找 <js>...</js> 或 @js: 段，返回 (段起始, 段结束, JS代码)。
+  static (int, int, String)? _findJsSegment(String text) {
+    final jsStart = text.indexOf('<js>');
+    if (jsStart >= 0) {
+      final jsEnd = text.indexOf('</js>', jsStart);
+      if (jsEnd >= 0) {
+        return (jsStart, jsEnd + 5, text.substring(jsStart + 4, jsEnd));
+      }
+    }
+    final atJs = text.indexOf('@js:');
+    if (atJs >= 0) {
+      return (atJs, text.length, text.substring(atJs + 4));
+    }
+    return null;
+  }
+
+  static int _indexOfTopHash(String text) {
+    var depth = 0;
+    String? quote;
+    for (var i = 0; i + 1 < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(') {
+        depth++;
+      } else if (char == ']' || char == ')') {
+        if (depth > 0) depth--;
+      } else if (depth == 0 && char == '#' && text[i + 1] == '#') {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /// ##pattern##replacement[##] 后缀（末尾 ## 表示只替换第一个），
+  /// 可连写多组。suffix 也可能是 @js:/<js> 之外的残余规则。
+  List<dynamic> _applyRuleSuffix(
+    String suffix,
+    List<String> values,
+    dynamic content,
+    _Ctx ctx,
+  ) {
+    var text = suffix.trim();
+    if (text.startsWith('@')) {
+      // 如 JS 之后跟 @text 之类，按规则对字符串内容再求值。
+      return [
+        for (final value in values) ..._evalItems(text, value, ctx),
+      ];
+    }
+    if (!text.startsWith('##')) {
+      return values;
+    }
+    text = text.substring(2);
+    final replaceFirstOnly = text.endsWith('##') && !text.endsWith('###');
+    // 切分 pattern/replacement 对（pattern 里不应含 ##）。
+    final parts = text.split('##');
+    var result = values;
+    for (var i = 0; i + 1 < parts.length; i += 2) {
+      final pattern = parts[i];
+      final replacement = parts[i + 1];
+      if (pattern.isEmpty) continue;
+      RegExp regex;
+      try {
+        regex = RegExp(pattern, multiLine: true, dotAll: true);
+      } catch (_) {
+        continue;
+      }
+      final isLastPair = i + 3 >= parts.length;
+      result = [
+        for (final value in result)
+          if (replaceFirstOnly && isLastPair)
+            value.replaceFirstMapped(
+              regex,
+              (match) => _expandReplacement(replacement, match),
+            )
+          else
+            value.replaceAllMapped(
+              regex,
+              (match) => _expandReplacement(replacement, match),
+            ),
+      ];
+    }
+    return result;
+  }
+
+  static String _expandReplacement(String replacement, Match match) {
+    final buffer = StringBuffer();
+    for (var i = 0; i < replacement.length; i++) {
+      final char = replacement[i];
+      if (char == r'$' && i + 1 < replacement.length) {
+        final next = replacement[i + 1];
+        if (next == r'$') {
+          buffer.write(r'$');
+          i++;
+          continue;
+        }
+        final group = int.tryParse(next);
+        if (group != null && group <= match.groupCount) {
+          buffer.write(match.group(group) ?? '');
+          i++;
+          continue;
+        }
+      }
+      buffer.write(char);
+    }
+    return buffer.toString();
+  }
+
+  /// :正则 规则：每个匹配返回 {'$0':整段,'$1':组1,...}，
+  /// 字段规则用 $1/$2 取组；单组时也可直接当字符串列表用。
+  List<dynamic> _evalRegexRule(String pattern, dynamic content, _Ctx ctx) {
+    final text = _itemToString(content, ctx);
+    RegExp regex;
+    try {
+      regex = RegExp(pattern, multiLine: true, dotAll: true);
+    } catch (e) {
+      throw FormatException('正则规则不合法：$e');
+    }
+    final out = <dynamic>[];
+    for (final match in regex.allMatches(text)) {
+      final groups = <String, String>{r'$0': match.group(0) ?? ''};
+      for (var i = 1; i <= match.groupCount; i++) {
+        groups['\$$i'] = match.group(i) ?? '';
+      }
+      out.add(groups);
+      if (out.length >= 500) break;
+    }
+    return out;
+  }
+
+  dynamic _jsInput(dynamic content, _Ctx ctx) {
+    if (content == null) return '';
+    if (content is String || content is num || content is bool) {
+      return content;
+    }
+    if (content is Map || content is List) return content;
+    return _itemToString(content, ctx);
+  }
+
+  // ================= CSS / JSoup 链式规则 =================
+
+  /// 链式：.class@tag.a@text / class.item.0@href / id.content@html。
+  /// 按 @ 分段（跳过括号/引号内），前段选元素，后段取属性或继续选。
+  List<dynamic> _evalCssChain(String rule, dynamic content, _Ctx ctx) {
+    final segments = _splitSegments(rule);
+    if (segments.isEmpty) return const [];
+    var current = <dynamic>[content];
+    for (final segment in segments) {
+      final next = <dynamic>[];
+      for (final item in current) {
+        next.addAll(_applySegment(segment, item, ctx));
+      }
+      current = next;
+      if (current.isEmpty) break;
+    }
+    return current;
+  }
+
+  static List<String> _splitSegments(String rule) {
+    final parts = <String>[];
+    var depth = 0;
+    String? quote;
+    var start = 0;
+    for (var i = 0; i < rule.length; i++) {
+      final char = rule[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(') {
+        depth++;
+      } else if (char == ']' || char == ')') {
+        if (depth > 0) depth--;
+      } else if (char == '@' && depth == 0) {
+        parts.add(rule.substring(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.add(rule.substring(start).trim());
+    return parts.where((part) => part.isNotEmpty).toList();
+  }
+
+  List<dynamic> _applySegment(String segment, dynamic item, _Ctx ctx) {
+    // 取值段。
+    switch (segment) {
+      case 'text':
+        return [_elementText(item)];
+      case 'ownText':
+        return [_ownText(item)];
+      case 'html':
+        return [_innerHtml(item)];
+      case 'outerHtml':
+      case 'all':
+        return [_itemToString(item, ctx)];
+      case 'children':
+        final element = _asElement(item);
+        return element == null ? const [] : element.children;
+    }
+    // 索引后缀 [0] [!0] [0:3] [-1] [0,2]（可连写）。
+    var selector = segment;
+    final indexSpecs = <String>[];
+    while (selector.endsWith(']')) {
+      final open = selector.lastIndexOf('[');
+      if (open < 0) break;
+      final inner = selector.substring(open + 1, selector.length - 1);
+      if (!RegExp(r'^!?-?\d+(:-?\d*)?(,-?\d+)*$').hasMatch(inner.trim())) {
+        break;
+      }
+      indexSpecs.insert(0, inner.trim());
+      selector = selector.substring(0, open).trim();
+    }
+    List<dynamic> results;
+    if (selector.isEmpty) {
+      results = [item];
+    } else if (_isAttrSegment(selector, item)) {
+      return [_attrValue(item, selector, ctx)];
+    } else {
+      results = _querySelector(item, selector);
+    }
+    for (final spec in indexSpecs) {
+      results = _applyIndexSpec(results, spec);
+    }
+    return results;
+  }
+
+  /// 裸属性名段：href/src/data-src 等（元素上确有该属性，
+  /// 或 href/src 即使缺失也按属性处理，避免误当标签名）。
+  bool _isAttrSegment(String selector, dynamic item) {
+    if (!RegExp(r'^[a-zA-Z][\w-]*$').hasMatch(selector)) return false;
+    if (selector == 'href' || selector == 'src') return true;
+    final element = _asElement(item);
+    if (element == null) return false;
+    return element.attributes.containsKey(selector);
+  }
+
+  String _attrValue(dynamic item, String attr, _Ctx ctx) {
+    final element = _asElement(item);
+    if (element == null) return '';
+    final value = element.attributes[attr] ?? '';
+    if ((attr == 'href' || attr == 'src') && value.isNotEmpty) {
+      return _resolveUrl(ctx.baseUrl, value);
+    }
+    return value;
+  }
+
+  static List<dynamic> _applyIndexSpec(List<dynamic> list, String spec) {
+    if (list.isEmpty) return list;
+    int normalize(int index) => index < 0 ? list.length + index : index;
+    if (spec.startsWith('!')) {
+      final excluded = <int>{};
+      for (final part in spec.substring(1).split(',')) {
+        final value = int.tryParse(part.trim());
+        if (value != null) excluded.add(normalize(value));
+      }
+      return [
+        for (var i = 0; i < list.length; i++)
+          if (!excluded.contains(i)) list[i],
+      ];
+    }
+    if (spec.contains(':')) {
+      final bounds = spec.split(':');
+      var start = int.tryParse(bounds[0].trim()) ?? 0;
+      var end = bounds.length > 1 && bounds[1].trim().isNotEmpty
+          ? int.tryParse(bounds[1].trim()) ?? list.length
+          : list.length;
+      start = normalize(start).clamp(0, list.length);
+      end = normalize(end).clamp(0, list.length);
+      if (end <= start) return const [];
+      return list.sublist(start, end);
+    }
+    final out = <dynamic>[];
+    for (final part in spec.split(',')) {
+      final value = int.tryParse(part.trim());
+      if (value == null) continue;
+      final index = normalize(value);
+      if (index >= 0 && index < list.length) out.add(list[index]);
+    }
+    return out;
+  }
+
+  /// 选择器翻译并查询：class.x / id.x / tag.x / text.x / 纯 CSS，
+  /// 尾部 .数字 为下标（class.item.0）。
+  List<dynamic> _querySelector(dynamic item, String rawSelector) {
+    var selector = rawSelector.trim();
+    int? trailingIndex;
+    final indexMatch = RegExp(r'\.(-?\d+)$').firstMatch(selector);
+    if (indexMatch != null &&
+        (selector.startsWith('class.') ||
+            selector.startsWith('tag.') ||
+            selector.startsWith('.') ||
+            selector.startsWith('#'))) {
+      trailingIndex = int.parse(indexMatch.group(1)!);
+      selector = selector.substring(0, indexMatch.start);
+    }
+
+    List<dom.Element> found;
+    if (selector.startsWith('text.')) {
+      final needle = selector.substring(5);
+      found = _allElements(item)
+          .where((element) => _ownText(element).contains(needle))
+          .toList();
+      // 只留最深层匹配，避免祖先元素一并命中。
+      found = found
+          .where((element) => !found.any(
+                (other) =>
+                    !identical(other, element) &&
+                    _isDescendant(other, element),
+              ))
+          .toList();
+    } else {
+      final css = _toCss(selector);
+      found = _queryCss(item, css, rawSelector);
+    }
+    if (trailingIndex != null) {
+      return _applyIndexSpec(found, '$trailingIndex');
+    }
+    return found;
+  }
+
+  static String _toCss(String selector) {
+    if (selector.startsWith('class.')) {
+      final rest = selector.substring(6);
+      return rest
+          .split('.')
+          .where((part) => part.isNotEmpty)
+          .map((part) => '.$part')
+          .join();
+    }
+    if (selector.startsWith('id.')) {
+      return '#${selector.substring(3)}';
+    }
+    if (selector.startsWith('tag.')) {
+      return selector.substring(4);
+    }
+    return selector;
+  }
+
+  List<dom.Element> _queryCss(dynamic item, String css, String raw) {
+    final root = _asNode(item);
+    if (root == null) return const [];
+    try {
+      final results = <dom.Element>[];
+      // JSoup 的 select 包含自身，html 包只查后代，手动补自身匹配。
+      if (root is dom.Element && _selfMatches(root, css)) {
+        results.add(root);
+      }
+      results.addAll(_queryAll(root, css));
+      return results;
+    } catch (_) {
+      throw FormatException('选择器不支持：$raw');
+    }
+  }
+
+  static bool _selfMatches(dom.Element element, String css) {
+    final simple = RegExp(r'^([a-zA-Z][\w-]*)?([.#][\w-]+)?$')
+        .firstMatch(css.trim());
+    if (simple == null) return false;
+    final tag = simple.group(1);
+    final qualifier = simple.group(2);
+    if (tag != null &&
+        (element.localName ?? '').toLowerCase() != tag.toLowerCase()) {
+      return false;
+    }
+    if (qualifier != null) {
+      if (qualifier.startsWith('.')) {
+        if (!element.classes.contains(qualifier.substring(1))) return false;
+      } else if (element.id != qualifier.substring(1)) {
+        return false;
+      }
+    }
+    return tag != null || qualifier != null;
+  }
+
+  static bool _isDescendant(dom.Element node, dom.Element ancestor) {
+    var current = node.parent;
+    while (current != null) {
+      if (identical(current, ancestor)) return true;
+      current = current.parent;
+    }
+    return false;
+  }
+
+  List<dom.Element> _allElements(dynamic item) {
+    final root = _asNode(item);
+    if (root == null) return const [];
+    return _queryAll(root, '*');
+  }
+
+  static List<dom.Element> _queryAll(dom.Node root, String css) {
+    if (root is dom.Element) return root.querySelectorAll(css);
+    if (root is dom.Document) return root.querySelectorAll(css);
+    return const [];
+  }
+
+  /// 内容归一为 DOM 节点：Element/Document 原样，
+  /// 字符串按 HTML 解析（JSON 字符串不走这里）。
+  dom.Node? _asNode(dynamic item) {
+    if (item is dom.Document) return item;
+    if (item is dom.Element) return item;
+    if (item is String) {
+      if (item.trim().isEmpty) return null;
+      return html_parser.parse(item);
+    }
+    return null;
+  }
+
+  dom.Element? _asElement(dynamic item) {
+    if (item is dom.Element) return item;
+    if (item is dom.Document) return item.body ?? item.documentElement;
+    if (item is String && item.contains('<')) {
+      final doc = html_parser.parse(item);
+      return doc.body;
+    }
+    return null;
+  }
+
+  String _elementText(dynamic item) {
+    if (item is String) return htmlToText(item);
+    final element = _asElement(item);
+    if (element == null) return _itemToString(item, _dummyCtx);
+    return element.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  String _ownText(dynamic item) {
+    final element = _asElement(item);
+    if (element == null) return '';
+    final buffer = StringBuffer();
+    for (final node in element.nodes) {
+      if (node is dom.Text) buffer.write(node.data);
+    }
+    return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  String _innerHtml(dynamic item) {
+    final element = _asElement(item);
+    if (element == null) return item is String ? item : '';
+    return element.innerHtml;
+  }
+
+  static final _Ctx _dummyCtx = _Ctx(
+    source: const BookSource(id: '', name: '', url: ''),
+  );
+
+  // ================= JSONPath =================
+
+  /// $.a.b[0].c / $..name / [*] / ['key'] / [-1] /
+  /// [?(@.x=='y')] 简单过滤。
+  List<dynamic> _evalJsonPath(String path, dynamic content) {
+    dynamic root = content;
+    if (root is String) {
+      root = _looseJson(root);
+      if (root == null) return const [];
+    }
+    var text = path.trim();
+    if (text == r'$') return [root];
+    if (!text.startsWith(r'$')) text = '\$.$text';
+    var current = <dynamic>[root];
+    var i = 1;
+    while (i < text.length) {
+      if (current.isEmpty) break;
+      if (text.startsWith('..', i)) {
+        i += 2;
+        if (i < text.length && text[i] == '*') {
+          i++;
+          current = [
+            for (final node in current) ..._descendantValues(node),
+          ];
+          continue;
+        }
+        final name = _readPathName(text, i);
+        i += name.length;
+        current = [
+          for (final node in current) ..._recursiveFind(node, name),
+        ];
+      } else if (text[i] == '.') {
+        i++;
+        if (i < text.length && text[i] == '*') {
+          i++;
+          current = [
+            for (final node in current) ..._childValues(node),
+          ];
+          continue;
+        }
+        final name = _readPathName(text, i);
+        if (name.isEmpty) break;
+        i += name.length;
+        current = [
+          for (final node in current)
+            if (node is Map && node[name] != null) node[name],
+        ];
+      } else if (text[i] == '[') {
+        final close = _matchingBracket(text, i);
+        if (close < 0) break;
+        final inner = text.substring(i + 1, close).trim();
+        i = close + 1;
+        current = _applyJsonBracket(current, inner);
+      } else {
+        break;
+      }
+    }
+    return current;
+  }
+
+  static String _readPathName(String text, int start) {
+    var i = start;
+    while (i < text.length && RegExp(r'[\w$-]').hasMatch(text[i])) {
+      i++;
+    }
+    return text.substring(start, i);
+  }
+
+  static int _matchingBracket(String text, int open) {
+    var depth = 0;
+    String? quote;
+    for (var i = open; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[') {
+        depth++;
+      } else if (char == ']') {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return -1;
+  }
+
+  List<dynamic> _applyJsonBracket(List<dynamic> current, String inner) {
+    if (inner == '*') {
+      return [for (final node in current) ..._childValues(node)];
+    }
+    final quoted = RegExp(r'''^["'](.*)["']$''').firstMatch(inner);
+    if (quoted != null) {
+      final name = quoted.group(1)!;
+      return [
+        for (final node in current)
+          if (node is Map && node[name] != null) node[name],
+      ];
+    }
+    if (inner.startsWith('?(') && inner.endsWith(')')) {
+      final condition = inner.substring(2, inner.length - 1).trim();
+      final match = RegExp(
+        r'''^@\.([\w$-]+)\s*(==|!=|contains)\s*["']?([^"']*)["']?$''',
+      ).firstMatch(condition);
+      if (match == null) return const [];
+      final field = match.group(1)!;
+      final op = match.group(2)!;
+      final expected = match.group(3)!;
+      final out = <dynamic>[];
+      for (final node in current) {
+        final candidates = node is List ? node : [node];
+        for (final candidate in candidates) {
+          if (candidate is! Map) continue;
+          final actual = '${candidate[field] ?? ''}';
+          final ok = switch (op) {
+            '==' => actual == expected,
+            '!=' => actual != expected,
+            _ => actual.contains(expected),
+          };
+          if (ok) out.add(candidate);
+        }
+      }
+      return out;
+    }
+    // 下标/切片/多选。
+    final out = <dynamic>[];
+    for (final node in current) {
+      if (node is List) {
+        out.addAll(_applyIndexSpec(node, inner));
+      } else if (inner == '0') {
+        out.add(node);
+      }
+    }
+    return out;
+  }
+
+  static List<dynamic> _childValues(dynamic node) {
+    if (node is Map) return node.values.toList();
+    if (node is List) return List<dynamic>.from(node);
+    return const [];
+  }
+
+  static List<dynamic> _descendantValues(dynamic node) {
+    final out = <dynamic>[];
+    void walk(dynamic value) {
+      for (final child in _childValues(value)) {
+        out.add(child);
+        walk(child);
+      }
+    }
+
+    walk(node);
+    return out;
+  }
+
+  static List<dynamic> _recursiveFind(dynamic node, String name) {
+    final out = <dynamic>[];
+    void walk(dynamic value) {
+      if (value is Map) {
+        if (value[name] != null) out.add(value[name]);
+        for (final child in value.values) {
+          walk(child);
+        }
+      } else if (value is List) {
+        for (final child in value) {
+          walk(child);
+        }
+      }
+    }
+
+    walk(node);
+    return out;
+  }
+
+  // ================= XPath（基础子集） =================
+
+  /// //tag[@attr='v']/text()、//tag[contains(@class,'x')]、
+  /// /html/body/div[1]/a/@href、.//tag、//tag[contains(text(),'x')]。
+  List<dynamic> _evalXPath(String path, dynamic content, _Ctx ctx) {
+    final root = _asNode(content);
+    if (root == null) return const [];
+    var text = path.trim();
+    var descendantFirst = false;
+    if (text.startsWith('.//')) {
+      descendantFirst = true;
+      text = text.substring(3);
+    } else if (text.startsWith('//')) {
+      descendantFirst = true;
+      text = text.substring(2);
+    } else if (text.startsWith('/')) {
+      text = text.substring(1);
+    } else if (text.startsWith('./')) {
+      text = text.substring(2);
+    }
+    final steps = _splitXPathSteps(text);
+    var current = <dom.Element>[
+      if (root is dom.Element) root,
+      if (root is dom.Document && root.documentElement != null)
+        root.documentElement!,
+    ];
+    var descendant = descendantFirst;
+    for (var s = 0; s < steps.length; s++) {
+      final step = steps[s];
+      if (step.isEmpty) {
+        descendant = true;
+        continue;
+      }
+      final isLast = s == steps.length - 1;
+      if (isLast && (step == 'text()' || step == 'node()')) {
+        return [for (final element in current) _elementText(element)];
+      }
+      if (isLast && step.startsWith('@')) {
+        final attr = step.substring(1);
+        return [for (final element in current) _attrValue(element, attr, ctx)];
+      }
+      // tag[predicate][predicate]
+      final bracket = step.indexOf('[');
+      final tag = (bracket < 0 ? step : step.substring(0, bracket)).trim();
+      final predicates = <String>[];
+      var rest = bracket < 0 ? '' : step.substring(bracket);
+      while (rest.startsWith('[')) {
+        final close = _matchingBracket(rest, 0);
+        if (close < 0) break;
+        predicates.add(rest.substring(1, close).trim());
+        rest = rest.substring(close + 1);
+      }
+      var matched = <dom.Element>[];
+      for (final element in current) {
+        final pool = descendant
+            ? element.querySelectorAll('*')
+            : element.children;
+        for (final candidate in pool) {
+          if (tag == '*' ||
+              (candidate.localName ?? '').toLowerCase() ==
+                  tag.toLowerCase()) {
+            matched.add(candidate);
+          }
+        }
+        // 后代模式下自身也可能匹配（//div 从根 div 开始时）。
+        if (descendant &&
+            (tag == '*' ||
+                (element.localName ?? '').toLowerCase() ==
+                    tag.toLowerCase())) {
+          if (!matched.contains(element)) matched.insert(0, element);
+        }
+      }
+      for (final predicate in predicates) {
+        matched = _applyXPathPredicate(matched, predicate);
+      }
+      current = matched;
+      descendant = false;
+      if (current.isEmpty) break;
+    }
+    return current;
+  }
+
+  static List<String> _splitXPathSteps(String text) {
+    final steps = <String>[];
+    var depth = 0;
+    String? quote;
+    var start = 0;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[') {
+        depth++;
+      } else if (char == ']') {
+        if (depth > 0) depth--;
+      } else if (char == '/' && depth == 0) {
+        steps.add(text.substring(start, i));
+        start = i + 1;
+      }
+    }
+    steps.add(text.substring(start));
+    return steps;
+  }
+
+  List<dom.Element> _applyXPathPredicate(
+    List<dom.Element> elements,
+    String predicate,
+  ) {
+    final attrEquals = RegExp(
+      r'''^@([\w-]+)\s*=\s*["']([^"']*)["']$''',
+    ).firstMatch(predicate);
+    if (attrEquals != null) {
+      return elements
+          .where((e) => e.attributes[attrEquals.group(1)] ==
+              attrEquals.group(2))
+          .toList();
+    }
+    final contains = RegExp(
+      r'''^contains\(\s*@([\w-]+)\s*,\s*["']([^"']*)["']\s*\)$''',
+    ).firstMatch(predicate);
+    if (contains != null) {
+      return elements
+          .where((e) => (e.attributes[contains.group(1)] ?? '')
+              .contains(contains.group(2)!))
+          .toList();
+    }
+    final containsText = RegExp(
+      r'''^contains\(\s*(?:text\(\)|\.)\s*,\s*["']([^"']*)["']\s*\)$''',
+    ).firstMatch(predicate);
+    if (containsText != null) {
+      return elements
+          .where((e) => e.text.contains(containsText.group(1)!))
+          .toList();
+    }
+    if (predicate == 'last()') {
+      return elements.isEmpty ? elements : [elements.last];
+    }
+    final position = int.tryParse(predicate);
+    if (position != null) {
+      // 简化：按当前结果集位置取（非严格的同父第 n 个）。
+      final index = position < 0 ? elements.length + position : position - 1;
+      return index >= 0 && index < elements.length
+          ? [elements[index]]
+          : const [];
+    }
+    final attrExists = RegExp(r'^@([\w-]+)$').firstMatch(predicate);
+    if (attrExists != null) {
+      return elements
+          .where((e) => e.attributes.containsKey(attrExists.group(1)))
+          .toList();
+    }
+    return elements;
+  }
+
+  // ================= JS 执行 =================
+
+  Future<String> _runJsAsync(String code, dynamic input, _Ctx ctx) async {
+    for (var round = 0; round < 10; round++) {
+      try {
+        final output = _runJs(code, input, ctx);
+        _applyPuts(ctx);
+        return output is List
+            ? output.map((v) => '$v').join('\n')
+            : '${output ?? ''}';
+      } on _JsNeed catch (need) {
+        await _fulfill(need, ctx);
+      }
+    }
+    throw const FormatException('JS 异步数据轮次过多');
+  }
+
+  /// 同步执行一段 JS（jsLib 先行）。缺异步数据时抛 [_JsNeed]。
+  dynamic _runJs(String code, dynamic input, _Ctx ctx) {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return input;
+    if (trimmed.contains('Packages.') ||
+        trimmed.contains('JavaImporter') ||
+        trimmed.contains('importPackage')) {
+      throw const FormatException('该书源 JS 使用了 Packages/Java 互操作，暂不支持');
+    }
+    // 表达式式优先（result.replace(...)），失败退语句式
+    // （var x=...; result=...）。顶层 return 直接用语句式。
+    final statementFirst = RegExp(
+      r'(^|[;\n}])\s*(return|var|let|const|if|for|while|function)\b',
+    ).hasMatch(trimmed);
+    final forms = statementFirst
+        ? const ['statement', 'expression']
+        : const ['expression', 'statement'];
+    Object? lastError;
+    for (final form in forms) {
+      try {
+        return _runJsOnce(trimmed, input, ctx, form);
+      } on _JsNeed {
+        rethrow;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw FormatException('JS 执行失败：$lastError');
+  }
+
+  dynamic _runJsOnce(String code, dynamic input, _Ctx ctx, String form) {
+    final runtime = getJavascriptRuntime();
+    try {
+      final shim = _jsShim(input, ctx);
+      var result = runtime.evaluate(shim);
+      _pumpJs(runtime);
+      if (result.isError) {
+        throw FormatException('JS 环境初始化失败：${result.stringResult}');
+      }
+      final jsLib = ctx.source.jsLib.trim();
+      if (jsLib.isNotEmpty) {
+        result = runtime.evaluate(jsLib);
+        _pumpJs(runtime);
+        final need = _readJsNeed(runtime);
+        if (need != null) throw need;
+        if (result.isError) {
+          throw FormatException('jsLib 执行失败：${result.stringResult}');
+        }
+      }
+      final wrapped = form == 'expression'
+          ? 'var __out = (function(){ return (\n$code\n); })();\n'
+              'JSON.stringify({out: __out === undefined ? null : __out, '
+              'puts: __puts, need: __needInfo});'
+          : 'var __out = (function(){\n$code\n; return result; })();\n'
+              'JSON.stringify({out: __out === undefined ? null : __out, '
+              'puts: __puts, need: __needInfo});';
+      result = runtime.evaluate(wrapped);
+      _pumpJs(runtime);
+      if (result.isError) {
+        final need = _readJsNeed(runtime);
+        if (need != null) throw need;
+        throw FormatException('${result.stringResult}');
+      }
+      final decoded = _looseJson(result.stringResult);
+      if (decoded is! Map) return result.stringResult;
+      final need = decoded['need'];
+      if (need is Map) {
+        throw _JsNeed('${need['kind']}', '${need['payload']}');
+      }
+      final puts = decoded['puts'];
+      if (puts is Map) {
+        puts.forEach((key, value) {
+          ctx.pendingPuts['$key'] = '${value ?? ''}';
+        });
+      }
+      return decoded['out'];
+    } finally {
+      try {
+        runtime.dispose();
+      } catch (_) {}
+    }
+  }
+
+  _JsNeed? _readJsNeed(JavascriptRuntime runtime) {
+    try {
+      final result = runtime.evaluate('JSON.stringify(__needInfo)');
+      final decoded = _looseJson(result.stringResult);
+      if (decoded is Map) {
+        return _JsNeed('${decoded['kind']}', '${decoded['payload']}');
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static void _pumpJs(JavascriptRuntime runtime) {
+    try {
+      for (var i = 0; i < 100; i++) {
+        if (runtime.executePendingJob() <= 0) break;
+      }
+    } catch (_) {}
+  }
+
+  String _jsShim(dynamic input, _Ctx ctx) {
+    final vars = <String, String>{
+      ...store.sourceVarsOf(ctx.source.id),
+      ...ctx.vars,
+    };
+    String json(Object? value) => jsonEncode(value);
+    return _jsShimTemplate
+        .replaceAll('__VARS_JSON__', json(vars))
+        .replaceAll('__AJAX_JSON__', json(ctx.ajaxCache))
+        .replaceAll('__MD5_JSON__', json(ctx.md5Cache))
+        .replaceAll('__GETSTRING_JSON__', json(ctx.getStringCache))
+        .replaceAll('__RESULT_JSON__', json(input))
+        .replaceAll('__BASEURL_JSON__', json(ctx.baseUrl))
+        .replaceAll('__KEY_JSON__', json(ctx.key))
+        .replaceAll('__PAGE__', '${ctx.page}')
+        .replaceAll('__BOOK_JSON__', json(ctx.bookMap))
+        .replaceAll('__CHAPTER_JSON__', json(ctx.chapterMap))
+        .replaceAll('__TITLE_JSON__', json(ctx.title))
+        .replaceAll('__SRCNAME_JSON__', json(ctx.source.name))
+        .replaceAll('__SRCURL_JSON__', json(ctx.source.url))
+        .replaceAll(
+          '__COOKIE_JSON__',
+          json(store.getCookie(ctx.source.id)),
+        );
+  }
+
+  static const String _jsShimTemplate = r'''
+var __puts = {};
+var __needInfo = null;
+var __vars = __VARS_JSON__;
+var __ajaxCache = __AJAX_JSON__;
+var __md5Cache = __MD5_JSON__;
+var __getStringCache = __GETSTRING_JSON__;
+var result = __RESULT_JSON__;
+var baseUrl = __BASEURL_JSON__;
+var key = __KEY_JSON__;
+var page = __PAGE__;
+var book = __BOOK_JSON__;
+var chapter = __CHAPTER_JSON__;
+var title = __TITLE_JSON__;
+function __need(kind, payload) {
+  if (!__needInfo) __needInfo = {kind: kind, payload: String(payload)};
+  return '';
+}
+var source = {
+  name: __SRCNAME_JSON__,
+  bookSourceName: __SRCNAME_JSON__,
+  bookSourceUrl: __SRCURL_JSON__,
+  key: __SRCURL_JSON__,
+  getVariable: function() { return __vars['variable'] || ''; },
+  putVariable: function(v) {
+    __puts['variable'] = String(v == null ? '' : v);
+    return v;
+  },
+  get: function(k) {
+    var v = __vars[String(k)];
+    return v == null ? '' : v;
+  },
+  put: function(k, v) {
+    __puts[String(k)] = String(v == null ? '' : v);
+    return v;
+  },
+  getKey: function() { return __SRCURL_JSON__; },
+  getTag: function() { return __SRCNAME_JSON__; }
+};
+var cookie = {
+  getCookie: function(url) { return __COOKIE_JSON__; },
+  setCookie: function(url, c) { __puts['__cookie'] = String(c || ''); }
+};
+var __B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function __utf8Bytes(s) {
+  var e = encodeURIComponent(String(s));
+  var out = [];
+  for (var i = 0; i < e.length; i++) {
+    if (e[i] === '%') {
+      out.push(parseInt(e.substr(i + 1, 2), 16));
+      i += 2;
+    } else {
+      out.push(e.charCodeAt(i));
+    }
+  }
+  return out;
+}
+function __b64enc(s) {
+  var b = __utf8Bytes(s);
+  var out = '';
+  for (var i = 0; i < b.length; i += 3) {
+    var n = b.length - i;
+    var v = (b[i] << 16) | ((n > 1 ? b[i + 1] : 0) << 8) | (n > 2 ? b[i + 2] : 0);
+    out += __B64[(v >> 18) & 63] + __B64[(v >> 12) & 63] +
+      (n > 1 ? __B64[(v >> 6) & 63] : '=') +
+      (n > 2 ? __B64[v & 63] : '=');
+  }
+  return out;
+}
+function __b64dec(s) {
+  s = String(s).replace(/[^A-Za-z0-9+/=]/g, '');
+  var bytes = [];
+  for (var i = 0; i < s.length; i += 4) {
+    var v = 0;
+    var pad = 0;
+    for (var j = 0; j < 4; j++) {
+      var c = s[i + j];
+      if (c === '=' || c == null) { pad++; v = v << 6; }
+      else { v = (v << 6) | __B64.indexOf(c); }
+    }
+    bytes.push((v >> 16) & 255);
+    if (pad < 2) bytes.push((v >> 8) & 255);
+    if (pad < 1) bytes.push(v & 255);
+  }
+  var e = '';
+  for (var k = 0; k < bytes.length; k++) {
+    var h = bytes[k].toString(16);
+    e += '%' + (h.length < 2 ? '0' : '') + h;
+  }
+  try { return decodeURIComponent(e); } catch (err) { return e; }
+}
+var java = {
+  ajax: function(url) {
+    url = String(url);
+    if (Object.prototype.hasOwnProperty.call(__ajaxCache, url)) {
+      return __ajaxCache[url];
+    }
+    return __need('AJAX', url);
+  },
+  get: function(url, headers) {
+    var body = java.ajax(String(url));
+    return {
+      body: function() { return body; },
+      headers: function() { return {}; },
+      code: function() { return 200; },
+      message: function() { return 'OK'; }
+    };
+  },
+  post: function(url, body, headers) {
+    url = String(url);
+    body = String(body == null ? '' : body);
+    var cacheKey = 'POST:' + url + '\n' + body;
+    if (Object.prototype.hasOwnProperty.call(__ajaxCache, cacheKey)) {
+      var text = __ajaxCache[cacheKey];
+      return {
+        body: function() { return text; },
+        headers: function() { return {}; },
+        code: function() { return 200; },
+        message: function() { return 'OK'; }
+      };
+    }
+    __need('POST', JSON.stringify({url: url, body: body}));
+    return {
+      body: function() { return ''; },
+      headers: function() { return {}; },
+      code: function() { return 0; },
+      message: function() { return ''; }
+    };
+  },
+  getCookie: function(url) { return __COOKIE_JSON__; },
+  md5Encode: function(s) {
+    s = String(s);
+    if (Object.prototype.hasOwnProperty.call(__md5Cache, s)) {
+      return __md5Cache[s];
+    }
+    return __need('MD5', s);
+  },
+  base64Encode: function(s) { return __b64enc(s); },
+  base64Decode: function(s) { return __b64dec(s); },
+  hexEncode: function(s) {
+    var b = __utf8Bytes(s);
+    var out = '';
+    for (var i = 0; i < b.length; i++) {
+      var h = b[i].toString(16);
+      out += (h.length < 2 ? '0' : '') + h;
+    }
+    return out;
+  },
+  getString: function(rule) {
+    rule = String(rule);
+    if (Object.prototype.hasOwnProperty.call(__getStringCache, rule)) {
+      return __getStringCache[rule];
+    }
+    return __need('GETSTRING', rule);
+  },
+  toast: function() {},
+  longToast: function() {},
+  log: function() {},
+  randomUUID: function() {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+      var r = Math.random() * 16 | 0;
+      var v = c === 'x' ? r : (r & 0x3 | 0x8);
+      return v.toString(16);
+    });
+  },
+  timeFormat: function(t) { return String(t); },
+  encodeURI: function(s) { return encodeURIComponent(String(s)); },
+  webView: function() { throw new Error('不支持 webView 规则'); },
+  startBrowser: function() { throw new Error('不支持 startBrowser'); }
+};
+var cache = {
+  get: function(k) { return source.get(k); },
+  put: function(k, v) { source.put(k, v); },
+  delete: function(k) { source.put(k, ''); }
+};
+''';
+
+  // ================= 发现 / 搜索 =================
+
+  /// 解析 exploreUrl 分类：多行 name::url / JSON 数组 [{title,url}]。
+  /// @js: 生成的分类返回空（v1 不执行）。
+  List<(String, String)> exploreCategories(BookSource source) {
+    final text = source.exploreUrl.trim();
+    if (text.isEmpty) return const [];
+    if (text.startsWith('@js:') || text.startsWith('<js>')) return const [];
+    if (text.startsWith('[')) {
+      final parsed = _looseJson(text);
+      if (parsed is List) {
+        return [
+          for (final item in parsed)
+            if (item is Map && '${item['url'] ?? ''}'.isNotEmpty)
+              (
+                '${item['title'] ?? item['name'] ?? '发现'}',
+                '${item['url']}',
+              ),
+        ];
+      }
+    }
+    final categories = <(String, String)>[];
+    for (final line in text.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      final separator = trimmed.indexOf('::');
+      if (separator > 0) {
+        categories.add((
+          trimmed.substring(0, separator).trim(),
+          trimmed.substring(separator + 2).trim(),
+        ));
+      } else {
+        categories.add(('发现', trimmed));
+      }
+    }
+    return categories;
+  }
+
+  Future<List<NovelBook>> explore(
+    BookSource source,
+    String url,
+    int page,
+  ) async {
+    final fetched = await _fetchSpec(source, url, page: page);
+    final rule =
+        source.ruleExplore.isEmpty ? source.ruleSearch : source.ruleExplore;
+    return _extractBooks(source, rule, fetched, key: '', page: page);
+  }
+
+  Future<List<NovelBook>> search(
+    BookSource source,
+    String key,
+    int page,
+  ) async {
+    if (source.searchUrl.trim().isEmpty) {
+      throw const FormatException('该书源没有搜索地址');
+    }
+    final fetched = await _fetchSpec(source, source.searchUrl, key: key, page: page);
+    final books = await _extractBooks(
+      source,
+      source.ruleSearch,
+      fetched,
+      key: key,
+      page: page,
+    );
+    if (books.isNotEmpty) return books;
+    // 搜索直接跳到详情页的情况：按详情规则提取单本。
+    if (source.ruleBookInfo.isNotEmpty) {
+      final probe = NovelBook.online(
+        source: source,
+        name: '',
+        bookUrl: fetched.finalUrl,
+      );
+      try {
+        final detailed = await _bookInfoFromPage(source, probe, fetched);
+        if (detailed.name.isNotEmpty) return [detailed];
+      } catch (_) {}
+    }
+    return books;
+  }
+
+  /// 全部已启用文本源并行搜索：单源超时 15 秒、失败跳过，
+  /// 按书名+作者去重（权重高者优先保留）。
+  Future<List<NovelBook>> searchAll(String key) async {
+    final candidates = store.sources
+        .where((source) =>
+            source.enabled &&
+            source.isText &&
+            source.searchUrl.trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) => b.weight.compareTo(a.weight));
+    final perSource = List<List<NovelBook>>.filled(
+      candidates.length,
+      const [],
+    );
+    const batchSize = 10;
+    for (var start = 0; start < candidates.length; start += batchSize) {
+      final end = start + batchSize > candidates.length
+          ? candidates.length
+          : start + batchSize;
+      await Future.wait([
+        for (var i = start; i < end; i++)
+          _searchOne(candidates[i], key).then((books) {
+            perSource[i] = books;
+          }),
+      ]);
+    }
+    final seen = <String>{};
+    final merged = <NovelBook>[];
+    for (final books in perSource) {
+      for (final book in books) {
+        final dedupeKey =
+            '${book.name.replaceAll(RegExp(r'\s+'), '')}|'
+            '${book.author.replaceAll(RegExp(r'\s+'), '')}';
+        if (seen.add(dedupeKey)) merged.add(book);
+      }
+    }
+    return merged;
+  }
+
+  Future<List<NovelBook>> _searchOne(BookSource source, String key) async {
+    try {
+      return await search(source, key, 1)
+          .timeout(const Duration(seconds: 15));
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<NovelBook>> _extractBooks(
+    BookSource source,
+    Map<String, String> rule,
+    _Fetched fetched, {
+    required String key,
+    required int page,
+  }) async {
+    var bookList = rule['bookList'] ?? rule['_raw'] ?? '';
+    if (bookList.trim().isEmpty) {
+      throw const FormatException('书源缺少 bookList 规则');
+    }
+    var reverse = false;
+    if (bookList.trimLeft().startsWith('-')) {
+      reverse = true;
+      bookList = bookList.trimLeft().substring(1);
+    }
+    final ctx = _Ctx(
+      source: source,
+      baseUrl: fetched.finalUrl,
+      key: key,
+      page: page,
+    );
+    var items = await _evalItemsAsync(bookList, fetched.text, ctx);
+    if (reverse) items = items.reversed.toList();
+    final books = <NovelBook>[];
+    for (final item in items.take(200)) {
+      final itemCtx = ctx.fork();
+      Future<String> field(String name) async {
+        final fieldRule = rule[name] ?? '';
+        if (fieldRule.trim().isEmpty) return '';
+        try {
+          return await _evalFirstAsync(fieldRule, item, itemCtx);
+        } catch (_) {
+          return '';
+        }
+      }
+
+      final name = _cleanField(await field('name'));
+      final bookUrl = _resolveUrl(
+        fetched.finalUrl,
+        (await field('bookUrl')).trim(),
+      );
+      if (name.isEmpty || bookUrl.isEmpty) continue;
+      books.add(NovelBook.online(
+        source: source,
+        name: name,
+        author: _cleanField(await field('author')),
+        cover: _resolveUrl(
+          fetched.finalUrl,
+          (await field('coverUrl')).trim(),
+        ),
+        intro: _cleanIntro(await field('intro')),
+        kind: _cleanField(await field('kind')),
+        lastChapter: _cleanField(await field('lastChapter')),
+        wordCount: _cleanField(await field('wordCount')),
+        bookUrl: bookUrl,
+        tocUrl: _resolveUrl(
+          fetched.finalUrl,
+          (await field('tocUrl')).trim(),
+        ),
+      ));
+    }
+    return books;
+  }
+
+  // ================= 详情 / 目录 / 正文 =================
+
+  BookSource _requireSource(NovelBook book) {
+    final source = store.sourceById(book.sourceId);
+    if (source == null) {
+      throw const FormatException('书源不存在（可能已被删除）');
+    }
+    return source;
+  }
+
+  Future<NovelBook> bookInfo(NovelBook book) async {
+    final source = _requireSource(book);
+    if (source.ruleBookInfo.isEmpty) return book;
+    final fetched = await _fetchSpec(
+      source,
+      book.bookUrl,
+      baseUrl: source.url,
+    );
+    return _bookInfoFromPage(source, book, fetched);
+  }
+
+  Future<NovelBook> _bookInfoFromPage(
+    BookSource source,
+    NovelBook book,
+    _Fetched fetched,
+  ) async {
+    final rule = source.ruleBookInfo;
+    final ctx = _Ctx(
+      source: source,
+      baseUrl: fetched.finalUrl,
+      bookMap: book.toJson(),
+    );
+    final init = rule['init'] ?? '';
+    if (init.trim().isNotEmpty) {
+      try {
+        await _evalItemsAsync(init, fetched.text, ctx);
+      } catch (_) {}
+    }
+    Future<String> field(String name) async {
+      final fieldRule = rule[name] ?? '';
+      if (fieldRule.trim().isEmpty) return '';
+      try {
+        return await _evalFirstAsync(fieldRule, fetched.text, ctx.fork());
+      } catch (_) {
+        return '';
+      }
+    }
+
+    String pick(String value, String fallback) =>
+        value.trim().isEmpty ? fallback : value;
+    final tocUrl = _resolveUrl(
+      fetched.finalUrl,
+      (await field('tocUrl')).trim(),
+    );
+    return book.copyWith(
+      name: pick(_cleanField(await field('name')), book.name),
+      author: pick(_cleanField(await field('author')), book.author),
+      intro: pick(_cleanIntro(await field('intro')), book.intro),
+      cover: pick(
+        _resolveUrl(fetched.finalUrl, (await field('coverUrl')).trim()),
+        book.cover,
+      ),
+      kind: pick(_cleanField(await field('kind')), book.kind),
+      lastChapter:
+          pick(_cleanField(await field('lastChapter')), book.lastChapter),
+      wordCount: pick(_cleanField(await field('wordCount')), book.wordCount),
+      tocUrl: tocUrl.isEmpty ? book.tocUrl : tocUrl,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Future<List<NovelChapterRef>> toc(NovelBook book) async {
+    final source = _requireSource(book);
+    final rule = source.ruleToc;
+    var chapterList = rule['chapterList'] ?? rule['_raw'] ?? '';
+    if (chapterList.trim().isEmpty) {
+      throw const FormatException('书源缺少 chapterList 规则');
+    }
+    var reverse = false;
+    if (chapterList.trimLeft().startsWith('-')) {
+      reverse = true;
+      chapterList = chapterList.trimLeft().substring(1);
+    }
+    var pageUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
+    final chapters = <NovelChapterRef>[];
+    final seenUrls = <String>{};
+    final visitedPages = <String>{};
+    for (var page = 0; page < 20; page++) {
+      if (pageUrl.isEmpty || !visitedPages.add(pageUrl)) break;
+      final fetched = await _fetchSpec(source, pageUrl, baseUrl: source.url);
+      final ctx = _Ctx(
+        source: source,
+        baseUrl: fetched.finalUrl,
+        bookMap: book.toJson(),
+      );
+      final preUpdateJs = rule['preUpdateJs'] ?? '';
+      if (preUpdateJs.trim().isNotEmpty) {
+        try {
+          await _evalItemsAsync(preUpdateJs, fetched.text, ctx);
+        } catch (_) {}
+      }
+      var items = await _evalItemsAsync(chapterList, fetched.text, ctx);
+      if (reverse) items = items.reversed.toList();
+      for (final item in items) {
+        final itemCtx = ctx.fork();
+        var title = '';
+        var url = '';
+        try {
+          title = _cleanField(
+            await _evalFirstAsync(rule['chapterName'] ?? '', item, itemCtx),
+          );
+        } catch (_) {}
+        try {
+          url = _resolveUrl(
+            fetched.finalUrl,
+            (await _evalFirstAsync(rule['chapterUrl'] ?? '', item, itemCtx))
+                .trim(),
+          );
+        } catch (_) {}
+        if (title.isEmpty) continue;
+        if (url.isEmpty) url = fetched.finalUrl;
+        if (seenUrls.add('$url|$title')) {
+          chapters.add(NovelChapterRef(title: title, url: url));
+        }
+      }
+      final nextRule = rule['nextTocUrl'] ?? '';
+      if (nextRule.trim().isEmpty) break;
+      var nextUrl = '';
+      try {
+        nextUrl = _resolveUrl(
+          fetched.finalUrl,
+          (await _evalFirstAsync(nextRule, fetched.text, ctx.fork())).trim(),
+        );
+      } catch (_) {}
+      if (nextUrl.isEmpty || visitedPages.contains(nextUrl)) break;
+      pageUrl = nextUrl;
+    }
+    if (chapters.isEmpty) {
+      throw const FormatException('目录为空（规则未匹配到章节）');
+    }
+    // 在书架上则顺带更新已知章节数/更新标记。
+    final shelved = store.bookById(book.id);
+    if (shelved != null) {
+      store.updateBook(shelved.copyWith(
+        knownChapterCount: chapters.length,
+        hasUpdate: shelved.knownChapterCount > 0 &&
+            chapters.length > shelved.knownChapterCount,
+        lastChapter: chapters.last.title,
+      ));
+    }
+    return chapters;
+  }
+
+  Future<String> content(NovelBook book, NovelChapterRef chapter) async {
+    final cached = await store.getCachedChapter(book.id, chapter.url);
+    if (cached != null) return cached;
+    final source = _requireSource(book);
+    final rule = source.ruleContent;
+    final contentRule = rule['content'] ?? rule['_raw'] ?? '';
+    if (contentRule.trim().isEmpty) {
+      throw const FormatException('书源缺少 content 规则');
+    }
+    var pageUrl = chapter.url;
+    final visited = <String>{};
+    final paragraphs = <String>[];
+    for (var page = 0; page < 10; page++) {
+      if (pageUrl.isEmpty || !visited.add(pageUrl)) break;
+      final fetched = await _fetchSpec(source, pageUrl, baseUrl: source.url);
+      final ctx = _Ctx(
+        source: source,
+        baseUrl: fetched.finalUrl,
+        bookMap: book.toJson(),
+        chapterMap: chapter.toJson(),
+        title: chapter.title,
+      );
+      final raw = await _evalFirstAsync(contentRule, fetched.text, ctx);
+      var text = htmlToText(raw, baseUrl: fetched.finalUrl);
+      final replaceRegex = rule['replaceRegex'] ?? '';
+      if (replaceRegex.contains('##')) {
+        final applied = _applyRuleSuffix(
+          replaceRegex.startsWith('##') ? replaceRegex : '##$replaceRegex',
+          [text],
+          fetched.text,
+          ctx,
+        );
+        if (applied.isNotEmpty) text = '${applied.first}';
+      }
+      if (text.trim().isNotEmpty) paragraphs.add(text.trim());
+      final nextRule = rule['nextContentUrl'] ?? '';
+      if (nextRule.trim().isEmpty) break;
+      var nextUrl = '';
+      try {
+        nextUrl = _resolveUrl(
+          fetched.finalUrl,
+          (await _evalFirstAsync(nextRule, fetched.text, ctx.fork())).trim(),
+        );
+      } catch (_) {}
+      if (nextUrl.isEmpty || visited.contains(nextUrl)) break;
+      pageUrl = nextUrl;
+    }
+    var result = paragraphs.join('\n\n').trim();
+    if (result.isEmpty) {
+      throw const FormatException('正文为空（规则未匹配到内容）');
+    }
+    result = store.applyPurify(result, book);
+    await store.cacheChapter(book.id, chapter.url, result);
+    return result;
+  }
+
+  // ================= 测试 / 测速 =================
+
+  /// 四步测试：搜索/详情/目录/正文，值是成功信息或错误字符串。
+  Future<Map<String, String>> testSource(BookSource source, String key) async {
+    final result = <String, String>{
+      '搜索': '未执行',
+      '详情': '未执行',
+      '目录': '未执行',
+      '正文': '未执行',
+    };
+    final keyword = key.trim().isEmpty ? '斗破' : key.trim();
+    NovelBook book;
+    try {
+      final books = await search(source, keyword, 1);
+      if (books.isEmpty) {
+        result['搜索'] = '失败：没有搜到书（规则未匹配或站点无结果）';
+        return result;
+      }
+      book = books.first;
+      result['搜索'] = '成功：${books.length} 本，首本《${book.name}》';
+    } catch (e) {
+      result['搜索'] = '失败：$e';
+      return result;
+    }
+    try {
+      book = await bookInfo(book);
+      result['详情'] =
+          '成功：《${book.name}》${book.author.isEmpty ? '' : ' / ${book.author}'}'
+          '${book.intro.isEmpty ? '（无简介）' : ''}';
+    } catch (e) {
+      result['详情'] = '失败：$e';
+    }
+    List<NovelChapterRef> chapters;
+    try {
+      chapters = await toc(book);
+      result['目录'] = '成功：${chapters.length} 章，首章「${chapters.first.title}」';
+    } catch (e) {
+      result['目录'] = '失败：$e';
+      return result;
+    }
+    try {
+      final text = await content(book, chapters.first);
+      final preview = text.replaceAll(RegExp(r'\s+'), ' ');
+      result['正文'] =
+          '成功：${text.length} 字，${preview.length > 40 ? preview.substring(0, 40) : preview}…';
+    } catch (e) {
+      result['正文'] = '失败：$e';
+    }
+    return result;
+  }
+
+  /// 请求书源首页测速，返回毫秒，失败 -1。
+  Future<int> ping(BookSource source) async {
+    final stopwatch = Stopwatch()..start();
+    try {
+      await _fetchRaw(source, _resolveUrl(source.url, source.url))
+          .timeout(const Duration(seconds: 15));
+      return stopwatch.elapsedMilliseconds;
+    } catch (_) {
+      return -1;
+    } finally {
+      stopwatch.stop();
+    }
+  }
+
+  // ================= 文本清理 =================
+
+  static String _cleanField(String value) {
+    var text = value;
+    if (text.contains('<')) text = htmlToText(text);
+    return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static String _cleanIntro(String value) {
+    var text = value;
+    if (text.contains('<')) text = htmlToText(text);
+    return text
+        .replaceAll(RegExp(r'[ \t]+'), ' ')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+  }
+
+  /// HTML 转纯文本段落：br/p/div 换行、去标签、实体解码、
+  /// 图片转 [图片：url]。纯文本输入只做实体解码与空白规整。
+  static String htmlToText(String input, {String baseUrl = ''}) {
+    if (!input.contains('<')) {
+      return _decodeEntities(input)
+          .replaceAll(RegExp(r'\r\n?'), '\n')
+          .trim();
+    }
+    final document = html_parser.parse(input);
+    final root = document.body ?? document.documentElement;
+    if (root == null) return '';
+    final buffer = StringBuffer();
+    void walk(dom.Node node) {
+      if (node is dom.Text) {
+        buffer.write(node.data);
+        return;
+      }
+      if (node is! dom.Element) return;
+      final tag = (node.localName ?? '').toLowerCase();
+      if (tag == 'script' || tag == 'style' || tag == 'noscript') return;
+      if (tag == 'br') {
+        buffer.write('\n');
+        return;
+      }
+      if (tag == 'img') {
+        final src = node.attributes['src'] ??
+            node.attributes['data-src'] ??
+            '';
+        if (src.isNotEmpty) {
+          buffer.write('\n[图片：${_resolveUrl(baseUrl, src)}]\n');
+        }
+        return;
+      }
+      final block = const {
+        'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'tr', 'blockquote', 'section', 'article', 'pre',
+      }.contains(tag);
+      if (block) buffer.write('\n');
+      for (final child in node.nodes) {
+        walk(child);
+      }
+      if (block) buffer.write('\n');
+    }
+
+    walk(root);
+    final lines = buffer
+        .toString()
+        .split('\n')
+        .map((line) => line.replaceAll(RegExp(r'[ \t ]+'), ' ').trim())
+        .toList();
+    final out = <String>[];
+    var blank = true;
+    for (final line in lines) {
+      if (line.isEmpty) {
+        if (!blank) out.add('');
+        blank = true;
+      } else {
+        out.add(line);
+        blank = false;
+      }
+    }
+    while (out.isNotEmpty && out.last.isEmpty) {
+      out.removeLast();
+    }
+    return out.join('\n').trim();
+  }
+
+  static String _decodeEntities(String text) {
+    var decoded = text
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'")
+        .replaceAll('&amp;', '&');
+    decoded = decoded.replaceAllMapped(
+      RegExp(r'&#(\d+);'),
+      (match) => String.fromCharCode(int.parse(match.group(1)!)),
+    );
+    decoded = decoded.replaceAllMapped(
+      RegExp(r'&#x([0-9a-fA-F]+);'),
+      (match) => String.fromCharCode(int.parse(match.group(1)!, radix: 16)),
+    );
+    return decoded;
+  }
+}
