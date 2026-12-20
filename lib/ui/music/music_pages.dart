@@ -16,6 +16,8 @@ import '../../music/music_store.dart';
 import '../../zh_script.dart';
 import 'music_app.dart';
 
+import 'music_player_page.dart' show showLyricSettingsSheet;
+
 export 'music_player_page.dart';
 
 Future<void> _play(
