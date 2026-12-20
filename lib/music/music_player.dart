@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as path;
 
@@ -23,10 +24,21 @@ class MusicPlayerController extends ChangeNotifier {
 
   // Android 五段均衡（音效预设/自定义）：必须在建播放器时挂进
   // AudioPipeline，事后加不生效。非 Android 平台自动忽略。
+  // 但个别 ROM（vivo 实测）均衡初始化会抛 PlatformException
+  // （Equalizer.getNumberOfBands null），连带 setUrl 失败、整首
+  // 播不了。所以均衡可摘：探测/播放时一失败就换无均衡的播放器
+  // 重试，音效面板显示不可用，绝不弹错、不挡播放。
   final AndroidEqualizer _equalizer = AndroidEqualizer();
-  late final AudioPlayer _player = AudioPlayer(
+  late AudioPlayer _player = AudioPlayer(
     audioPipeline: AudioPipeline(androidAudioEffects: [_equalizer]),
   );
+  bool _eqAttached = true;
+
+  /// 均衡是否可用（失败后置 false，音效面板据此显示不可用）。
+  bool eqAvailable = true;
+  Future<void>? _audioReady;
+  double _volume = 1.0;
+  final List<StreamSubscription<dynamic>> _playerSubs = [];
   _MusicAudioHandler? _handler;
   MusicStore? _store;
 
@@ -58,7 +70,7 @@ class MusicPlayerController extends ChangeNotifier {
 
   Future<void> ensureInit(MusicStore store) async {
     _store = store;
-    unawaited(_applyStoredAudio(store));
+    _audioReady ??= _applyStoredAudio(store);
     // 后台预热音源脚本运行时，点歌时直接取链。
     LxHost.instance.prewarm(store);
     if (_handler != null) return;
@@ -71,29 +83,78 @@ class MusicPlayerController extends ChangeNotifier {
         androidStopForegroundOnPause: true,
       ),
     );
-    _player.playerStateStream.listen((state) {
-      // 已出声就清解析态，底栏不再挂着「正在解析播放链接…」。
-      if (state.playing && resolving) resolving = false;
-      notifyListeners();
-      _handler?.syncState();
-      if (state.processingState == ProcessingState.completed) {
-        unawaited(_onCompleted());
-      }
-    });
-    _player.positionStream.listen((_) => _handler?.syncState());
+    _listenToPlayer();
   }
 
+  void _listenToPlayer() {
+    for (final sub in _playerSubs) {
+      unawaited(sub.cancel());
+    }
+    _playerSubs
+      ..clear()
+      ..add(
+        _player.playerStateStream.listen((state) {
+          // 已出声就清解析态，底栏不再挂着「正在解析播放链接…」。
+          if (state.playing && resolving) resolving = false;
+          notifyListeners();
+          _handler?.syncState();
+          if (state.processingState == ProcessingState.completed) {
+            unawaited(_onCompleted());
+          }
+        }),
+      )
+      ..add(_player.positionStream.listen((_) => _handler?.syncState()));
+  }
+
+  static bool _isEqualizerError(Object e) =>
+      '$e'.contains('Equalizer') || '$e'.contains('audiofx');
+
+  /// 摘掉均衡换一个干净播放器（保留音量/变速/变调设置）。
+  Future<void> _recreatePlayerWithoutEqualizer() async {
+    eqAvailable = false;
+    if (!_eqAttached) {
+      notifyListeners();
+      return;
+    }
+    _eqAttached = false;
+    final old = _player;
+    _player = AudioPlayer();
+    _listenToPlayer();
+    unawaited(old.dispose());
+    try {
+      await _player.setVolume(_volume);
+      final store = _store;
+      if (store != null) {
+        if (store.playSpeed != 1.0) await _player.setSpeed(store.playSpeed);
+        if (store.playPitch != 1.0) await _player.setPitch(store.playPitch);
+      }
+    } catch (_) {}
+    notifyListeners();
+  }
 
   Future<void> _applyStoredAudio(MusicStore store) async {
     try {
       if (store.playSpeed != 1.0) await _player.setSpeed(store.playSpeed);
       if (store.playPitch != 1.0) await _player.setPitch(store.playPitch);
     } catch (_) {}
+    if (!Platform.isAndroid) {
+      eqAvailable = false;
+      return;
+    }
+    // 先探测均衡能不能初始化：不能就立刻摘掉，免得第一首歌
+    // setUrl 时才爆 PlatformException 把播放拖垮。
+    try {
+      await _equalizer.parameters.timeout(const Duration(seconds: 3));
+    } catch (_) {
+      await _recreatePlayerWithoutEqualizer();
+      return;
+    }
     await applyEqualizer(store.eqGains, enabled: store.eqPreset != '原声');
   }
 
   Future<void> setVolume(double value) async {
-    await _player.setVolume(value.clamp(0, 1));
+    _volume = value.clamp(0, 1);
+    await _player.setVolume(_volume);
     notifyListeners();
   }
 
@@ -118,7 +179,7 @@ class MusicPlayerController extends ChangeNotifier {
     List<double> gains, {
     bool enabled = true,
   }) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid || !eqAvailable) return;
     try {
       await _equalizer.setEnabled(enabled);
       if (!enabled) return;
@@ -140,7 +201,9 @@ class MusicPlayerController extends ChangeNotifier {
         );
       }
     } catch (_) {
-      // 均衡不可用（模拟器/个别 ROM）时静默，不挡播放。
+      // 均衡不可用（模拟器/个别 ROM）时静默标记不可用，不挡播放。
+      eqAvailable = false;
+      notifyListeners();
     }
   }
 
@@ -174,7 +237,9 @@ class MusicPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 下一首播放：插到当前歌曲之后（已在队列则先移除）。
+  /// 下一首播放：真插队到当前歌曲之后（已在队列则先移除再插）。
+  /// 点的就是当前歌时插一份副本，本首播完再播一次——以前直接
+  /// return，点了跟没点一样（hao 实测没效果）。
   void playNext(MusicSong song) {
     if (queue.isEmpty) {
       queue = [song];
@@ -183,15 +248,16 @@ class MusicPlayerController extends ChangeNotifier {
       return;
     }
     final existing = queue.indexWhere((item) => item.id == song.id);
-    if (existing == index) return;
     final next = [...queue];
-    if (existing >= 0) {
+    if (existing >= 0 && existing != index) {
       next.removeAt(existing);
       if (existing < index) index--;
     }
     next.insert(index + 1, song);
     queue = next;
     notifyListeners();
+    final store = _store;
+    if (store != null) _prefetchNext(store);
   }
 
   /// 重新搜词后手动指定歌词文本。
@@ -230,24 +296,37 @@ class MusicPlayerController extends ChangeNotifier {
     notifyListeners();
     _handler?.syncMediaItem();
     try {
-      if (song.isLocal) {
-        await _player.setFilePath(song.localPath);
-      } else {
-        final url = await LxHost.instance.resolveMusicUrl(
+      // 等均衡探测完再播，避免探测失败换播放器时撞上正在 setUrl。
+      await _audioReady;
+      if (generation != _playGeneration) return;
+      String? url;
+      if (!song.isLocal) {
+        url = await LxHost.instance.resolveMusicUrl(
           store,
           song,
           store.quality,
         );
         if (generation != _playGeneration) return;
-        await _player.setUrl(
-          url,
-          headers: const {
-            'User-Agent':
-                'Mozilla/5.0 (Linux; Android 13; Mobile) '
-                'AppleWebKit/537.36 (KHTML, like Gecko) '
-                'Chrome/120.0 Mobile Safari/537.36',
-          },
-        );
+      }
+      Future<void> setSource() => song.isLocal
+          ? _player.setFilePath(song.localPath)
+          : _player.setUrl(
+              url!,
+              headers: const {
+                'User-Agent':
+                    'Mozilla/5.0 (Linux; Android 13; Mobile) '
+                    'AppleWebKit/537.36 (KHTML, like Gecko) '
+                    'Chrome/120.0 Mobile Safari/537.36',
+              },
+            );
+      try {
+        await setSource();
+      } catch (e) {
+        // 均衡在个别 ROM 上会拖垮 setUrl：摘掉均衡换播放器重试一次。
+        if (!_eqAttached || !_isEqualizerError(e)) rethrow;
+        await _recreatePlayerWithoutEqualizer();
+        if (generation != _playGeneration) return;
+        await setSource();
       }
       if (generation != _playGeneration) return;
       store.recordRecent(song);
@@ -262,7 +341,10 @@ class MusicPlayerController extends ChangeNotifier {
       unawaited(_loadLyric(song));
       _prefetchNext(store);
     } catch (e) {
-      if (generation == _playGeneration) error = '$e';
+      if (generation == _playGeneration) {
+        // 平台异常原文太吓人（底栏/播放页会直接显示），换人话。
+        error = e is PlatformException ? '播放失败，请重试' : '$e';
+      }
     } finally {
       if (generation == _playGeneration) resolving = false;
       notifyListeners();
