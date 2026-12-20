@@ -936,6 +936,8 @@ class _MusicCommentsPageState extends State<MusicCommentsPage> {
   Widget build(BuildContext context) {
     final song = widget.song;
     return Scaffold(
+      // body 延伸到毛玻璃迷你播放条下，内容透出来。
+      extendBody: true,
       appBar: AppBar(
         title: Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -1040,7 +1042,7 @@ class _MusicCommentsPageState extends State<MusicCommentsPage> {
                 : (_page?.comments.isEmpty ?? true)
                 ? Center(child: Text(zh('暂无评论')))
                 : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                     itemCount: _page!.comments.length,
                     itemBuilder: (context, index) {
                       final comment = _page!.comments[index];

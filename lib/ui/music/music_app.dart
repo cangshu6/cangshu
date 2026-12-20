@@ -1,5 +1,6 @@
 
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -157,6 +158,37 @@ Future<void> loadMusicFonts(MusicStore store) async {
   }
 }
 
+/// 底部播放器毛玻璃（hao 指定半透明）：背景色带透明度 +
+/// BackdropFilter 模糊，页面内容从栏下透出来；透明度压得
+/// 足够高，歌名/图标仍清晰。配合 Scaffold extendBody，
+/// body 延伸到栏下才有内容可透。
+Widget _frostedBar(
+  BuildContext context, {
+  required double radius,
+  required Widget child,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+      child: Container(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh.withValues(
+            alpha: dark ? 0.62 : 0.72,
+          ),
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(
+            color: scheme.onSurface.withValues(alpha: 0.08),
+          ),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
+
 /// 仓鼠音乐子软件：照慕夏音乐结构——首页 / 歌单 / 本地 / 我的，
 /// 底部迷你播放条。catalog 四平台直连，播放走用户导入的 LX 音源，
 /// 源与影视/漫画物理分开存（music/ 目录）。
@@ -255,6 +287,8 @@ class _MusicAppPageState extends State<MusicAppPage> {
               if (!didPop && _tab != 0) setState(() => _tab = 0);
             },
             child: Scaffold(
+            // body 延伸到一体式底栏下，毛玻璃栏才能透出内容。
+            extendBody: true,
             body: SafeArea(
               child: IndexedStack(
                 index: _tab,
@@ -276,7 +310,6 @@ class _MusicAppPageState extends State<MusicAppPage> {
               child: Container(
                 margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(28),
                   boxShadow: [
                     BoxShadow(
@@ -286,7 +319,11 @@ class _MusicAppPageState extends State<MusicAppPage> {
                     ),
                   ],
                 ),
-                child: Column(
+                // 半透明毛玻璃：背景由 _frostedBar 提供。
+                child: _frostedBar(
+                  context,
+                  radius: 28,
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     MiniPlayerBar(store: store, embedded: true),
@@ -312,6 +349,7 @@ class _MusicAppPageState extends State<MusicAppPage> {
                       ),
                     ),
                   ],
+                  ),
                 ),
               ),
             ),
@@ -380,8 +418,10 @@ class MiniPlayerBar extends StatelessWidget {
       listenable: Listenable.merge([player, store]),
       builder: (context, _) {
         final song = player.current;
+        // 背景交给毛玻璃层（内嵌时主页一体栏、浮动时下方
+        // _frostedBar），这里保持透明才能透出页面内容。
         final bar = Material(
-          color: embedded ? Colors.transparent : scheme.surfaceContainerHigh,
+          color: Colors.transparent,
           borderRadius: BorderRadius.circular(24),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -534,7 +574,7 @@ class MiniPlayerBar extends StatelessWidget {
                 ),
               ],
             ),
-            child: bar,
+            child: _frostedBar(context, radius: 24, child: bar),
           ),
         );
       },
@@ -626,7 +666,8 @@ class _MusicHomePageState extends State<MusicHomePage> {
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        // 底部留白让过一体式毛玻璃底栏，末尾内容不被遮住。
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 160),
         children: [
           Row(
             children: [

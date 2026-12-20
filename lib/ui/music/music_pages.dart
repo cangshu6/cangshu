@@ -497,6 +497,7 @@ class MusicSongListPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(
         title: Text(zh(title)),
         actions: [
@@ -531,7 +532,7 @@ class MusicSongListPage extends StatelessWidget {
       body: songs.isEmpty
           ? Center(child: Text(zh('还没有歌曲')))
           : ListView.builder(
-              padding: const EdgeInsets.only(bottom: 24),
+              padding: const EdgeInsets.only(bottom: 112),
               itemCount: songs.length,
               itemBuilder: (context, index) => MusicSongTile(
                 store: store,
@@ -791,6 +792,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
+      extendBody: true,
       body: SafeArea(
         child: Column(
           children: [
@@ -1011,7 +1013,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
     if (empty) return Center(child: Text(zh('没有搜到，换个关键词或平台试试')));
     return switch (_type) {
       1 => ListView.builder(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 112),
         itemCount: _albums.length,
         itemBuilder: (context, index) {
           final album = _albums[index];
@@ -1035,7 +1037,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
         },
       ),
       2 => ListView.builder(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 112),
         itemCount: _artists.length,
         itemBuilder: (context, index) {
           final artist = _artists[index];
@@ -1057,7 +1059,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
         },
       ),
       3 => ListView.builder(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 112),
         itemCount: _playlists.length,
         itemBuilder: (context, index) {
           final playlist = _playlists[index];
@@ -1077,7 +1079,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
         },
       ),
       4 => ListView.builder(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 112),
         itemCount: _mvs.length,
         itemBuilder: (context, index) {
           final mv = _mvs[index];
@@ -1100,7 +1102,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
         },
       ),
       _ => ListView.builder(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 112),
         itemCount: _songs.length,
         itemBuilder: (context, index) => MusicSongTile(
           store: widget.store,
@@ -1121,7 +1123,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
       builder: (context, _) {
         final history = widget.store.searchHistory;
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 112),
           children: [
             if (history.isNotEmpty) ...[
               Row(
@@ -1404,6 +1406,7 @@ class _MusicPlaylistSquarePageState extends State<MusicPlaylistSquarePage> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('歌单广场'))),
       body: Column(
         children: [
@@ -1533,7 +1536,7 @@ class _MusicPlaylistSquarePageState extends State<MusicPlaylistSquarePage> {
                       return false;
                     },
                     child: GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: 3,
@@ -1748,6 +1751,7 @@ class _MusicPlaylistDetailPageState extends State<MusicPlaylistDetailPage> {
     final favId = 'fav-playlist-${playlist.platform}-${playlist.id}';
     final visible = _visibleSongs;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(
         title: _searching
             ? TextField(
@@ -1798,7 +1802,7 @@ class _MusicPlaylistDetailPageState extends State<MusicPlaylistDetailPage> {
           : ListenableBuilder(
               listenable: widget.store,
               builder: (context, _) => ListView(
-                padding: const EdgeInsets.only(bottom: 24),
+                padding: const EdgeInsets.only(bottom: 112),
                 children: [
                   MusicDetailHeader(
                     title: playlist.name,
@@ -1917,6 +1921,7 @@ class _MusicRankPageState extends State<MusicRankPage> {
     final rank = widget.rank;
     final favId = 'fav-rank-${widget.platform}-${rank.id}';
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('榜单'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -1963,7 +1968,7 @@ class _MusicRankPageState extends State<MusicRankPage> {
           : ListenableBuilder(
               listenable: widget.store,
               builder: (context, _) => ListView(
-                padding: const EdgeInsets.only(bottom: 24),
+                padding: const EdgeInsets.only(bottom: 112),
                 children: [
                   MusicDetailHeader(
                     title: rank.name,
@@ -2028,6 +2033,7 @@ class MusicPlaylistsPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(
           // 页签页不是子页面：不自动生成返回箭头（否则 pop 回大厅），
           // 返回键由 MusicAppPage 的 PopScope 拦截回广场首页。
@@ -2078,6 +2084,8 @@ class MusicPlaylistsPage extends StatelessWidget {
                 ),
               )
             : ListView.builder(
+                // 页签页底部留白让过主页一体式毛玻璃底栏。
+                padding: const EdgeInsets.only(bottom: 160),
                 itemCount: store.playlists.length,
                 itemBuilder: (context, index) {
                   final playlist = store.playlists[index];
@@ -2310,6 +2318,7 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
   Widget build(BuildContext context) {
     final songs = _songs;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(
         automaticallyImplyLeading: false,
         title: Text(zh('本地音乐')),
@@ -2341,7 +2350,8 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
           : songs.isEmpty
           ? Center(child: Text(zh('没扫到本地歌曲（Music/Download 目录）')))
           : ListView.builder(
-              padding: const EdgeInsets.only(bottom: 24),
+              // 页签页底部留白让过主页一体式毛玻璃底栏。
+              padding: const EdgeInsets.only(bottom: 160),
               itemCount: songs.length,
               itemBuilder: (context, index) => MusicSongTile(
                 store: widget.store,
@@ -2366,12 +2376,14 @@ class MusicMinePage extends StatelessWidget {
       builder: (context, _) {
         final scheme = Theme.of(context).colorScheme;
         return Scaffold(
+          extendBody: true,
           appBar: AppBar(
             automaticallyImplyLeading: false,
             title: Text(zh('我的')),
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            // 页签页底部留白让过主页一体式毛玻璃底栏。
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 160),
             children: [
               Container(
                 padding: const EdgeInsets.all(18),
@@ -2505,26 +2517,6 @@ class MusicMinePage extends StatelessWidget {
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => const MusicGuidePage(),
-                        ),
-                      ),
-                    ),
-                    _mineTile(
-                      context,
-                      Icons.info_outline_rounded,
-                      '关于',
-                      onTap: () => showDialog<void>(
-                        context: context,
-                        builder: (context) => AlertDialog(
-                          title: Text(zh('仓鼠音乐')),
-                          content: Text(
-                            zh('空壳播放器 · 音源由你导入\n搜索/歌单/榜单走平台接口，播放链接由导入的 LX 音源实时解析。'),
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.of(context).pop(),
-                              child: Text(zh('关闭')),
-                            ),
-                          ],
                         ),
                       ),
                     ),
@@ -2747,9 +2739,10 @@ class MusicThemePage extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(title: Text(zh('主题'))),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             _mineLabel(context, '外观模式'),
             Card(
@@ -2967,9 +2960,10 @@ class MusicFontPage extends StatelessWidget {
       builder: (context, _) {
         final family = store.fontName.isEmpty ? null : store.fontName;
         return Scaffold(
+          extendBody: true,
           appBar: AppBar(title: Text(zh('字体'))),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
             children: [
               _mineLabel(context, '字体库'),
               Card(
@@ -3102,9 +3096,10 @@ class MusicDownloadSettingsPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(title: Text(zh('下载设置'))),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             _mineLabel(context, '下载路径'),
             Card(
@@ -3222,9 +3217,10 @@ class MusicLyricSettingsPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(title: Text(zh('歌词设置'))),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             Row(
               children: [
@@ -3357,9 +3353,10 @@ class MusicMoreSettingsPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([store, player]),
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(title: Text(zh('更多设置'))),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             _mineLabel(context, '播放'),
             Card(
@@ -3587,9 +3584,10 @@ class MusicGuidePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('使用引导'))),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
         children: [
           for (final (title, body) in [
             ('1. 导入音源', '仓鼠音乐是空壳播放器，不内置音源。在「我的 → 音源管理」用链接、文件或粘贴代码导入 LX Music 自定义音源脚本（.js），启用后才能解析播放链接。'),
@@ -3619,9 +3617,10 @@ class MusicSourcesPage extends StatelessWidget {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) => Scaffold(
+        extendBody: true,
         appBar: AppBar(title: Text(zh('音源管理'))),
         body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 112),
           children: [
             Row(
               children: [
@@ -3987,6 +3986,7 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
     final platform = _tabs[_tab].$1;
     final ranks = _cache[platform] ?? const <MusicRank>[];
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('热门榜单'))),
       body: Column(
         children: [
@@ -4053,7 +4053,7 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
                     ),
                   )
                 : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 112),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 3,
@@ -4277,6 +4277,7 @@ class _MusicArtistsPageState extends State<MusicArtistsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(
         title: Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -4316,7 +4317,7 @@ class _MusicArtistsPageState extends State<MusicArtistsPage> {
                       return false;
                     },
                     child: GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 112),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: 4,
@@ -4457,13 +4458,14 @@ class _MusicArtistPageState extends State<MusicArtistPage> {
   Widget build(BuildContext context) {
     final artist = _artist;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('歌手'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
           ? Center(child: Text(_error!))
           : ListView(
-              padding: const EdgeInsets.only(bottom: 24),
+              padding: const EdgeInsets.only(bottom: 112),
               children: [
                 MusicDetailHeader(
                   title: artist.name,
@@ -4646,13 +4648,14 @@ class _MusicAlbumPageState extends State<MusicAlbumPage> {
   Widget build(BuildContext context) {
     final album = widget.album;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: Text(zh('专辑'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
           ? Center(child: Text(_error!))
           : ListView(
-              padding: const EdgeInsets.only(bottom: 24),
+              padding: const EdgeInsets.only(bottom: 112),
               children: [
                 MusicDetailHeader(
                   title: album.name,
@@ -4874,6 +4877,7 @@ class _MusicMvPageState extends State<MusicMvPage> {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (context) => Scaffold(
+          extendBody: true,
           backgroundColor: Colors.black,
           body: Center(child: _videoArea(fullscreen: true)),
         ),
@@ -4890,6 +4894,7 @@ class _MusicMvPageState extends State<MusicMvPage> {
   Widget build(BuildContext context) {
     final mv = widget.mv;
     return Scaffold(
+      extendBody: true,
       appBar: AppBar(title: const Text('MV')),
       body: ListView(
         children: [
