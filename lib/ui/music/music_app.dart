@@ -245,7 +245,16 @@ class _MusicAppPageState extends State<MusicAppPage> {
         );
         return Theme(
           data: theme,
-          child: Scaffold(
+          // 返回逻辑（hao 指定）：歌单/本地/我的页签按返回键/手势
+          // 先回广场首页，只有在广场首页返回（或点左上小仓鼠）
+          // 才回大厅。推上去的子页面（详情/搜索/播放页等）是
+          // 独立路由，返回先 pop 子页面，不受这里影响。
+          child: PopScope(
+            canPop: _tab == 0,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop && _tab != 0) setState(() => _tab = 0);
+            },
+            child: Scaffold(
             body: SafeArea(
               child: IndexedStack(
                 index: _tab,
@@ -305,6 +314,7 @@ class _MusicAppPageState extends State<MusicAppPage> {
                   ],
                 ),
               ),
+            ),
             ),
           ),
         );

@@ -2029,6 +2029,9 @@ class MusicPlaylistsPage extends StatelessWidget {
       listenable: store,
       builder: (context, _) => Scaffold(
         appBar: AppBar(
+          // 页签页不是子页面：不自动生成返回箭头（否则 pop 回大厅），
+          // 返回键由 MusicAppPage 的 PopScope 拦截回广场首页。
+          automaticallyImplyLeading: false,
           title: Text(zh('歌单')),
           actions: [
             IconButton(
@@ -2308,6 +2311,7 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
     final songs = _songs;
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: false,
         title: Text(zh('本地音乐')),
         actions: [
           IconButton(
@@ -2362,7 +2366,10 @@ class MusicMinePage extends StatelessWidget {
       builder: (context, _) {
         final scheme = Theme.of(context).colorScheme;
         return Scaffold(
-          appBar: AppBar(title: Text(zh('我的'))),
+          appBar: AppBar(
+            automaticallyImplyLeading: false,
+            title: Text(zh('我的')),
+          ),
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
