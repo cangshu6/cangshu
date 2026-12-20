@@ -183,11 +183,13 @@ Widget _frostedBar(
   return ClipRRect(
     borderRadius: BorderRadius.circular(radius),
     child: BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
       child: Container(
         decoration: BoxDecoration(
+          // 广场一体栏与歌单页浮动条同一透明度，内容透出来；
+          // 之前 0.72 太实，看着像实色。
           color: scheme.surfaceContainerHigh.withValues(
-            alpha: dark ? 0.62 : 0.72,
+            alpha: dark ? 0.50 : 0.55,
           ),
           borderRadius: BorderRadius.circular(radius),
           border: Border.all(
@@ -300,7 +302,12 @@ class _MusicAppPageState extends State<MusicAppPage> {
             child: Scaffold(
             // body 延伸到一体式底栏下，毛玻璃栏才能透出内容。
             extendBody: true,
+            // bottom:false 关键：SafeArea 默认吃掉底栏高度，
+            // 内容到不了栏下，半透明也透不出东西（歌单子页
+            // 浮动条能透就是因为内容滚到条下）。各页签列表
+            // 已有 160 底部留白，末尾内容不会被栏遮住。
             body: SafeArea(
+              bottom: false,
               child: IndexedStack(
                 index: _tab,
                 children: [
@@ -378,31 +385,48 @@ class _MusicAppPageState extends State<MusicAppPage> {
     int index,
   ) {
     final selected = _tab == index;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
     final color = selected
-        ? Theme.of(context).colorScheme.onPrimaryContainer
-        : Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.75);
+        ? scheme.onPrimaryContainer
+        : scheme.onSurface.withValues(alpha: 0.75);
+    // 页签照影视页：选中白胶囊图标+文字（上下排），未选只图标。
     return InkWell(
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: BorderRadius.circular(999),
       onTap: () => setState(() => _tab = index),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        height: 52,
+        alignment: Alignment.center,
         decoration: BoxDecoration(
           color: selected
-              ? Theme.of(context).colorScheme.primaryContainer
+              ? (dark ? Colors.white.withValues(alpha: 0.18) : Colors.white)
               : Colors.transparent,
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(999),
+          border: selected
+              ? Border.all(
+                  color: scheme.primary.withValues(alpha: 0.25),
+                  width: 0.9,
+                )
+              : null,
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 22, color: color),
-            if (selected) ...[
-              const SizedBox(width: 6),
+            if (selected)
               Text(
                 zh(label),
-                style: TextStyle(color: color, fontWeight: FontWeight.w700),
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.2,
+                  color: color,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
-            ],
           ],
         ),
       ),
