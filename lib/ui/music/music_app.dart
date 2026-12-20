@@ -20,20 +20,91 @@ Map<String, String> musicImageHeaders(String url) => {
     'Referer': 'https://y.qq.com/',
 };
 
+/// 封面图候选链：网易 p*.music.126.net 在 hao 网络无 VPN 时
+/// 加载不出（云端实测 p1/p2/p3/p4 本身都 200，是本地网络问题）。
+/// 依次试原图 → p1/p2 互换域名 → wsrv.nl 图片代理，全部失败
+/// 才走 errorBuilder 占位。hao 说实在不行歌单保留占位即可。
+List<String> musicImageCandidates(String url) {
+  if (!url.contains('music.126.net')) return [url];
+  final swapped = url.contains('p1.music.126.net')
+      ? url.replaceFirst('p1.music.126.net', 'p2.music.126.net')
+      : url.replaceFirst(
+          RegExp(r'p\d\.music\.126\.net'),
+          'p1.music.126.net',
+        );
+  final noScheme = url.replaceFirst(RegExp(r'^https?://'), '');
+  return [
+    url,
+    if (swapped != url) swapped,
+    'https://wsrv.nl/?url=${Uri.encodeComponent(noScheme)}',
+  ];
+}
+
 Widget musicNetworkImage(
   String url, {
   double? width,
   double? height,
   BoxFit? fit,
   ImageErrorWidgetBuilder? errorBuilder,
-}) => Image.network(
+}) => _MusicNetworkImage(
   url,
   width: width,
   height: height,
   fit: fit,
-  headers: musicImageHeaders(url),
   errorBuilder: errorBuilder,
 );
+
+class _MusicNetworkImage extends StatefulWidget {
+  const _MusicNetworkImage(
+    this.url, {
+    this.width,
+    this.height,
+    this.fit,
+    this.errorBuilder,
+  });
+  final String url;
+  final double? width;
+  final double? height;
+  final BoxFit? fit;
+  final ImageErrorWidgetBuilder? errorBuilder;
+
+  @override
+  State<_MusicNetworkImage> createState() => _MusicNetworkImageState();
+}
+
+class _MusicNetworkImageState extends State<_MusicNetworkImage> {
+  var _attempt = 0;
+
+  @override
+  void didUpdateWidget(_MusicNetworkImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _attempt = 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final candidates = musicImageCandidates(widget.url);
+    final index = _attempt.clamp(0, candidates.length - 1);
+    return Image.network(
+      candidates[index],
+      width: widget.width,
+      height: widget.height,
+      fit: widget.fit,
+      headers: musicImageHeaders(candidates[index]),
+      errorBuilder: (context, error, stackTrace) {
+        if (_attempt < candidates.length - 1) {
+          // 下一帧换候选域名/代理重试。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _attempt++);
+          });
+          return SizedBox(width: widget.width, height: widget.height);
+        }
+        return widget.errorBuilder?.call(context, error, stackTrace) ??
+            SizedBox(width: widget.width, height: widget.height);
+      },
+    );
+  }
+}
 
 /// 平台色标（搜索页胶囊/结果行，照慕夏配色）。
 Color musicPlatformColor(String platform) => switch (platform) {

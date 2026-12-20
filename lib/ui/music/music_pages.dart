@@ -16,6 +16,8 @@ import '../../music/music_store.dart';
 import '../../zh_script.dart';
 import 'music_app.dart';
 
+export 'music_player_page.dart';
+
 Future<void> _play(
   BuildContext context,
   MusicStore store,
@@ -2576,7 +2578,7 @@ class MusicLyricSettingsPage extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Text(zh('对齐方式')),
-            for (final (value, label) in [('left', '左对齐'), ('center', '居中对齐')])
+            for (final (value, label) in [('left', '左对齐'), ('center', '中对齐'), ('right', '右对齐')])
               ListTile(
                 title: Text(zh(label)),
                 trailing: store.lyricAlign == value
@@ -2584,6 +2586,16 @@ class MusicLyricSettingsPage extends StatelessWidget {
                     : null,
                 onTap: () =>
                     store.updateSettings((s) => s.lyricAlign = value),
+              ),
+            Text(zh('高亮方式')),
+            for (final (value, label) in [('line', '整行高亮'), ('word', '逐字高亮')])
+              ListTile(
+                title: Text(zh(label)),
+                trailing: store.lyricHighlight == value
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () =>
+                    store.updateSettings((s) => s.lyricHighlight = value),
               ),
             SwitchListTile(
               title: Text(zh('显示翻译')),
@@ -2853,301 +2865,6 @@ class MusicSourcesPage extends StatelessWidget {
 }
 
 /// 全屏播放页：封面、歌词滚动、进度、控制、音质、队列、收藏、下载。
-class MusicPlayerPage extends StatelessWidget {
-  const MusicPlayerPage({super.key, required this.store});
-  final MusicStore store;
-
-  @override
-  Widget build(BuildContext context) {
-    final player = MusicPlayerController.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([player, store]),
-      builder: (context, _) {
-        final song = player.current;
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(song?.name ?? zh('仓鼠音乐')),
-            actions: [
-              if (song != null)
-                IconButton(
-                  icon: Icon(
-                    store.isFavorite(song.id)
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                  ),
-                  onPressed: () => store.toggleFavorite(song),
-                ),
-              if (song != null)
-                IconButton(
-                  icon: const Icon(Icons.download_rounded),
-                  onPressed: () async {
-                    final messenger = ScaffoldMessenger.of(context);
-                    try {
-                      final file = await player.download(song);
-                      messenger.showSnackBar(
-                        SnackBar(content: Text(zh('已下载到 ${file.path}'))),
-                      );
-                    } catch (error) {
-                      messenger.showSnackBar(
-                        SnackBar(content: Text('$error')),
-                      );
-                    }
-                  },
-                ),
-            ],
-          ),
-          body: song == null
-              ? Center(child: Text(zh('未播放')))
-              : Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Color.alphaBlend(
-                          Theme.of(context).colorScheme.primary.withValues(
-                            alpha:
-                                Theme.of(context).brightness ==
-                                    Brightness.dark
-                                ? 0.28
-                                : 0.16,
-                          ),
-                          Theme.of(context).colorScheme.surface,
-                        ),
-                        Theme.of(context).colorScheme.surface,
-                      ],
-                    ),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-                  child: Column(
-                    children: [
-                      Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.35),
-                              blurRadius: 28,
-                              offset: const Offset(0, 12),
-                            ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(24),
-                          child: song.coverUrl.isEmpty
-                            ? Container(
-                                width: 240,
-                                height: 240,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primaryContainer,
-                                child: const Icon(
-                                  Icons.music_note_rounded,
-                                  size: 96,
-                                ),
-                              )
-                              : musicNetworkImage(
-                                  song.coverUrl,
-                                  width: 240,
-                                  height: 240,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(
-                                    width: 240,
-                                    height: 240,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primaryContainer,
-                                    child: const Icon(
-                                      Icons.music_note_rounded,
-                                      size: 96,
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      Text(
-                        song.name,
-                        style: Theme.of(context).textTheme.headlineSmall,
-                        textAlign: TextAlign.center,
-                      ),
-                      Text(song.singer, textAlign: TextAlign.center),
-                      const SizedBox(height: 12),
-                      Expanded(child: _LyricView(store: store)),
-                      StreamBuilder<Duration>(
-                        stream: player.positionStream,
-                        builder: (context, snapshot) {
-                          final position = snapshot.data ?? Duration.zero;
-                          final total =
-                              player.duration ??
-                              Duration(seconds: song.durationSeconds);
-                          final max = total.inMilliseconds.toDouble();
-                          return Column(
-                            children: [
-                              Slider(
-                                value: max <= 0
-                                    ? 0
-                                    : position.inMilliseconds
-                                          .clamp(0, max.toInt())
-                                          .toDouble(),
-                                max: max <= 0 ? 1 : max,
-                                onChanged: (value) => player.seek(
-                                  Duration(milliseconds: value.toInt()),
-                                ),
-                              ),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(_format(position)),
-                                  Text(_format(total)),
-                                ],
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          IconButton(
-                            icon: Icon(switch (player.mode) {
-                              MusicPlayMode.loop => Icons.repeat_rounded,
-                              MusicPlayMode.shuffle => Icons.shuffle_rounded,
-                              MusicPlayMode.single =>
-                                Icons.repeat_one_rounded,
-                            }),
-                            onPressed: player.cycleMode,
-                          ),
-                          IconButton(
-                            iconSize: 40,
-                            icon: const Icon(Icons.skip_previous_rounded),
-                            onPressed: player.previous,
-                          ),
-                          IconButton(
-                            iconSize: 64,
-                            icon: player.resolving
-                                ? const CircularProgressIndicator()
-                                : Icon(
-                                    player.playing
-                                        ? Icons.pause_circle_filled_rounded
-                                        : Icons.play_circle_filled_rounded,
-                                  ),
-                            onPressed: player.toggle,
-                          ),
-                          IconButton(
-                            iconSize: 40,
-                            icon: const Icon(Icons.skip_next_rounded),
-                            onPressed: player.next,
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.queue_music_rounded),
-                            onPressed: () => showMusicQueue(context, store),
-                          ),
-                        ],
-                      ),
-                      TextButton(
-                        onPressed: () => _pickQuality(context),
-                        child: Text(
-                          zh('音质：${qualityLabel(store.quality)}'),
-                        ),
-                      ),
-                      if (player.error != null)
-                        Text(
-                          player.error!,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                    ],
-                    ),
-                  ),
-                ),
-        );
-      },
-    );
-  }
-
-  String _format(Duration duration) {
-    final minutes = duration.inMinutes;
-    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$seconds';
-  }
-
-  Future<void> _pickQuality(BuildContext context) async {
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(zh('播放音质')),
-        children: [
-          for (final quality in musicQualities)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop(quality),
-              child: Text(qualityLabel(quality)),
-            ),
-        ],
-      ),
-    );
-    if (picked != null) store.updateSettings((s) => s.quality = picked);
-  }
-}
-
-class _LyricView extends StatelessWidget {
-  const _LyricView({required this.store});
-  final MusicStore store;
-
-  @override
-  Widget build(BuildContext context) {
-    final player = MusicPlayerController.instance;
-    if (player.lyrics.isEmpty) {
-      return Center(child: Text(zh('暂无歌词')));
-    }
-    return StreamBuilder<Duration>(
-      stream: player.positionStream,
-      builder: (context, snapshot) {
-        final position = snapshot.data ?? Duration.zero;
-        var currentIndex = 0;
-        for (var i = 0; i < player.lyrics.length; i++) {
-          if (player.lyrics[i].time <= position) currentIndex = i;
-        }
-        final start = (currentIndex - 2).clamp(0, player.lyrics.length);
-        final end = (currentIndex + 4).clamp(0, player.lyrics.length);
-        return Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: store.lyricAlign == 'center'
-              ? CrossAxisAlignment.center
-              : CrossAxisAlignment.start,
-          children: [
-            for (var i = start; i < end; i++)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Text(
-                  player.lyrics[i].text,
-                  textAlign: store.lyricAlign == 'center'
-                      ? TextAlign.center
-                      : TextAlign.left,
-                  style: TextStyle(
-                    fontSize: i == currentIndex ? 20 : 15,
-                    fontWeight: i == currentIndex
-                        ? FontWeight.w700
-                        : FontWeight.normal,
-                    color: i == currentIndex
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withValues(alpha: 0.55),
-                  ),
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
-}
-
 /// 热门榜单页：网易榜 / 酷狗榜 / 酷我榜 / QQ榜 四页签，三列网格卡。
 class MusicRanksPage extends StatefulWidget {
   const MusicRanksPage({super.key, required this.store});
@@ -3523,25 +3240,6 @@ class _MusicArtistsPageState extends State<MusicArtistsPage> {
       ),
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-            child: Row(
-              children: [
-                for (final platform in const [('kg', '酷狗'), ('wy', '网易')])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(zh(platform.$2)),
-                      selected: _platform == platform.$1,
-                      onSelected: (_) {
-                        setState(() => _platform = platform.$1);
-                        _load(reset: true);
-                      },
-                    ),
-                  ),
-              ],
-            ),
-          ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -3608,21 +3306,26 @@ class ArtistAvatarCell extends StatelessWidget {
                 ),
               ],
             ),
-            child: CircleAvatar(
-              radius: 40,
-              backgroundColor: scheme.primaryContainer,
-              backgroundImage: artist.coverUrl.isEmpty
-                  ? null
-                  : NetworkImage(
-                    artist.coverUrl,
-                    headers: musicImageHeaders(artist.coverUrl),
-                  ),
-              onBackgroundImageError: artist.coverUrl.isEmpty
-                  ? null
-                  : (_, _) {},
+            child: ClipOval(
               child: artist.coverUrl.isEmpty
-                  ? const Icon(Icons.person_rounded, size: 36)
-                  : null,
+                  ? Container(
+                      width: 80,
+                      height: 80,
+                      color: scheme.primaryContainer,
+                      child: const Icon(Icons.person_rounded, size: 36),
+                    )
+                  : musicNetworkImage(
+                      artist.coverUrl,
+                      width: 80,
+                      height: 80,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 80,
+                        height: 80,
+                        color: scheme.primaryContainer,
+                        child: const Icon(Icons.person_rounded, size: 36),
+                      ),
+                    ),
             ),
           ),
           const SizedBox(height: 10),
