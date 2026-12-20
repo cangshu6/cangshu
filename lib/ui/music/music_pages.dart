@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -26,6 +27,359 @@ Future<void> _play(
   }
 }
 
+/// 详情页渐变头（照慕夏榜单详情）：封面取色渐变背景、大封面带
+/// 黑胶边与播放量角标、标题/平台/歌曲数/更新、简介展开、
+/// 播放全部大按钮 + 随机 + 收藏圆钮。榜单/歌单/专辑/歌手共用。
+class MusicDetailHeader extends StatefulWidget {
+  const MusicDetailHeader({
+    super.key,
+    required this.title,
+    required this.coverUrl,
+    required this.meta,
+    this.intro = '',
+    this.playCountText = '',
+    required this.onPlayAll,
+    required this.onShuffle,
+    this.favorite,
+    this.onToggleFavorite,
+    this.roundCover = false,
+  });
+
+  final String title;
+  final String coverUrl;
+
+  /// 平台 · N 首 · 更新频率 等一行小字。
+  final String meta;
+  final String intro;
+  final String playCountText;
+  final VoidCallback? onPlayAll;
+  final VoidCallback? onShuffle;
+
+  /// null = 不显示收藏钮。
+  final bool? favorite;
+  final VoidCallback? onToggleFavorite;
+  final bool roundCover;
+
+  @override
+  State<MusicDetailHeader> createState() => _MusicDetailHeaderState();
+}
+
+class _MusicDetailHeaderState extends State<MusicDetailHeader> {
+  Future<ColorScheme?>? _schemeFuture;
+  var _introExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadScheme();
+  }
+
+  @override
+  void didUpdateWidget(MusicDetailHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.coverUrl != widget.coverUrl) _loadScheme();
+  }
+
+  void _loadScheme() {
+    if (widget.coverUrl.isEmpty) {
+      _schemeFuture = Future.value(null);
+      return;
+    }
+    _schemeFuture = ColorScheme.fromImageProvider(
+      provider: NetworkImage(widget.coverUrl),
+      brightness: Brightness.dark,
+    ).then<ColorScheme?>((scheme) => scheme).catchError((_) => null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return FutureBuilder<ColorScheme?>(
+      future: _schemeFuture,
+      builder: (context, snapshot) {
+        final seed = snapshot.data?.primary ?? scheme.primary;
+        final top = Color.alphaBlend(
+          seed.withValues(alpha: dark ? 0.55 : 0.35),
+          scheme.surface,
+        );
+        return Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [top, scheme.surface],
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _cover(context),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            zh(widget.meta),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: scheme.onSurface.withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.intro.trim().isNotEmpty) ...[
+                const SizedBox(height: 14),
+                InkWell(
+                  onTap: () =>
+                      setState(() => _introExpanded = !_introExpanded),
+                  child: RichText(
+                    maxLines: _introExpanded ? null : 2,
+                    overflow: _introExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    text: TextSpan(
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: scheme.onSurface.withValues(alpha: 0.75),
+                      ),
+                      children: [
+                        TextSpan(text: widget.intro.trim()),
+                        TextSpan(
+                          text: zh(_introExpanded ? '  收起' : '  展开'),
+                          style: TextStyle(color: scheme.primary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(28),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onPressed: widget.onPlayAll,
+                      icon: const Icon(Icons.play_arrow_rounded, size: 26),
+                      label: Text(zh('播放全部')),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _circleButton(
+                    context,
+                    Icons.shuffle_rounded,
+                    widget.onShuffle,
+                  ),
+                  if (widget.favorite != null) ...[
+                    const SizedBox(width: 12),
+                    _circleButton(
+                      context,
+                      widget.favorite!
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      widget.onToggleFavorite,
+                      active: widget.favorite!,
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _circleButton(
+    BuildContext context,
+    IconData icon,
+    VoidCallback? onPressed, {
+    bool active = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: 52,
+      height: 52,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          padding: EdgeInsets.zero,
+          shape: const CircleBorder(),
+          side: BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.35),
+          ),
+          foregroundColor: active ? scheme.primary : scheme.onSurface,
+        ),
+        onPressed: onPressed,
+        child: Icon(icon, size: 24),
+      ),
+    );
+  }
+
+  Widget _cover(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const size = 136.0;
+    final radius = widget.roundCover ? size / 2 : 18.0;
+    final cover = ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: widget.coverUrl.isEmpty
+          ? Container(
+              width: size,
+              height: size,
+              color: scheme.primaryContainer,
+              child: Icon(
+                widget.roundCover
+                    ? Icons.person_rounded
+                    : Icons.queue_music_rounded,
+                size: 56,
+              ),
+            )
+          : Image.network(
+              widget.coverUrl,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                width: size,
+                height: size,
+                color: scheme.primaryContainer,
+                child: const Icon(Icons.queue_music_rounded, size: 56),
+              ),
+            ),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (!widget.roundCover)
+          Positioned(
+            right: -14,
+            top: 10,
+            child: Container(
+              width: size - 20,
+              height: size - 20,
+              decoration: const BoxDecoration(
+                color: Color(0xFF141414),
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: cover,
+        ),
+        if (widget.playCountText.isNotEmpty)
+          Positioned(
+            right: 8,
+            bottom: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                widget.playCountText,
+                style: const TextStyle(color: Colors.white, fontSize: 11),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 详情页歌曲列表小标题：「歌曲列表  N」。
+Widget musicSongListTitle(BuildContext context, int count) {
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        Text(
+          zh('歌曲列表'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          '$count',
+          style: TextStyle(
+            color: Theme.of(
+              context,
+            ).colorScheme.onSurface.withValues(alpha: 0.55),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 随机播放：切到随机模式并从随机一首开始。
+void playShuffled(
+  BuildContext context,
+  MusicStore store,
+  List<MusicSong> songs,
+) {
+  if (songs.isEmpty) return;
+  final player = MusicPlayerController.instance;
+  if (player.mode != MusicPlayMode.shuffle) {
+    player.mode = MusicPlayMode.shuffle;
+  }
+  _play(context, store, songs, Random().nextInt(songs.length));
+}
+
 /// 通用歌曲列表页（我喜欢/最近/下载）。
 class MusicSongListPage extends StatelessWidget {
   const MusicSongListPage({
@@ -46,6 +400,7 @@ class MusicSongListPage extends StatelessWidget {
       body: songs.isEmpty
           ? Center(child: Text(zh('还没有歌曲')))
           : ListView.builder(
+              padding: const EdgeInsets.only(bottom: 24),
               itemCount: songs.length,
               itemBuilder: (context, index) => MusicSongTile(
                 store: store,
@@ -177,7 +532,25 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
                       child: Text(_error!, textAlign: TextAlign.center),
                     ),
                   )
+                : _results.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.search_rounded,
+                          size: 56,
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onSurface.withValues(alpha: 0.35),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(zh('搜歌名或歌手，五平台聚合')),
+                      ],
+                    ),
+                  )
                 : ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 24),
                     itemCount: _results.length,
                     itemBuilder: (context, index) => MusicSongTile(
                       store: widget.store,
@@ -251,77 +624,80 @@ class _MusicPlaylistDetailPageState extends State<MusicPlaylistDetailPage> {
   @override
   Widget build(BuildContext context) {
     final playlist = widget.playlist;
+    final favId = 'fav-playlist-${playlist.platform}-${playlist.id}';
     return Scaffold(
-      appBar: AppBar(title: Text(playlist.name)),
+      appBar: AppBar(title: Text(zh('歌单'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-          ? Center(child: Text(_error!))
-          : ListView(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: playlist.coverUrl.isEmpty
-                            ? Container(
-                                width: 96,
-                                height: 96,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primaryContainer,
-                                child: const Icon(
-                                  Icons.queue_music_rounded,
-                                  size: 40,
-                                ),
-                              )
-                            : Image.network(
-                                playlist.coverUrl,
-                                width: 96,
-                                height: 96,
-                                fit: BoxFit.cover,
-                              ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              playlist.name,
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            Text(
-                              zh(
-                                '${platformName(playlist.platform)} · ${_songs.length} 首'
-                                '${playlist.playCount > 0 ? ' · ${playlist.playCountText} 播放' : ''}',
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                              onPressed: _songs.isEmpty
-                                  ? null
-                                  : () =>
-                                        _play(context, widget.store, _songs, 0),
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: Text(zh('播放全部')),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _load, child: Text(zh('重试'))),
+                  ],
                 ),
-                for (var i = 0; i < _songs.length; i++)
-                  MusicSongTile(
-                    store: widget.store,
-                    song: _songs[i],
-                    index: i,
-                    onTap: () => _play(context, widget.store, _songs, i),
+              ),
+            )
+          : ListenableBuilder(
+              listenable: widget.store,
+              builder: (context, _) => ListView(
+                padding: const EdgeInsets.only(bottom: 24),
+                children: [
+                  MusicDetailHeader(
+                    title: playlist.name,
+                    coverUrl: playlist.coverUrl,
+                    meta:
+                        '${platformName(playlist.platform)} · ${_songs.length} 首'
+                        '${playlist.playCount > 0 ? ' · ${playlist.playCountText} 播放' : ''}',
+                    intro: playlist.intro,
+                    playCountText: playlist.playCount > 0
+                        ? playlist.playCountText
+                        : '',
+                    onPlayAll: _songs.isEmpty
+                        ? null
+                        : () => _play(context, widget.store, _songs, 0),
+                    onShuffle: _songs.isEmpty
+                        ? null
+                        : () => playShuffled(context, widget.store, _songs),
+                    favorite: playlist.local
+                        ? null
+                        : widget.store.playlists.any((p) => p.id == favId),
+                    onToggleFavorite: playlist.local
+                        ? null
+                        : () {
+                            if (widget.store.playlists.any(
+                              (p) => p.id == favId,
+                            )) {
+                              widget.store.removePlaylist(favId);
+                            } else {
+                              widget.store.savePlaylist(
+                                MusicPlaylist(
+                                  id: favId,
+                                  name: playlist.name,
+                                  coverUrl: playlist.coverUrl,
+                                  songs: _songs,
+                                  local: true,
+                                  platform: playlist.platform,
+                                ),
+                              );
+                            }
+                          },
                   ),
-              ],
+                  musicSongListTitle(context, _songs.length),
+                  for (var i = 0; i < _songs.length; i++)
+                    MusicSongTile(
+                      store: widget.store,
+                      song: _songs[i],
+                      index: i,
+                      onTap: () => _play(context, widget.store, _songs, i),
+                    ),
+                ],
+              ),
             ),
       bottomNavigationBar: MiniPlayerBar(store: widget.store),
     );
@@ -374,19 +750,103 @@ class _MusicRankPageState extends State<MusicRankPage> {
 
   @override
   Widget build(BuildContext context) {
+    final rank = widget.rank;
+    final favId = 'fav-rank-${widget.platform}-${rank.id}';
     return Scaffold(
-      appBar: AppBar(title: Text(zh(widget.rank.name))),
+      appBar: AppBar(title: Text(zh('榜单'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-          ? Center(child: Text(_error!))
-          : ListView.builder(
-              itemCount: _songs.length,
-              itemBuilder: (context, index) => MusicSongTile(
-                store: widget.store,
-                song: _songs[index],
-                index: index,
-                onTap: () => _play(context, widget.store, _songs, index),
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () {
+                        setState(() {
+                          _loading = true;
+                          _error = null;
+                        });
+                        CatalogApi.instance
+                            .rankSongs(widget.platform, rank.id)
+                            .then((songs) {
+                              if (mounted) {
+                                setState(() {
+                                  _songs = songs;
+                                  _loading = false;
+                                });
+                              }
+                            })
+                            .catchError((Object error) {
+                              if (mounted) {
+                                setState(() {
+                                  _error = '$error';
+                                  _loading = false;
+                                });
+                              }
+                            });
+                      },
+                      child: Text(zh('重试')),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : ListenableBuilder(
+              listenable: widget.store,
+              builder: (context, _) => ListView(
+                padding: const EdgeInsets.only(bottom: 24),
+                children: [
+                  MusicDetailHeader(
+                    title: rank.name,
+                    coverUrl: rank.coverUrl,
+                    meta:
+                        '${platformName(widget.platform)} · '
+                        '${_songs.isNotEmpty ? _songs.length : rank.songCount} 首'
+                        '${rank.updateFrequency.isEmpty ? '' : ' · ${rank.updateFrequency}'}',
+                    intro: rank.intro,
+                    playCountText: rank.playCount > 0
+                        ? rank.playCountText
+                        : '',
+                    onPlayAll: _songs.isEmpty
+                        ? null
+                        : () => _play(context, widget.store, _songs, 0),
+                    onShuffle: _songs.isEmpty
+                        ? null
+                        : () => playShuffled(context, widget.store, _songs),
+                    favorite: widget.store.playlists.any(
+                      (p) => p.id == favId,
+                    ),
+                    onToggleFavorite: () {
+                      if (widget.store.playlists.any((p) => p.id == favId)) {
+                        widget.store.removePlaylist(favId);
+                      } else {
+                        widget.store.savePlaylist(
+                          MusicPlaylist(
+                            id: favId,
+                            name: rank.name,
+                            coverUrl: rank.coverUrl,
+                            songs: _songs,
+                            local: true,
+                            platform: widget.platform,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  musicSongListTitle(context, _songs.length),
+                  for (var i = 0; i < _songs.length; i++)
+                    MusicSongTile(
+                      store: widget.store,
+                      song: _songs[i],
+                      index: i,
+                      onTap: () => _play(context, widget.store, _songs, i),
+                    ),
+                ],
               ),
             ),
       bottomNavigationBar: MiniPlayerBar(store: widget.store),
@@ -456,11 +916,11 @@ class MusicPlaylistsPage extends StatelessWidget {
                   final playlist = store.playlists[index];
                   return ListTile(
                     leading: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(12),
                       child: playlist.coverUrl.isEmpty
                           ? Container(
-                              width: 48,
-                              height: 48,
+                              width: 52,
+                              height: 52,
                               color: Theme.of(
                                 context,
                               ).colorScheme.primaryContainer,
@@ -468,8 +928,8 @@ class MusicPlaylistsPage extends StatelessWidget {
                             )
                           : Image.network(
                               playlist.coverUrl,
-                              width: 48,
-                              height: 48,
+                              width: 52,
+                              height: 52,
                               fit: BoxFit.cover,
                             ),
                     ),
@@ -704,6 +1164,7 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
           : songs.isEmpty
           ? Center(child: Text(zh('没扫到本地歌曲（Music/Download 目录）')))
           : ListView.builder(
+              padding: const EdgeInsets.only(bottom: 24),
               itemCount: songs.length,
               itemBuilder: (context, index) => MusicSongTile(
                 store: widget.store,
@@ -727,7 +1188,7 @@ class MusicMinePage extends StatelessWidget {
       builder: (context, _) => Scaffold(
         appBar: AppBar(title: Text(zh('我的'))),
         body: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Card(
               child: ListTile(
@@ -904,7 +1365,7 @@ class MusicDownloadSettingsPage extends StatelessWidget {
       builder: (context, _) => Scaffold(
         appBar: AppBar(title: Text(zh('下载设置'))),
         body: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             ListTile(
               leading: const Icon(Icons.folder_rounded),
@@ -952,7 +1413,7 @@ class MusicLyricSettingsPage extends StatelessWidget {
       builder: (context, _) => Scaffold(
         appBar: AppBar(title: Text(zh('歌词设置'))),
         body: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Text(zh('对齐方式')),
             for (final (value, label) in [('left', '左对齐'), ('center', '居中对齐')])
@@ -991,7 +1452,7 @@ class MusicSourcesPage extends StatelessWidget {
       builder: (context, _) => Scaffold(
         appBar: AppBar(title: Text(zh('音源管理'))),
         body: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Row(
               children: [
@@ -1075,6 +1536,7 @@ class MusicSourcesPage extends StatelessWidget {
                               source.copyWith(enabled: value),
                             );
                             LxHost.instance.invalidate(source.id);
+                            if (value) LxHost.instance.prewarm(store);
                           },
                         ),
                         IconButton(
@@ -1108,7 +1570,7 @@ class MusicSourcesPage extends StatelessWidget {
   ) {
     return Card(
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 18),
@@ -1276,13 +1738,44 @@ class MusicPlayerPage extends StatelessWidget {
           ),
           body: song == null
               ? Center(child: Text(zh('未播放')))
-              : Padding(
-                  padding: const EdgeInsets.all(24),
+              : Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Color.alphaBlend(
+                          Theme.of(context).colorScheme.primary.withValues(
+                            alpha:
+                                Theme.of(context).brightness ==
+                                    Brightness.dark
+                                ? 0.28
+                                : 0.16,
+                          ),
+                          Theme.of(context).colorScheme.surface,
+                        ),
+                        Theme.of(context).colorScheme.surface,
+                      ],
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
                   child: Column(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(24),
-                        child: song.coverUrl.isEmpty
+                      Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(24),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.35),
+                              blurRadius: 28,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(24),
+                          child: song.coverUrl.isEmpty
                             ? Container(
                                 width: 240,
                                 height: 240,
@@ -1294,12 +1787,24 @@ class MusicPlayerPage extends StatelessWidget {
                                   size: 96,
                                 ),
                               )
-                            : Image.network(
-                                song.coverUrl,
-                                width: 240,
-                                height: 240,
-                                fit: BoxFit.cover,
-                              ),
+                              : Image.network(
+                                  song.coverUrl,
+                                  width: 240,
+                                  height: 240,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) => Container(
+                                    width: 240,
+                                    height: 240,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primaryContainer,
+                                    child: const Icon(
+                                      Icons.music_note_rounded,
+                                      size: 96,
+                                    ),
+                                  ),
+                                ),
+                        ),
                       ),
                       const SizedBox(height: 20),
                       Text(
@@ -1397,6 +1902,7 @@ class MusicPlayerPage extends StatelessWidget {
                           textAlign: TextAlign.center,
                         ),
                     ],
+                    ),
                   ),
                 ),
         );
@@ -1635,7 +2141,7 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
       if (rank.playCount > 0) '${rank.playCountText} 播放',
     ].join(' · ');
     return InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(18),
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => MusicRankPage(
@@ -1654,29 +2160,14 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
               fit: StackFit.expand,
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(18),
                   child: rank.coverUrl.isEmpty
-                      ? Container(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primaryContainer,
-                          child: const Icon(
-                            Icons.emoji_events_rounded,
-                            size: 40,
-                          ),
-                        )
+                      ? _rankCoverFallback(context, rank)
                       : Image.network(
                           rank.coverUrl,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
-                            child: const Icon(
-                              Icons.emoji_events_rounded,
-                              size: 40,
-                            ),
-                          ),
+                          errorBuilder: (_, _, _) =>
+                              _rankCoverFallback(context, rank),
                         ),
                 ),
                 if (rank.updateFrequency.isNotEmpty)
@@ -1694,14 +2185,27 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
                           color: Colors.black.withValues(alpha: 0.55),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Text(
-                          zh('🏆 ${rank.updateFrequency}'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.emoji_events_rounded,
+                              color: Colors.white,
+                              size: 12,
+                            ),
+                            const SizedBox(width: 3),
+                            Flexible(
+                              child: Text(
+                                zh(rank.updateFrequency),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -1736,6 +2240,34 @@ class _MusicRanksPageState extends State<MusicRanksPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+  /// 无封面榜单卡：色块渐变 + 榜名（照慕夏），颜色按榜名稳定取。
+  Widget _rankCoverFallback(BuildContext context, MusicRank rank) {
+    final hue = (rank.name.hashCode.abs() % 360).toDouble();
+    final base = HSLColor.fromAHSL(1, hue, 0.55, 0.45).toColor();
+    final deep = HSLColor.fromAHSL(1, (hue + 40) % 360, 0.6, 0.3).toColor();
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [base, deep],
+        ),
+      ),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(10),
+      child: Text(
+        rank.name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 17,
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }
@@ -1807,7 +2339,28 @@ class _MusicArtistsPageState extends State<MusicArtistsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(zh('歌手'))),
+      appBar: AppBar(
+        title: Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(zh('歌手')),
+            if (_artists.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(
+                zh('${_artists.length} 位'),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.normal,
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: 0.55),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
       body: Column(
         children: [
           Padding(
@@ -1844,13 +2397,13 @@ class _MusicArtistsPageState extends State<MusicArtistsPage> {
                       return false;
                     },
                     child: GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: 4,
-                            crossAxisSpacing: 12,
-                            mainAxisSpacing: 16,
-                            childAspectRatio: 0.72,
+                            crossAxisSpacing: 20,
+                            mainAxisSpacing: 24,
+                            childAspectRatio: 0.74,
                           ),
                       itemCount: _artists.length,
                       itemBuilder: (context, index) =>
@@ -1874,8 +2427,9 @@ class ArtistAvatarCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(20),
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => MusicArtistPage(store: store, artist: artist),
@@ -1883,22 +2437,38 @@ class ArtistAvatarCell extends StatelessWidget {
       ),
       child: Column(
         children: [
-          CircleAvatar(
-            radius: 36,
-            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-            backgroundImage: artist.coverUrl.isEmpty
-                ? null
-                : NetworkImage(artist.coverUrl),
-            child: artist.coverUrl.isEmpty
-                ? const Icon(Icons.person_rounded, size: 32)
-                : null,
+          Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  blurRadius: 12,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            ),
+            child: CircleAvatar(
+              radius: 40,
+              backgroundColor: scheme.primaryContainer,
+              backgroundImage: artist.coverUrl.isEmpty
+                  ? null
+                  : NetworkImage(artist.coverUrl),
+              onBackgroundImageError: artist.coverUrl.isEmpty
+                  ? null
+                  : (_, _) {},
+              child: artist.coverUrl.isEmpty
+                  ? const Icon(Icons.person_rounded, size: 36)
+                  : null,
+            ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           Text(
             artist.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
           ),
         ],
       ),
@@ -1955,7 +2525,7 @@ class _MusicArtistPageState extends State<MusicArtistPage> {
   Widget build(BuildContext context) {
     final artist = widget.artist;
     return Scaffold(
-      appBar: AppBar(title: Text(artist.name)),
+      appBar: AppBar(title: Text(zh('歌手'))),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
@@ -1963,60 +2533,20 @@ class _MusicArtistPageState extends State<MusicArtistPage> {
           : ListView(
               padding: const EdgeInsets.only(bottom: 24),
               children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 40,
-                        backgroundColor: Theme.of(
-                          context,
-                        ).colorScheme.primaryContainer,
-                        backgroundImage: artist.coverUrl.isEmpty
-                            ? null
-                            : NetworkImage(artist.coverUrl),
-                        child: artist.coverUrl.isEmpty
-                            ? const Icon(Icons.person_rounded, size: 36)
-                            : null,
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              artist.name,
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            Text(
-                              zh(
-                                '${platformName(artist.platform)} · 热门 ${_songs.length} 首',
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                              onPressed: _songs.isEmpty
-                                  ? null
-                                  : () =>
-                                        _play(context, widget.store, _songs, 0),
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: Text(zh('播放全部')),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                MusicDetailHeader(
+                  title: artist.name,
+                  coverUrl: artist.coverUrl,
+                  roundCover: true,
+                  meta:
+                      '${platformName(artist.platform)} · 热门 ${_songs.length} 首',
+                  onPlayAll: _songs.isEmpty
+                      ? null
+                      : () => _play(context, widget.store, _songs, 0),
+                  onShuffle: _songs.isEmpty
+                      ? null
+                      : () => playShuffled(context, widget.store, _songs),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text(
-                    zh('热门歌曲'),
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
+                musicSongListTitle(context, _songs.length),
                 for (var i = 0; i < _songs.length; i++)
                   MusicSongTile(
                     store: widget.store,
@@ -2026,27 +2556,28 @@ class _MusicArtistPageState extends State<MusicArtistPage> {
                   ),
                 if (_albums.isNotEmpty) ...[
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 12),
                     child: Text(
                       zh('专辑'),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
                   SizedBox(
-                    height: 170,
+                    height: 186,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
                       itemCount: _albums.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
+                      separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
                         final album = _albums[index];
                         return SizedBox(
-                          width: 120,
+                          width: 132,
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(18),
                             onTap: () => Navigator.of(context).push(
                               MaterialPageRoute<void>(
                                 builder: (_) => MusicAlbumPage(
@@ -2059,38 +2590,38 @@ class _MusicArtistPageState extends State<MusicArtistPage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
+                                  borderRadius: BorderRadius.circular(18),
                                   child: album.coverUrl.isEmpty
                                       ? Container(
-                                          width: 120,
-                                          height: 120,
+                                          width: 132,
+                                          height: 132,
                                           color: Theme.of(
                                             context,
                                           ).colorScheme.primaryContainer,
                                           child: const Icon(
                                             Icons.album_rounded,
-                                            size: 40,
+                                            size: 44,
                                           ),
                                         )
                                       : Image.network(
                                           album.coverUrl,
-                                          width: 120,
-                                          height: 120,
+                                          width: 132,
+                                          height: 132,
                                           fit: BoxFit.cover,
                                           errorBuilder: (_, _, _) => Container(
-                                            width: 120,
-                                            height: 120,
+                                            width: 132,
+                                            height: 132,
                                             color: Theme.of(
                                               context,
                                             ).colorScheme.primaryContainer,
                                             child: const Icon(
                                               Icons.album_rounded,
-                                              size: 40,
+                                              size: 44,
                                             ),
                                           ),
                                         ),
                                 ),
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 8),
                                 Text(
                                   album.name,
                                   maxLines: 2,
@@ -2160,57 +2691,21 @@ class _MusicAlbumPageState extends State<MusicAlbumPage> {
           : _error != null
           ? Center(child: Text(_error!))
           : ListView(
+              padding: const EdgeInsets.only(bottom: 24),
               children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: album.coverUrl.isEmpty
-                            ? Container(
-                                width: 96,
-                                height: 96,
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primaryContainer,
-                                child: const Icon(
-                                  Icons.album_rounded,
-                                  size: 40,
-                                ),
-                              )
-                            : Image.network(
-                                album.coverUrl,
-                                width: 96,
-                                height: 96,
-                                fit: BoxFit.cover,
-                              ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              album.name,
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                            Text(zh('${_songs.length} 首')),
-                            const SizedBox(height: 8),
-                            FilledButton.icon(
-                              onPressed: _songs.isEmpty
-                                  ? null
-                                  : () =>
-                                        _play(context, widget.store, _songs, 0),
-                              icon: const Icon(Icons.play_arrow_rounded),
-                              label: Text(zh('播放全部')),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                MusicDetailHeader(
+                  title: album.name,
+                  coverUrl: album.coverUrl,
+                  meta: '${platformName(album.platform)} · ${_songs.length} 首',
+                  intro: album.intro,
+                  onPlayAll: _songs.isEmpty
+                      ? null
+                      : () => _play(context, widget.store, _songs, 0),
+                  onShuffle: _songs.isEmpty
+                      ? null
+                      : () => playShuffled(context, widget.store, _songs),
                 ),
+                musicSongListTitle(context, _songs.length),
                 for (var i = 0; i < _songs.length; i++)
                   MusicSongTile(
                     store: widget.store,

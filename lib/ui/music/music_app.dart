@@ -43,11 +43,45 @@ class _MusicAppPageState extends State<MusicAppPage> {
         final dark = store.themeMode == 'dark' ||
             (store.themeMode == 'system' &&
                 MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+        final scheme = ColorScheme.fromSeed(
+          seedColor: const Color(0xFF2ECC9A),
+          brightness: dark ? Brightness.dark : Brightness.light,
+        );
         final theme = ThemeData(
           brightness: dark ? Brightness.dark : Brightness.light,
-          colorSchemeSeed: const Color(0xFF2ECC9A),
+          colorScheme: scheme,
           fontFamily: store.fontName.isEmpty ? null : store.fontName,
           useMaterial3: true,
+          scaffoldBackgroundColor: scheme.surface,
+          appBarTheme: AppBarTheme(
+            backgroundColor: scheme.surface,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            titleTextStyle: TextStyle(
+              color: scheme.onSurface,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          cardTheme: CardThemeData(
+            elevation: 0,
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            margin: EdgeInsets.zero,
+          ),
+          listTileTheme: const ListTileThemeData(
+            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(16)),
+            ),
+          ),
+          chipTheme: ChipThemeData(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+          ),
         );
         return Theme(
           data: theme,
@@ -158,25 +192,28 @@ class _MusicAppPageState extends State<MusicAppPage> {
 }
 
 /// 迷你播放条：切回大厅不断播（播放器单例），点开全屏播放页。
+///
+/// 子页面是浮动圆角条（照慕夏）：离屏幕底/边有边距、大圆角、
+/// 阴影，带封面/收藏/播放/队列/进度线，不再贴死底部。
+/// 主页一体式底栏内嵌时 [embedded]，不带自己的背景与边距。
 class MiniPlayerBar extends StatelessWidget {
   const MiniPlayerBar({super.key, required this.store, this.embedded = false});
 
   final MusicStore store;
-
-  /// 一体式底栏内嵌时不带自己的背景，底部带进度线。
   final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final player = MusicPlayerController.instance;
+    final scheme = Theme.of(context).colorScheme;
     return ListenableBuilder(
-      listenable: player,
+      listenable: Listenable.merge([player, store]),
       builder: (context, _) {
         final song = player.current;
-        return Material(
-          color: embedded
-              ? Colors.transparent
-              : Theme.of(context).colorScheme.surfaceContainerHigh,
+        final bar = Material(
+          color: embedded ? Colors.transparent : scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(24),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: song == null
                 ? null
@@ -186,83 +223,99 @@ class MiniPlayerBar extends StatelessWidget {
                     ),
                   ),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Row(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: song == null || song.coverUrl.isEmpty
-                        ? Container(
-                            width: 44,
-                            height: 44,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
-                            child: const Icon(Icons.music_note_rounded),
-                          )
-                        : Image.network(
-                            song.coverUrl,
-                            width: 44,
-                            height: 44,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Container(
-                              width: 44,
-                              height: 44,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.primaryContainer,
-                              child: const Icon(Icons.music_note_rounded),
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: song == null || song.coverUrl.isEmpty
+                            ? Container(
+                                width: 48,
+                                height: 48,
+                                color: scheme.primaryContainer,
+                                child: const Icon(Icons.music_note_rounded),
+                              )
+                            : Image.network(
+                                song.coverUrl,
+                                width: 48,
+                                height: 48,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => Container(
+                                  width: 48,
+                                  height: 48,
+                                  color: scheme.primaryContainer,
+                                  child: const Icon(Icons.music_note_rounded),
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              song?.name ?? zh('仓鼠音乐'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          song?.name ?? zh('仓鼠音乐'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                            const SizedBox(height: 2),
+                            Text(
+                              player.resolving
+                                  ? zh('正在解析播放链接…')
+                                  : (player.error ??
+                                        song?.singer ??
+                                        zh('未播放')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: player.error != null
+                                    ? scheme.error
+                                    : scheme.onSurface.withValues(alpha: 0.6),
+                              ),
+                            ),
+                          ],
                         ),
-                        Text(
-                          player.resolving
-                              ? zh('正在解析播放链接…')
-                              : (player.error ?? song?.singer ?? zh('未播放')),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: player.error != null
-                                ? Theme.of(context).colorScheme.error
+                      ),
+                      if (song != null)
+                        IconButton(
+                          icon: Icon(
+                            store.isFavorite(song.id)
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            color: store.isFavorite(song.id)
+                                ? scheme.primary
                                 : null,
                           ),
+                          onPressed: () => store.toggleFavorite(song),
                         ),
-                      ],
-                    ),
-                  ),
-                  if (player.resolving)
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  else
-                    IconButton(
-                      icon: Icon(
-                        player.playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                      ),
-                      onPressed: song == null
-                          ? null
-                          : () => player.toggle(),
-                    ),
+                      if (player.resolving)
+                        const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 24,
+                            height: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      else
+                        IconButton(
+                          iconSize: 30,
+                          icon: Icon(
+                            player.playing
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                          ),
+                          onPressed: song == null ? null : player.toggle,
+                        ),
                       IconButton(
                         icon: const Icon(Icons.queue_music_rounded),
                         onPressed: song == null
@@ -271,31 +324,47 @@ class MiniPlayerBar extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (embedded) ...[
-                    const SizedBox(height: 8),
-                    StreamBuilder<Duration>(
-                      stream: player.positionStream,
-                      builder: (context, snapshot) {
-                        final total = player.duration?.inMilliseconds ?? 0;
-                        final position =
-                            snapshot.data?.inMilliseconds ??
-                            player.position.inMilliseconds;
-                        return LinearProgressIndicator(
-                          value: total > 0
-                              ? (position / total).clamp(0.0, 1.0)
-                              : 0,
-                          minHeight: 2,
-                          borderRadius: BorderRadius.circular(2),
-                          backgroundColor: Theme.of(
-                            context,
-                          ).colorScheme.onSurface.withValues(alpha: 0.15),
-                        );
-                      },
-                    ),
-                  ],
+                  const SizedBox(height: 8),
+                  StreamBuilder<Duration>(
+                    stream: player.positionStream,
+                    builder: (context, snapshot) {
+                      final total = player.duration?.inMilliseconds ?? 0;
+                      final position =
+                          snapshot.data?.inMilliseconds ??
+                          player.position.inMilliseconds;
+                      return LinearProgressIndicator(
+                        value: total > 0
+                            ? (position / total).clamp(0.0, 1.0)
+                            : 0,
+                        minHeight: 2.5,
+                        borderRadius: BorderRadius.circular(2),
+                        backgroundColor: scheme.onSurface.withValues(
+                          alpha: 0.15,
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
             ),
+          ),
+        );
+        if (embedded) return bar;
+        return SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: bar,
           ),
         );
       },
@@ -485,13 +554,13 @@ class _MusicHomePageState extends State<MusicHomePage> {
               ),
               const SizedBox(height: 12),
               SizedBox(
-                height: 108,
+                height: 126,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: _artists.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 16),
+                  separatorBuilder: (_, _) => const SizedBox(width: 18),
                   itemBuilder: (context, index) => SizedBox(
-                    width: 76,
+                    width: 88,
                     child: ArtistAvatarCell(
                       store: store,
                       artist: _artists[index],
@@ -511,7 +580,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
     return Column(
       children: [
         SizedBox(
-          height: 168,
+          height: 178,
           child: PageView.builder(
             controller: _rankController,
             itemCount: _ranks.length,
@@ -545,8 +614,8 @@ class _MusicHomePageState extends State<MusicHomePage> {
                           borderRadius: BorderRadius.circular(16),
                           child: rank.coverUrl.isEmpty
                               ? Container(
-                                  width: 120,
-                                  height: 120,
+                                  width: 132,
+                                  height: 132,
                                   color: Theme.of(
                                     context,
                                   ).colorScheme.primaryContainer,
@@ -557,8 +626,8 @@ class _MusicHomePageState extends State<MusicHomePage> {
                                 )
                               : Image.network(
                                   rank.coverUrl,
-                                  width: 120,
-                                  height: 120,
+                                  width: 132,
+                                  height: 132,
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(
                                     width: 120,
@@ -777,7 +846,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
           Expanded(
             child: Card(
               child: InkWell(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(20),
                 onTap: entry.$4,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 14),
@@ -908,53 +977,68 @@ class MusicSongTile extends StatelessWidget {
       listenable: Listenable.merge([player, store]),
       builder: (context, _) {
         final isCurrent = player.current?.id == song.id;
+        final scheme = Theme.of(context).colorScheme;
         return ListTile(
-          leading: index != null
-              ? SizedBox(
-                  width: 32,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 4,
+          ),
+          selected: isCurrent,
+          selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.35),
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (index != null)
+                SizedBox(
+                  width: 28,
                   child: Text(
                     '${index! + 1}',
                     textAlign: TextAlign.center,
                     style: TextStyle(
+                      fontSize: 15,
                       color: isCurrent
-                          ? Theme.of(context).colorScheme.primary
-                          : null,
-                      fontWeight: isCurrent ? FontWeight.w700 : null,
+                          ? scheme.primary
+                          : scheme.onSurface.withValues(alpha: 0.55),
+                      fontWeight: isCurrent
+                          ? FontWeight.w700
+                          : FontWeight.w500,
                     ),
                   ),
-                )
-              : ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: song.coverUrl.isEmpty
-                      ? Container(
-                          width: 44,
-                          height: 44,
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primaryContainer,
-                          child: const Icon(Icons.music_note_rounded),
-                        )
-                      : Image.network(
-                          song.coverUrl,
-                          width: 44,
-                          height: 44,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(
-                            width: 44,
-                            height: 44,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
-                            child: const Icon(Icons.music_note_rounded),
-                          ),
-                        ),
                 ),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: song.coverUrl.isEmpty
+                    ? Container(
+                        width: 48,
+                        height: 48,
+                        color: scheme.primaryContainer,
+                        child: Icon(
+                          isCurrent && player.playing
+                              ? Icons.equalizer_rounded
+                              : Icons.music_note_rounded,
+                        ),
+                      )
+                    : Image.network(
+                        song.coverUrl,
+                        width: 48,
+                        height: 48,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          width: 48,
+                          height: 48,
+                          color: scheme.primaryContainer,
+                          child: const Icon(Icons.music_note_rounded),
+                        ),
+                      ),
+              ),
+            ],
+          ),
           title: Text(
             song.name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: isCurrent ? Theme.of(context).colorScheme.primary : null,
+              color: isCurrent ? scheme.primary : null,
               fontWeight: isCurrent ? FontWeight.w700 : null,
             ),
           ),
@@ -1033,6 +1117,9 @@ void showMusicQueue(BuildContext context, MusicStore store) {
   final player = MusicPlayerController.instance;
   showModalBottomSheet<void>(
     context: context,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
     builder: (context) => ListenableBuilder(
       listenable: player,
       builder: (context, _) => SafeArea(
@@ -1057,10 +1144,36 @@ void showMusicQueue(BuildContext context, MusicStore store) {
                 itemBuilder: (context, index) {
                   final song = player.queue[index];
                   return ListTile(
-                    leading: Icon(
-                      index == player.index
-                          ? Icons.equalizer_rounded
-                          : Icons.music_note_rounded,
+                    selected: index == player.index,
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: song.coverUrl.isEmpty
+                          ? Container(
+                              width: 44,
+                              height: 44,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.primaryContainer,
+                              child: Icon(
+                                index == player.index
+                                    ? Icons.equalizer_rounded
+                                    : Icons.music_note_rounded,
+                              ),
+                            )
+                          : Image.network(
+                              song.coverUrl,
+                              width: 44,
+                              height: 44,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => Container(
+                                width: 44,
+                                height: 44,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.primaryContainer,
+                                child: const Icon(Icons.music_note_rounded),
+                              ),
+                            ),
                     ),
                     title: Text(song.name, maxLines: 1),
                     subtitle: Text(song.singer, maxLines: 1),
