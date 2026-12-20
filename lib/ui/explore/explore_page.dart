@@ -446,10 +446,16 @@ class ExplorePageState extends State<ExplorePage> {
                 Expanded(
                   child: SourceSite.values.isEmpty
                       ? StatusView(
-                          title: '还没有安装站源',
-                          message: '站源以模块的形式提供，请在 我的 › 模块 安装。',
+                          title: widget.scopeKey == 'comic'
+                                  ? '还没有漫画源'
+                                  : '还没有影视源',
+                          message: widget.scopeKey == 'comic'
+                                  ? '在「我的 › 模块」里导入漫画模块后，这里就能看漫画了。'
+                                  : '在「我的 › 模块」里导入影视模块后，这里就能看影视了。',
                           icon: Icons.extension_off_rounded,
-                          action: '管理站源',
+                          action: widget.scopeKey == 'comic'
+                                  ? '导入漫画源'
+                                  : '导入影视源',
                           onAction: () => openPage<void>(
                             context,
                             (_) => ModulesPage(
