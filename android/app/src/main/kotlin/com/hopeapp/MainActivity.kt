@@ -599,6 +599,43 @@ class MainActivity : AudioServiceActivity() {
                                 }.start()
                             }
                         }
+                        "isAllFilesAccessGranted" -> {
+                            result.success(
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Environment.isExternalStorageManager()
+                                } else {
+                                    checkSelfPermission(
+                                        Manifest.permission.READ_EXTERNAL_STORAGE
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                }
+                            )
+                        }
+                        "openAllFilesAccessSettings" -> {
+                            val intents = mutableListOf<Intent>()
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                intents += Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                )
+                                intents += Intent(
+                                    Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                                )
+                            }
+                            intents += Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                            var opened = false
+                            for (intent in intents) {
+                                opened = runCatching {
+                                    startActivity(
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }.isSuccess
+                                if (opened) break
+                            }
+                            result.success(opened)
+                        }
                         else -> result.notImplemented()
                     }
                 }
