@@ -16,6 +16,8 @@ import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../widgets/adaptive_page_scaffold.dart';
 import '../widgets/drama_tile.dart';
+import '../widgets/glass.dart';
+import '../widgets/page_header.dart';
 import '../widgets/status_view.dart';
 
 /// 仓鼠漫画子软件：大厅点「仓鼠漫画」进入，底部页签
@@ -93,48 +95,77 @@ class _ComicAppPageState extends State<ComicAppPage> {
             if (!didPop) _select(0);
           },
           child: Scaffold(
-            body: IndexedStack(
-              index: _tab,
-              children: [
-                _discover(context),
-                _ComicShelfPage(store: widget.store),
-                _ComicHistoryPage(store: widget.store),
-                _ComicMinePage(store: widget.store),
-              ],
+            // 底部页签照影视页：悬浮玻璃胶囊栏，内容延伸到栏下透出。
+            extendBody: true,
+            body: ShellBottomInset(
+              inset: 76,
+              child: IndexedStack(
+                index: _tab,
+                children: [
+                  _discover(context),
+                  _ComicShelfPage(store: widget.store),
+                  _ComicHistoryPage(store: widget.store),
+                  _ComicMinePage(store: widget.store),
+                ],
+              ),
             ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: _tab,
-              onDestinationSelected: _select,
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.explore_outlined),
-                  selectedIcon: const Icon(Icons.explore),
-                  label: zh('发现'),
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: updates > 0,
-                    label: Text('$updates'),
-                    child: const Icon(Icons.bookmarks_outlined),
+            bottomNavigationBar: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: GlassSurface(
+                      borderRadius: BorderRadius.circular(999),
+                      blurSigma: 24,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            children: [
+                              _tabItem(
+                                context,
+                                0,
+                                Icons.explore_outlined,
+                                Icons.explore,
+                                '发现',
+                              ),
+                              _tabItem(
+                                context,
+                                1,
+                                Icons.bookmarks_outlined,
+                                Icons.bookmarks_rounded,
+                                '书架',
+                                badge: updates,
+                              ),
+                              _tabItem(
+                                context,
+                                2,
+                                Icons.history_outlined,
+                                Icons.history_rounded,
+                                '历史',
+                              ),
+                              _tabItem(
+                                context,
+                                3,
+                                Icons.person_outline_rounded,
+                                Icons.person_rounded,
+                                '我的',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  selectedIcon: Badge(
-                    isLabelVisible: updates > 0,
-                    label: Text('$updates'),
-                    child: const Icon(Icons.bookmarks_rounded),
-                  ),
-                  label: zh('书架'),
                 ),
-                NavigationDestination(
-                  icon: const Icon(Icons.history_outlined),
-                  selectedIcon: const Icon(Icons.history_rounded),
-                  label: zh('历史'),
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.person_outline_rounded),
-                  selectedIcon: const Icon(Icons.person_rounded),
-                  label: zh('我的'),
-                ),
-              ],
+              ),
             ),
           ),
         );
@@ -142,21 +173,150 @@ class _ComicAppPageState extends State<ComicAppPage> {
     );
   }
 
+  /// 底部页签单项（照影视页）：选中白胶囊图标+文字，未选只图标。
+  Widget _tabItem(
+    BuildContext context,
+    int index,
+    IconData icon,
+    IconData selectedIcon,
+    String label, {
+    int badge = 0,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final selected = _tab == index;
+    final foreground = selected
+        ? scheme.onPrimaryContainer
+        : scheme.onSurfaceVariant;
+    Widget tabIcon = Icon(selected ? selectedIcon : icon, size: 22);
+    if (badge > 0) {
+      tabIcon = Badge(label: Text('$badge'), child: tabIcon);
+    }
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: zh(label),
+        child: InkWell(
+          onTap: () => _select(index),
+          borderRadius: BorderRadius.circular(999),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            height: 54,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected
+                  ? (dark
+                        ? Colors.white.withValues(alpha: 0.18)
+                        : Colors.white)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              border: selected
+                  ? Border.all(
+                      color: scheme.primary.withValues(alpha: 0.25),
+                      width: 0.9,
+                    )
+                  : null,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconTheme(
+                  data: IconThemeData(color: foreground),
+                  child: tabIcon,
+                ),
+                if (selected)
+                  Text(
+                    zh(label),
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      color: foreground,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _discover(BuildContext context) {
     final ids = _comicSourceIds;
     if (ids.isEmpty) {
+      final theme = Theme.of(context);
       return Scaffold(
         body: SafeArea(
           bottom: false,
-          child: StatusView(
-            title: '还没有漫画源',
-            message: '在「我的 › 模块」里导入漫画模块后，这里就能看漫画了。',
-            icon: Icons.auto_stories_rounded,
-            action: '导入漫画源',
-            onAction: () => openPage<void>(
-              context,
-              (_) => ModulesPage(store: widget.store, comicOnly: true),
-            ),
+          child: Column(
+            children: [
+              // 左上角「发现」标题照影视页。
+              const PageHeader(title: '发现'),
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 漫画书图标加斜杠，照影视页 extension_off 式。
+                        Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Icon(
+                              Icons.auto_stories_rounded,
+                              size: 56,
+                              color: theme.colorScheme.primary,
+                            ),
+                            Transform.rotate(
+                              angle: 0.7853981633974483,
+                              child: Container(
+                                width: 68,
+                                height: 5,
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primary,
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        Text(
+                          zh('还没有漫画源'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          zh('在「我的 › 模块」里导入漫画模块后，这里就能看漫画了。'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        FilledButton.tonal(
+                          onPressed: () => openPage<void>(
+                            context,
+                            (_) => ModulesPage(
+                              store: widget.store,
+                              comicOnly: true,
+                            ),
+                          ),
+                          child: Text(zh('导入漫画源')),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       );
