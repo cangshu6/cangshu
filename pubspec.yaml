@@ -15,6 +15,8 @@ dependencies:
   ffi: ^2.2.0
   archive: ^4.0.0
   xml: ^6.0.0
+  html: ^0.15.6
+  fast_gbk: ^1.0.0
   media_kit: 1.2.6
   media_kit_video: 2.0.1
   media_kit_libs_video: ^1.0.7
