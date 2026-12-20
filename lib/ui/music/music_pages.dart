@@ -4016,14 +4016,23 @@ class MusicSourcesPage extends StatelessWidget {
                         children: [
                           ReorderableDragStartListener(
                             index: index,
-                            child: const Padding(
-                              padding: EdgeInsets.only(top: 6),
-                              child: Icon(Icons.drag_indicator_rounded),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () =>
+                                  _showSourceDetail(context, source),
+                              child: const Padding(
+                                padding: EdgeInsets.fromLTRB(2, 6, 2, 10),
+                                child: Icon(Icons.drag_indicator_rounded),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
                           Expanded(
-                            child: Column(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () =>
+                                  _showSourceDetail(context, source),
+                              child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
@@ -4038,7 +4047,7 @@ class MusicSourcesPage extends StatelessWidget {
                                 const SizedBox(height: 4),
                                 Text(
                                   zh(
-                                    '文件导入 · ${source.enabled ? '已启用' : '未启用'}'
+                                    '${source.origin.isEmpty ? '文件导入' : source.origin} · ${source.enabled ? '已启用' : '未启用'}'
                                     '${source.version.isEmpty ? '' : ' · v${source.version}'}',
                                   ),
                                 ),
@@ -4054,6 +4063,7 @@ class MusicSourcesPage extends StatelessWidget {
                                   ),
                                 ],
                               ],
+                              ),
                             ),
                           ),
                           Switch(
@@ -4099,6 +4109,91 @@ class MusicSourcesPage extends StatelessWidget {
     );
   }
 
+  /// 音源详情弹窗（照慕夏）：点 6 点拖拽柄或卡片打开。
+  /// 来源/导入/更新/脚本大小/支持平台（音质）。
+  Future<void> _showSourceDetail(
+    BuildContext context,
+    MusicSourceScript source,
+  ) async {
+    final file = File(path.join(store.sourcesDir.path, source.fileName));
+    var sizeText = zh('未知');
+    var modified = 0;
+    try {
+      final stat = await file.stat();
+      modified = stat.modified.millisecondsSinceEpoch;
+      final kb = stat.size / 1024;
+      sizeText = kb >= 1024
+          ? '${(kb / 1024).toStringAsFixed(1)} MB'
+          : '${kb.toStringAsFixed(1)} KB';
+    } catch (_) {}
+    if (!context.mounted) return;
+    String stamp(int millis) {
+      if (millis <= 0) return zh('未知');
+      final t = DateTime.fromMillisecondsSinceEpoch(millis);
+      String two(int v) => v.toString().padLeft(2, '0');
+      return '${t.year}-${two(t.month)}-${two(t.day)} '
+          '${two(t.hour)}:${two(t.minute)}';
+    }
+
+    final imported = source.importedAt > 0 ? source.importedAt : modified;
+    final updated = source.updatedAt > 0 ? source.updatedAt : modified;
+    final qualities = source.qualities.isEmpty
+        ? ''
+        : ' (${source.qualities.join(' / ')})';
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(source.name),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                zh(
+                  '来源：${source.origin.isEmpty ? '文件导入' : source.origin}',
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(zh('导入：${stamp(imported)}')),
+              const SizedBox(height: 6),
+              Text(zh('更新：${stamp(updated)}')),
+              const SizedBox(height: 6),
+              Text(zh('脚本大小：$sizeText')),
+              if (source.version.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(zh('版本：${source.version}')),
+              ],
+              if (source.author.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(zh('作者：${source.author}')),
+              ],
+              const SizedBox(height: 12),
+              Text(zh('支持平台：')),
+              const SizedBox(height: 6),
+              if (source.platforms.isEmpty)
+                Text(zh('· 未知（启用后解析）'))
+              else
+                for (final platform in source.platforms)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      zh('· ${platformShortName(platform)}$qualities'),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(zh('关闭')),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _importCard(
     BuildContext context,
     IconData icon,
@@ -4132,10 +4227,14 @@ class MusicSourcesPage extends StatelessWidget {
     );
   }
 
-  Future<void> _addScript(BuildContext context, String script) async {
+  Future<void> _addScript(
+    BuildContext context,
+    String script, {
+    String origin = '文件导入',
+  }) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final source = await store.importSource(script);
+      final source = await store.importSource(script, origin: origin);
       final (platforms, qualities) = await LxHost.instance.probe(
         store,
         source,
@@ -4207,7 +4306,9 @@ class MusicSourcesPage extends StatelessWidget {
       if (response.statusCode != 200) {
         throw Exception('HTTP ${response.statusCode}');
       }
-      if (context.mounted) await _addScript(context, script);
+      if (context.mounted) {
+        await _addScript(context, script, origin: '链接导入');
+      }
     } catch (error) {
       messenger.showSnackBar(SnackBar(content: Text(zh('导入失败：$error'))));
     }
@@ -4238,7 +4339,7 @@ class MusicSourcesPage extends StatelessWidget {
       ),
     );
     if (script == null || script.trim().isEmpty || !context.mounted) return;
-    await _addScript(context, script);
+    await _addScript(context, script, origin: '粘贴代码');
   }
 }
 
