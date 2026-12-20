@@ -546,7 +546,7 @@ class MusicSongListPage extends StatelessWidget {
 /// 搜索页（照慕夏）：顶部返回 + 搜索框（左侧「综合▾」范围下拉，
 /// 综合=同时搜所有平台，选单平台只搜该平台）+ 搜索按钮；
 /// 页签 单曲/专辑/歌手/歌单/MV/歌词；平台彩色胶囊小狗/小易/
-/// 小Q/小酷/咪咕；搜索历史落盘；结果行封面+名+歌手·时长+色标。
+/// 小Q/小酷；搜索历史落盘；结果行封面+名+歌手·时长+色标。
 class MusicSearchPage extends StatefulWidget {
   const MusicSearchPage({super.key, required this.store});
   final MusicStore store;
@@ -557,11 +557,11 @@ class MusicSearchPage extends StatefulWidget {
 
 class _MusicSearchPageState extends State<MusicSearchPage> {
   static const _types = <String>['单曲', '专辑', '歌手', '歌单', 'MV', '歌词'];
-  static const _platformOrder = <String>['kg', 'wy', 'tx', 'kw', 'mg'];
+  static const _platformOrder = <String>['kg', 'wy', 'tx', 'kw'];
 
   final _controller = TextEditingController();
 
-  /// 搜索范围：all 综合 / kg wy tx kw mg 单平台。
+  /// 搜索范围：all 综合 / kg wy tx kw 单平台。
   var _scope = 'all';
   var _type = 0;
   var _loading = false;
@@ -591,7 +591,7 @@ class _MusicSearchPageState extends State<MusicSearchPage> {
     });
     try {
       final api = CatalogApi.instance;
-      // 综合 = 五平台并行（咪咕签名限制自动跳过，单平台失败不拖垮）；
+      // 综合 = 四平台并行（单平台失败不拖垮）；
       // 歌词只有网易/QQ 有接口。
       final platforms = _scope == 'all'
           ? (_type == 5
@@ -2163,9 +2163,7 @@ class MusicPlaylistsPage extends StatelessWidget {
               Wrap(
                 spacing: 8,
                 children: [
-                  for (final item in musicPlatforms.where(
-                    (p) => p.id != 'mg',
-                  ))
+                  for (final item in musicPlatforms)
                     ChoiceChip(
                       label: Text(zh(item.name)),
                       selected: platform == item.id,

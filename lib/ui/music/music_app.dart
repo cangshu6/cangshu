@@ -112,11 +112,10 @@ Color musicPlatformColor(String platform) => switch (platform) {
   'wy' => const Color(0xFFE05252),
   'tx' => const Color(0xFF31C27C),
   'kw' => const Color(0xFFE8A13A),
-  'mg' => const Color(0xFFE86AA8),
   _ => const Color(0xFF888888),
 };
 
-/// 平台小色标（小狗蓝/小易红/小Q绿/小酷黄/咪咕粉）。
+/// 平台小色标（小狗蓝/小易红/小Q绿/小酷黄）。
 Widget musicPlatformBadge(String platform) => Container(
   padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
   decoration: BoxDecoration(
@@ -134,7 +133,7 @@ Widget musicPlatformBadge(String platform) => Container(
 );
 
 /// 仓鼠音乐子软件：照慕夏音乐结构——首页 / 歌单 / 本地 / 我的，
-/// 底部迷你播放条。catalog 五平台直连，播放走用户导入的 LX 音源，
+/// 底部迷你播放条。catalog 四平台直连，播放走用户导入的 LX 音源，
 /// 源与影视/漫画物理分开存（music/ 目录）。
 class MusicAppPage extends StatefulWidget {
   const MusicAppPage({super.key});
