@@ -1056,8 +1056,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       Widget body;
       if (columns == 2 && text.length > 40) {
         final mid = text.length ~/ 2;
-        final split = text.indexOf('
-', mid);
+        final split = text.indexOf('\n', mid);
         final cut = split < 0 ? mid : split;
         body = Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1942,8 +1941,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         if (at >= 0) {
           final start = (at - 20).clamp(0, text.length);
           final end = (at + keyword.length + 30).clamp(0, text.length);
-          results.add((i, text.substring(start, end).replaceAll('
-', ' ')));
+          results.add((i, text.substring(start, end).replaceAll('\n', ' ')));
           if (results.length >= 100) break;
         }
       } catch (_) {}
