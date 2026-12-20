@@ -18,6 +18,89 @@ const lxShimJs = r'''
   }
 
   // ---------- Buffer ----------
+  // QuickJS 没有 TextEncoder/TextDecoder/btoa/atob，全部纯 JS 实现，
+  // 不能依赖宿主（Node 里有会掩盖问题，真机 QuickJS 没有）。
+  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function utf8Encode(str) {
+    var bytes = [];
+    for (var i = 0; i < str.length; i++) {
+      var code = str.charCodeAt(i);
+      if (code < 0x80) {
+        bytes.push(code);
+      } else if (code < 0x800) {
+        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          var cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f),
+                     0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+          i++;
+        } else {
+          bytes.push(0xef, 0xbf, 0xbd);
+        }
+      } else {
+        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f),
+                   0x80 | (code & 0x3f));
+      }
+    }
+    return new Uint8Array(bytes);
+  }
+  function utf8Decode(bytes) {
+    var out = '';
+    var i = 0;
+    while (i < bytes.length) {
+      var b = bytes[i];
+      if (b < 0x80) {
+        out += String.fromCharCode(b);
+        i++;
+      } else if (b >= 0xc2 && b <= 0xdf && i + 1 < bytes.length) {
+        out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f));
+        i += 2;
+      } else if (b >= 0xe0 && b <= 0xef && i + 2 < bytes.length) {
+        out += String.fromCharCode(((b & 0x0f) << 12) |
+          ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f));
+        i += 3;
+      } else if (b >= 0xf0 && b <= 0xf4 && i + 3 < bytes.length) {
+        var cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) |
+          ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f);
+        cp -= 0x10000;
+        out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+        i += 4;
+      } else {
+        out += '\ufffd';
+        i++;
+      }
+    }
+    return out;
+  }
+  function base64Encode(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i += 3) {
+      var a = bytes[i];
+      var b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += B64[a >> 2] + B64[((a & 3) << 4) | (b >> 4)] +
+        (i + 1 < bytes.length ? B64[((b & 15) << 2) | (c >> 6)] : '=') +
+        (i + 2 < bytes.length ? B64[c & 63] : '=');
+    }
+    return out;
+  }
+  function base64Decode(str) {
+    var clean = String(str).replace(/[^A-Za-z0-9+/=]/g, '');
+    var bytes = [];
+    for (var i = 0; i < clean.length; i += 4) {
+      var a = B64.indexOf(clean[i]);
+      var b = B64.indexOf(clean[i + 1]);
+      var c = clean[i + 2] === '=' || clean[i + 2] == null ? -1 : B64.indexOf(clean[i + 2]);
+      var d = clean[i + 3] === '=' || clean[i + 3] == null ? -1 : B64.indexOf(clean[i + 3]);
+      if (a < 0 || b < 0) break;
+      bytes.push(((a << 2) | (b >> 4)) & 0xff);
+      if (c >= 0) bytes.push((((b & 15) << 4) | (c >> 2)) & 0xff);
+      if (d >= 0) bytes.push((((c & 3) << 6) | d) & 0xff);
+    }
+    return new Uint8Array(bytes);
+  }
   function bytesFromString(str, encoding) {
     encoding = (encoding || 'utf8').toLowerCase().replace('-', '');
     if (encoding === 'hex') {
@@ -25,18 +108,13 @@ const lxShimJs = r'''
       for (var i = 0; i < out.length; i++) out[i] = parseInt(str.substr(i * 2, 2), 16);
       return out;
     }
-    if (encoding === 'base64') {
-      var bin = atob(str.replace(/\s/g, ''));
-      var b = new Uint8Array(bin.length);
-      for (var j = 0; j < bin.length; j++) b[j] = bin.charCodeAt(j);
-      return b;
-    }
+    if (encoding === 'base64') return base64Decode(str);
     if (encoding === 'latin1' || encoding === 'binary' || encoding === 'ascii') {
       var c = new Uint8Array(str.length);
       for (var k = 0; k < str.length; k++) c[k] = str.charCodeAt(k) & 0xff;
       return c;
     }
-    return new TextEncoder().encode(str);
+    return utf8Encode(str);
   }
   function stringFromBytes(bytes, encoding) {
     encoding = (encoding || 'utf8').toLowerCase().replace('-', '');
@@ -45,19 +123,90 @@ const lxShimJs = r'''
       for (var i = 0; i < bytes.length; i++) s += ('0' + bytes[i].toString(16)).slice(-2);
       return s;
     }
-    if (encoding === 'base64') {
-      var bin = '';
-      for (var j = 0; j < bytes.length; j += 0x8000) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 0x8000));
-      }
-      return btoa(bin);
-    }
+    if (encoding === 'base64') return base64Encode(bytes);
     if (encoding === 'latin1' || encoding === 'binary' || encoding === 'ascii') {
       var out = '';
       for (var k = 0; k < bytes.length; k++) out += String.fromCharCode(bytes[k]);
       return out;
     }
-    return new TextDecoder('utf-8').decode(bytes);
+    return utf8Decode(bytes);
+  }
+  if (typeof globalThis.TextEncoder !== 'function') {
+    globalThis.TextEncoder = function () {};
+    globalThis.TextEncoder.prototype.encode = function (str) {
+      return utf8Encode(String(str == null ? '' : str));
+    };
+  }
+  if (typeof globalThis.TextDecoder !== 'function') {
+    globalThis.TextDecoder = function () {};
+    globalThis.TextDecoder.prototype.decode = function (bytes) {
+      return utf8Decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []));
+    };
+  }
+  globalThis.btoa = function (str) {
+    return base64Encode(bytesFromString(String(str), 'latin1'));
+  };
+  globalThis.atob = function (str) {
+    return stringFromBytes(base64Decode(String(str)), 'latin1');
+  };
+  if (typeof globalThis.URL !== 'function') {
+    globalThis.URLSearchParams = function (init) {
+      this._pairs = [];
+      var self = this;
+      if (typeof init === 'string') {
+        init.replace(/^\?/, '').split('&').forEach(function (part) {
+          if (!part) return;
+          var idx = part.indexOf('=');
+          self._pairs.push(idx < 0
+            ? [decodeURIComponent(part.replace(/\+/g, ' ')), '']
+            : [decodeURIComponent(part.slice(0, idx).replace(/\+/g, ' ')),
+               decodeURIComponent(part.slice(idx + 1).replace(/\+/g, ' '))]);
+        });
+      } else if (init && typeof init === 'object') {
+        Object.keys(init).forEach(function (key) { self._pairs.push([key, String(init[key])]); });
+      }
+    };
+    globalThis.URLSearchParams.prototype.get = function (name) {
+      for (var i = 0; i < this._pairs.length; i++) {
+        if (this._pairs[i][0] === name) return this._pairs[i][1];
+      }
+      return null;
+    };
+    globalThis.URLSearchParams.prototype.has = function (name) { return this.get(name) !== null; };
+    globalThis.URLSearchParams.prototype.set = function (name, value) {
+      this.delete(name);
+      this._pairs.push([name, String(value)]);
+    };
+    globalThis.URLSearchParams.prototype.append = function (name, value) {
+      this._pairs.push([name, String(value)]);
+    };
+    globalThis.URLSearchParams.prototype.delete = function (name) {
+      this._pairs = this._pairs.filter(function (pair) { return pair[0] !== name; });
+    };
+    globalThis.URLSearchParams.prototype.toString = function () {
+      return this._pairs.map(function (pair) {
+        return encodeURIComponent(pair[0]) + '=' + encodeURIComponent(pair[1]);
+      }).join('&');
+    };
+    globalThis.URL = function (url, base) {
+      var full = String(url);
+      if (base && !/^[a-z][a-z0-9+.-]*:/i.test(full)) {
+        full = String(base).replace(/\/[^/]*$/, '/') + full.replace(/^\//, '');
+      }
+      var match = full.match(/^([a-z][a-z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i);
+      if (!match) throw new Error('Invalid URL: ' + full);
+      this.protocol = match[1].toLowerCase();
+      this.host = match[2];
+      this.hostname = match[2].split(':')[0];
+      this.port = match[2].indexOf(':') >= 0 ? match[2].split(':')[1] : '';
+      this.pathname = match[3] || '/';
+      this.search = match[4] || '';
+      this.hash = match[5] || '';
+      this.origin = this.protocol + '//' + this.host;
+      this.searchParams = new globalThis.URLSearchParams(this.search);
+      this.href = full;
+    };
+    globalThis.URL.prototype.toString = function () { return this.href; };
   }
   function LxBuffer(bytes) {
     var buf = new Uint8Array(bytes.length);
@@ -85,12 +234,6 @@ const lxShimJs = r'''
     },
     isBuffer: function (value) { return value instanceof Uint8Array; },
   };
-  if (typeof globalThis.btoa !== 'function') {
-    globalThis.btoa = function (str) { return stringFromBytes(bytesFromString(str, 'latin1'), 'base64'); };
-  }
-  if (typeof globalThis.atob !== 'function') {
-    globalThis.atob = function (str) { return stringFromBytes(bytesFromString(str, 'base64'), 'latin1'); };
-  }
   globalThis.console = globalThis.console || { log: function () {}, warn: function () {}, error: function () {} };
 
   // ---------- 定时器（经 Dart Timer 回调） ----------
@@ -124,12 +267,27 @@ const lxShimJs = r'''
     options = options || {};
     var id = nextId++;
     pendingRequests[id] = callback;
+    var headers = options.headers || {};
+    var body = options.body;
+    if (body != null && typeof body !== 'string') {
+      var contentType = '';
+      Object.keys(headers).forEach(function (key) {
+        if (key.toLowerCase() === 'content-type') contentType = String(headers[key]);
+      });
+      if (contentType.indexOf('application/x-www-form-urlencoded') >= 0) {
+        body = Object.keys(body).map(function (key) {
+          return encodeURIComponent(key) + '=' + encodeURIComponent(body[key]);
+        }).join('&');
+      } else {
+        body = JSON.stringify(body);
+      }
+    }
     sendToDart('lxRequest', {
       id: id,
       url: String(url),
       method: (options.method || 'GET').toUpperCase(),
-      headers: options.headers || {},
-      body: options.body == null ? null : (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)),
+      headers: headers,
+      body: body == null ? null : String(body),
       timeout: options.timeout || 20000,
     });
     return function cancel() { delete pendingRequests[id]; };

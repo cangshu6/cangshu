@@ -289,8 +289,35 @@ class CatalogApi {
   MusicSong _wySong(Map<String, dynamic> item) {
     final id = '${item['id'] ?? ''}';
     final album = item['al'] ?? item['album'];
-    final privilege = item['privilege'];
-    final maxBr = privilege is Map ? _int(privilege['maxbr']) : 0;
+    // 各音质真实体积：新格式 l/h/sq/hr，旧格式 lMusic/hMusic/sqMusic/hrMusic。
+    int sizeOf(List<String> keys) {
+      for (final key in keys) {
+        final value = item[key];
+        if (value is Map && _int(value['size']) > 0) {
+          return _int(value['size']);
+        }
+      }
+      return 0;
+    }
+
+    final types = <String, int>{
+      if (sizeOf(['l', 'lMusic']) > 0) '128k': sizeOf(['l', 'lMusic']),
+      if (sizeOf(['h', 'hMusic']) > 0) '320k': sizeOf(['h', 'hMusic']),
+      if (sizeOf(['sq', 'sqMusic']) > 0) 'flac': sizeOf(['sq', 'sqMusic']),
+      if (sizeOf(['hr', 'hrMusic']) > 0)
+        'flac24bit': sizeOf(['hr', 'hrMusic']),
+    };
+    if (types.isEmpty) {
+      // 歌单详情等接口不给体积时按 privilege.maxbr 估算占位，
+      // 脚本做假无损校验需要非空 size。
+      final privilege = item['privilege'];
+      final maxBr = privilege is Map ? _int(privilege['maxbr']) : 0;
+      final seconds = (_int(item['dt'] ?? item['duration']) / 1000).round();
+      int estimate(int br) => seconds > 0 ? br * seconds ~/ 8 : 0;
+      if (maxBr >= 128000) types['128k'] = estimate(128000);
+      if (maxBr >= 320000) types['320k'] = estimate(320000);
+      if (maxBr >= 999000) types['flac'] = estimate(999000);
+    }
     return MusicSong(
       id: 'wy:$id',
       name: '${item['name'] ?? ''}',
@@ -302,14 +329,12 @@ class CatalogApi {
       albumName: album is Map ? '${album['name'] ?? ''}' : '',
       albumId: album is Map ? '${album['id'] ?? ''}' : '',
       durationSeconds: (_int(item['dt'] ?? item['duration']) / 1000).round(),
-      coverUrl: album is Map ? _cover(album['picUrl']) : '',
+      coverUrl: album is Map
+          ? _cover(album['picUrl'] ?? album['blurPicUrl'])
+          : '',
       source: 'wy',
       platformId: id,
-      types: {
-        if (maxBr >= 128000) '128k': 0,
-        if (maxBr >= 320000) '320k': 0,
-        if (maxBr >= 999000) 'flac': 0,
-      },
+      types: types,
     );
   }
 
@@ -501,8 +526,13 @@ class CatalogApi {
             MusicRank(
               id: id,
               name: name,
-              coverUrl: _cover(item['imgurl'] ?? item['banner_9']),
+              coverUrl: _cover(
+                item['img_cover'] ?? item['imgurl'] ?? item['banner_9'],
+              ),
               intro: '${item['intro'] ?? ''}',
+              platform: 'kg',
+              playCount: _int(item['play_times'] ?? item['playcount']),
+              updateFrequency: _kgUpdateFrequency(item),
             ),
           );
         }
@@ -515,19 +545,53 @@ class CatalogApi {
   }
 
   Future<List<MusicRank>> _ranksKw() async {
-    final json = await _request(
-      'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
-      '?loginUid=0&loginSid=0&appUid=76039576&pn=1&rn=1&order=hot',
-    );
-    // 酷我榜单走 wapi bang 接口，结构多变；给固定常用榜 id 兜底。
-    if (json == null) return const [];
+    try {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/www/bang/bang/bangMenu?httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      if (json is Map && json['data'] is List) {
+        final ranks = <MusicRank>[];
+        for (final group in json['data'] as List) {
+          if (group is! Map || group['list'] is! List) continue;
+          for (final item in group['list'] as List) {
+            if (item is! Map) continue;
+            final id = '${item['sourceid'] ?? ''}';
+            final name = '${item['name'] ?? ''}';
+            if (id.isEmpty || name.isEmpty) continue;
+            ranks.add(
+              MusicRank(
+                id: id,
+                name: name,
+                coverUrl: _cover(item['pic']),
+                intro: '${item['intro'] ?? ''}',
+                platform: 'kw',
+                updateFrequency: '${item['pub'] ?? ''}',
+              ),
+            );
+          }
+        }
+        if (ranks.isNotEmpty) return ranks;
+      }
+    } catch (_) {}
+    // 固定常用榜 id 兜底。
     return const [
-      MusicRank(id: '93', name: '酷我飙升榜'),
-      MusicRank(id: '17', name: '酷我新歌榜'),
-      MusicRank(id: '16', name: '酷我热歌榜'),
-      MusicRank(id: '158', name: '抖音热歌榜'),
-      MusicRank(id: '284', name: '酷我热评榜'),
+      MusicRank(id: '93', name: '酷我飙升榜', platform: 'kw'),
+      MusicRank(id: '17', name: '酷我新歌榜', platform: 'kw'),
+      MusicRank(id: '16', name: '酷我热歌榜', platform: 'kw'),
+      MusicRank(id: '158', name: '抖音热歌榜', platform: 'kw'),
+      MusicRank(id: '284', name: '酷我热评榜', platform: 'kw'),
     ];
+  }
+
+  String _kgUpdateFrequency(Map<dynamic, dynamic> item) {
+    // update_frequency_type: 1 每天 / 2 工作日 / 3 每周（慕夏角标文案）。
+    return switch (_int(item['update_frequency_type'])) {
+      1 => '每天',
+      2 => '工作日',
+      3 => '每周更新',
+      _ => '',
+    };
   }
 
   Future<List<MusicRank>> _ranksTx() async {
@@ -548,6 +612,18 @@ class CatalogApi {
             id: '${item['id'] ?? ''}',
             name: '${item['topTitle'] ?? ''}',
             coverUrl: _cover(item['picUrl']),
+            platform: 'tx',
+            playCount: _int(item['listenCount']),
+            topSongs: [
+              for (final song in (item['songList'] as List? ?? const []))
+                if (song is Map)
+                  MusicSong(
+                    id: 'tx-top:${song['songname'] ?? ''}',
+                    name: '${song['songname'] ?? ''}',
+                    singer: '${song['singername'] ?? ''}',
+                    source: 'tx',
+                  ),
+            ],
           ),
     ].where((rank) => rank.id.isNotEmpty).toList();
   }
@@ -566,6 +642,10 @@ class CatalogApi {
             name: '${item['name'] ?? ''}',
             coverUrl: _cover(item['coverImgUrl']),
             intro: '${item['description'] ?? ''}',
+            platform: 'wy',
+            playCount: _int(item['playCount']),
+            songCount: _int(item['trackCount']),
+            updateFrequency: '${item['updateFrequency'] ?? ''}',
           ),
     ].where((rank) => rank.id.isNotEmpty).toList();
   }
@@ -719,6 +799,142 @@ class CatalogApi {
     if (tracks is! List) return const [];
     return [
       for (final item in tracks)
+        if (item is Map) _wySong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  // ---------- 歌手 / 专辑 ----------
+
+  /// 歌手列表（首页歌手区 + 全部歌手页）。网易华语男/女/组合混合，
+  /// 酷狗华语歌手。失败抛错。
+  Future<List<MusicArtist>> artists(String platform, {int page = 1}) =>
+      platform == 'kg' ? _artistsKg(page) : _artistsWy(page);
+
+  Future<List<MusicArtist>> _artistsWy(int page) async {
+    // type: 1男 2女 3组合；area 7 华语。每页三类各取一部分混合。
+    final lists = await Future.wait([
+      for (final type in [1, 2, 3])
+        _request(
+          'https://music.163.com/api/artist/list?type=$type&area=7'
+          '&limit=30&offset=${(page - 1) * 30}',
+          headers: const {'Referer': 'https://music.163.com/'},
+        ).catchError((_) => null),
+    ]);
+    final artists = <MusicArtist>[];
+    final seen = <String>{};
+    for (final json in lists) {
+      if (json is! Map || json['artists'] is! List) continue;
+      for (final item in json['artists'] as List) {
+        if (item is! Map) continue;
+        final id = '${item['id'] ?? ''}';
+        if (id.isEmpty || !seen.add(id)) continue;
+        artists.add(
+          MusicArtist(
+            id: id,
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['img1v1Url'] ?? item['picUrl']),
+            platform: 'wy',
+          ),
+        );
+      }
+    }
+    if (artists.isEmpty) throw Exception('歌手列表加载失败');
+    return artists;
+  }
+
+  Future<List<MusicArtist>> _artistsKg(int page) async {
+    final json = await _request(
+      'http://mobilecdn.kugou.com/api/v3/singer/list?version=9108&plat=0'
+      '&showtype=1&type=1&musician=0&page=$page&pagesize=60',
+    );
+    return [
+      for (final item in _infoList(json))
+        if (item is Map && '${item['singerid'] ?? ''}'.isNotEmpty)
+          MusicArtist(
+            id: '${item['singerid']}',
+            name: '${item['singername'] ?? ''}',
+            coverUrl: _cover(item['imgurl']),
+            platform: 'kg',
+          ),
+    ];
+  }
+
+  /// 歌手热门歌曲。
+  Future<List<MusicSong>> artistSongs(MusicArtist artist) async {
+    if (artist.platform == 'kg') {
+      final json = await _request(
+        'http://mobilecdn.kugou.com/api/v3/singer/song?version=9108&plat=0'
+        '&pagesize=100&page=1&singerid=${artist.id}&area_code=1'
+        '&with_res_tag=1',
+      );
+      return _kgSongs(json);
+    }
+    final json = await _request(
+      'https://music.163.com/api/artist/${artist.id}',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map || json['hotSongs'] is! List) return const [];
+    return [
+      for (final item in json['hotSongs'] as List)
+        if (item is Map) _wySong(item.cast<String, dynamic>()),
+    ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+  /// 歌手专辑列表（复用歌单模型展示，platform 带歌手平台）。
+  Future<List<MusicPlaylist>> artistAlbums(MusicArtist artist) async {
+    if (artist.platform == 'kg') {
+      final json = await _request(
+        'http://mobilecdn.kugou.com/api/v3/singer/album?version=9108&plat=0'
+        '&pagesize=50&page=1&singerid=${artist.id}&area_code=1',
+      );
+      return [
+        for (final item in _infoList(json))
+          if (item is Map && '${item['albumid'] ?? ''}'.isNotEmpty)
+            MusicPlaylist(
+              id: '${item['albumid']}',
+              name: '${item['albumname'] ?? ''}',
+              coverUrl: _cover(item['imgurl']),
+              songCount: _int(item['songcount']),
+              intro: '${item['publishtime'] ?? ''}',
+              platform: 'kg',
+            ),
+      ];
+    }
+    final json = await _request(
+      'https://music.163.com/api/artist/albums/${artist.id}'
+      '?limit=50&offset=0',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map || json['hotAlbums'] is! List) return const [];
+    return [
+      for (final item in json['hotAlbums'] as List)
+        if (item is Map)
+          MusicPlaylist(
+            id: '${item['id'] ?? ''}',
+            name: '${item['name'] ?? ''}',
+            coverUrl: _cover(item['picUrl'] ?? item['blurPicUrl']),
+            songCount: _int(item['size']),
+            platform: 'wy',
+          ),
+    ].where((album) => album.id.isNotEmpty).toList();
+  }
+
+  /// 专辑歌曲。
+  Future<List<MusicSong>> albumSongs(String platform, String albumId) async {
+    if (platform == 'kg') {
+      final json = await _request(
+        'http://mobilecdn.kugou.com/api/v3/album/song?version=9108&plat=0'
+        '&pagesize=100&page=1&albumid=$albumId&area_code=1&with_res_tag=1',
+      );
+      return _kgSongs(json);
+    }
+    final json = await _request(
+      'https://music.163.com/api/v1/album/$albumId',
+      headers: const {'Referer': 'https://music.163.com/'},
+    );
+    if (json is! Map || json['songs'] is! List) return const [];
+    return [
+      for (final item in json['songs'] as List)
         if (item is Map) _wySong(item.cast<String, dynamic>()),
     ].where((song) => song.platformId.isNotEmpty).toList();
   }

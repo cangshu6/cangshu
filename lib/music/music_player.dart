@@ -91,7 +91,15 @@ class MusicPlayerController extends ChangeNotifier {
           song,
           store.quality,
         );
-        await _player.setUrl(url);
+        await _player.setUrl(
+          url,
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Linux; Android 13; Mobile) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/120.0 Mobile Safari/537.36',
+          },
+        );
       }
       store.recordRecent(song);
       await _player.play();

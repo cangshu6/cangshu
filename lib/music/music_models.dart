@@ -83,37 +83,72 @@ class MusicSong {
   }
 
   /// LX musicInfo：字段名照洛雪规范，脚本按 source 取对应 id。
-  Map<String, Object?> toMusicInfo() => {
-    'name': name,
-    'title': name,
-    'singer': singer,
-    'artist': singer,
-    'albumName': albumName,
-    'albumId': albumId,
-    'interval': durationText,
-    'duration': durationSeconds,
-    'source': source,
-    'songmid': platformId.isNotEmpty ? platformId : hash,
-    'strMediaMid': mediaMid,
-    'id': platformId,
-    'hash': hash,
-    'rid': platformId.isNotEmpty ? platformId : hash,
-    'musicrid': platformId.isNotEmpty ? platformId : hash,
-    'copyrightId': platformId.isNotEmpty ? platformId : hash,
-    'albumAudioId': albumAudioId,
-    'img': coverUrl,
-    'pic': coverUrl,
-    'types': [
+  /// 空字段必须省略而不是给空串：脚本常用 `hash ?? songmid ?? id`
+  /// 取 id，空串不是 null 会被当成有效 id，导致「缺少 songId」。
+  Map<String, Object?> toMusicInfo() {
+    final songId = platformId.isNotEmpty ? platformId : hash;
+    // kg 各音质有各自 hash，脚本按 _types[quality].hash 取。
+    final qualityHash = <String, String>{
+      if (hash.isNotEmpty) '128k': hash,
+      if (hash320.isNotEmpty) '320k': hash320,
+      if (hashFlac.isNotEmpty) 'flac': hashFlac,
+    };
+    final qualitys = <Map<String, Object?>>[
       for (final entry in types.entries)
-        {'type': entry.key, 'size': _sizeText(entry.value)},
-    ],
-    '_types': {
+        if (entry.value > 0)
+          {
+            'type': entry.key,
+            'size': _sizeText(entry.value),
+            if (qualityHash[entry.key] != null)
+              'hash': qualityHash[entry.key],
+          },
+    ];
+    final qualityMap = <String, Object?>{
       for (final entry in types.entries)
-        entry.key: {'size': _sizeText(entry.value)},
-    },
-    'hash320': hash320,
-    'hashFlac': hashFlac,
-  };
+        if (entry.value > 0)
+          entry.key: {
+            'size': _sizeText(entry.value),
+            if (qualityHash[entry.key] != null)
+              'hash': qualityHash[entry.key],
+          },
+    };
+    return {
+      'name': name,
+      'title': name,
+      'singer': singer,
+      'artist': singer,
+      if (albumName.isNotEmpty) 'albumName': albumName,
+      if (albumId.isNotEmpty) 'albumId': albumId,
+      if (durationText.isNotEmpty) 'interval': durationText,
+      'duration': durationSeconds,
+      'source': source,
+      if (songId.isNotEmpty) 'songmid': songId,
+      if (mediaMid.isNotEmpty) 'strMediaMid': mediaMid,
+      if (platformId.isNotEmpty) 'id': platformId,
+      if (hash.isNotEmpty) 'hash': hash,
+      if (songId.isNotEmpty) 'rid': songId,
+      if (songId.isNotEmpty) 'musicrid': songId,
+      if (songId.isNotEmpty) 'copyrightId': songId,
+      if (albumAudioId.isNotEmpty) 'albumAudioId': albumAudioId,
+      if (coverUrl.isNotEmpty) 'img': coverUrl,
+      if (coverUrl.isNotEmpty) 'pic': coverUrl,
+      'types': qualitys,
+      '_types': qualityMap,
+      if (hash320.isNotEmpty) 'hash320': hash320,
+      if (hashFlac.isNotEmpty) 'hashFlac': hashFlac,
+      // 洛雪桌面端格式：id 在 meta 下，部分脚本只认 meta。
+      'meta': {
+        if (songId.isNotEmpty) 'songId': songId,
+        if (albumName.isNotEmpty) 'albumName': albumName,
+        if (albumId.isNotEmpty) 'albumId': albumId,
+        if (coverUrl.isNotEmpty) 'picUrl': coverUrl,
+        if (hash.isNotEmpty) 'hash': hash,
+        if (mediaMid.isNotEmpty) 'strMediaMid': mediaMid,
+        'qualitys': qualitys,
+        '_qualitys': qualityMap,
+      },
+    };
+  }
 
   static String _sizeText(int bytes) {
     if (bytes <= 0) return '';
@@ -236,12 +271,68 @@ class MusicRank {
     required this.name,
     this.coverUrl = '',
     this.intro = '',
+    this.platform = 'wy',
+    this.playCount = 0,
+    this.songCount = 0,
+    this.updateFrequency = '',
+    this.topSongs = const [],
   });
 
   final String id;
   final String name;
   final String coverUrl;
   final String intro;
+
+  /// 平台代号 wy/kg/kw/tx。
+  final String platform;
+  final int playCount;
+  final int songCount;
+
+  /// 更新频率文案，如「每天」「每周四更新」「刚刚更新」。
+  final String updateFrequency;
+
+  /// 前几名歌曲（首页榜单卡展示用，可为空）。
+  final List<MusicSong> topSongs;
+
+  String get playCountText {
+    if (playCount <= 0) return '';
+    if (playCount >= 100000000) {
+      return '${(playCount / 100000000).toStringAsFixed(1)}亿';
+    }
+    if (playCount >= 10000) {
+      return '${(playCount / 10000).toStringAsFixed(1)}万';
+    }
+    return '$playCount';
+  }
+
+  MusicRank copyWith({List<MusicSong>? topSongs}) => MusicRank(
+    id: id,
+    name: name,
+    coverUrl: coverUrl,
+    intro: intro,
+    platform: platform,
+    playCount: playCount,
+    songCount: songCount,
+    updateFrequency: updateFrequency,
+    topSongs: topSongs ?? this.topSongs,
+  );
+}
+
+/// 歌手（网易/酷狗歌手列表）。
+class MusicArtist {
+  const MusicArtist({
+    required this.id,
+    required this.name,
+    this.coverUrl = '',
+    this.platform = 'wy',
+  });
+
+  final String id;
+  final String name;
+  final String coverUrl;
+
+  /// 平台代号 wy/kg。
+  final String platform;
 }
 
 /// 已导入的 LX 音源脚本（空壳，音源由用户导入，不内置）。

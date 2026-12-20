@@ -29,7 +29,14 @@ class LxHost {
     final script = await store.readSourceScript(source);
     final runtime = _SourceRuntime(source, script);
     _runtimes[source.id] = runtime;
-    await runtime.init();
+    try {
+      await runtime.init();
+    } catch (_) {
+      // 初始化失败不缓存坏运行时，下次重试重新加载。
+      _runtimes.remove(source.id);
+      runtime.dispose();
+      rethrow;
+    }
     // 把脚本声明的平台/音质回写索引，音源管理页展示。
     if (runtime.platforms.isNotEmpty &&
         (source.platforms.isEmpty || source.qualities.isEmpty)) {
@@ -71,7 +78,8 @@ class LxHost {
               !runtime.platforms.contains(song.source)) {
             continue;
           }
-          final url = await runtime.callMusicUrl(song, tryQuality);
+          var url = (await runtime.callMusicUrl(song, tryQuality)).trim();
+          if (url.startsWith('//')) url = 'https:$url';
           if (url.startsWith('http')) return url;
           lastError = Exception('${source.name} 返回的链接无效');
         } catch (error) {
@@ -126,9 +134,21 @@ class _SourceRuntime {
 
   void _evaluate(String code) {
     final result = _runtime.evaluate(code);
+    _pumpJobs();
     if (result.isError) {
       throw Exception('音源脚本运行出错：${result.stringResult}');
     }
+  }
+
+  /// QuickJS 的 Promise 微任务不会自动跑：evaluate 后、请求/定时器
+  /// 回调送达后都必须泵 executePendingJob，否则脚本 async handler
+  /// 永远停在 await，取链超时（真机无法播放的断点之一）。
+  void _pumpJobs() {
+    try {
+      for (var i = 0; i < 1000; i++) {
+        if (_runtime.executePendingJob() <= 0) break;
+      }
+    } catch (_) {}
   }
 
   Map<String, dynamic> _decode(Object? args) {
@@ -173,9 +193,14 @@ class _SourceRuntime {
     final body = payload['body'];
     final timeoutMs = (payload['timeout'] as num?)?.toInt() ?? 20000;
     final client = HttpClient(context: appSecurityContext)
-      ..connectionTimeout = const Duration(seconds: 12);
+      ..connectionTimeout = const Duration(seconds: 12)
+      // 脚本没给 UA 时用浏览器 UA，Dart 默认 UA 会被部分后端拦。
+      ..userAgent =
+          'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
     try {
       final request = await client.openUrl(method, Uri.parse(url));
+      request.headers.set(HttpHeaders.acceptHeader, '*/*');
       if (headers is Map) {
         headers.forEach((key, value) {
           try {
@@ -183,11 +208,18 @@ class _SourceRuntime {
           } catch (_) {}
         });
       }
-      if (body is String && body.isNotEmpty) request.write(body);
+      if (body is String && body.isNotEmpty) {
+        // 必须带 content-length：chunked POST 会被不少后端拒收。
+        final bytes = utf8.encode(body);
+        request.contentLength = bytes.length;
+        request.add(bytes);
+      }
       final response = await request.close().timeout(
         Duration(milliseconds: timeoutMs),
       );
-      final text = await response.transform(utf8.decoder).join();
+      final text = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join();
       final responseHeaders = <String, String>{};
       response.headers.forEach((name, values) {
         responseHeaders[name] = values.join(', ');
@@ -213,6 +245,7 @@ class _SourceRuntime {
       _runtime.evaluate(
         'globalThis.__lxDeliverRequest($id, ${errorJson ?? 'null'}, $respJson)',
       );
+      _pumpJobs();
     } catch (_) {}
   }
 
@@ -223,6 +256,7 @@ class _SourceRuntime {
     Timer(Duration(milliseconds: delay), () {
       try {
         _runtime.evaluate('globalThis.__lxFireTimer($id)');
+        _pumpJobs();
       } catch (_) {}
     });
   }
@@ -269,13 +303,21 @@ class _SourceRuntime {
       'info': {'musicInfo': song.toMusicInfo(), 'type': quality},
     });
     _evaluate('globalThis.__lxCallHandler($callId, $payload)');
-    return completer.future.timeout(
-      const Duration(seconds: 30),
-      onTimeout: () {
-        _pendingCalls.remove(callId);
-        throw Exception('${source.name} 取链超时');
-      },
+    // 兜底泵微任务：脚本内部 setTimeout/Promise 链任何一步排队
+    // 都能继续跑，不只靠回调送达时泵。
+    final pump = Timer.periodic(
+      const Duration(milliseconds: 100),
+      (_) => _pumpJobs(),
     );
+    return completer.future
+        .timeout(
+          const Duration(seconds: 30),
+          onTimeout: () {
+            _pendingCalls.remove(callId);
+            throw Exception('${source.name} 取链超时');
+          },
+        )
+        .whenComplete(pump.cancel);
   }
 
   void dispose() {
