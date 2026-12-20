@@ -7,13 +7,15 @@ import 'package:crypto/crypto.dart';
 import '../app_http.dart';
 import 'music_models.dart';
 
-/// 五平台 catalog（照慕夏思路）：酷狗 / 酷我 / QQ / 网易 / 咪咕
+/// 四平台 catalog（照慕夏思路）：酷狗 / 酷我 / QQ / 网易
+/// （咪咕接口签名限制一直不可用，2026-12-20 hao 要求删除，UI 已去；
+/// 下方 mg 分支为死代码保留，不再有入口）。
 /// 公开接口直连，负责搜索、热门歌单、排行榜、歌单详情、歌词。
 /// 播放链接不在这里取——由用户导入的 LX 音源脚本解析。
 ///
 /// 云端实测（2026-12-20）：酷狗/酷我/网易搜索与歌单通，QQ 歌单广场
-/// 通、搜索接口云出口返回空（真机网络可能正常），咪咕搜索需签名头
-/// 暂未通。失败时抛错，UI 显示并可切平台。
+/// 通、搜索接口云出口返回空（真机网络可能正常）。
+/// 失败时抛错，UI 显示并可切平台。
 class MusicPlatform {
   const MusicPlatform(this.id, this.name);
   final String id;
@@ -25,20 +27,18 @@ const musicPlatforms = <MusicPlatform>[
   MusicPlatform('kw', '酷我'),
   MusicPlatform('tx', 'QQ'),
   MusicPlatform('wy', '网易'),
-  MusicPlatform('mg', '咪咕'),
 ];
 
 String platformName(String id) => musicPlatforms
     .firstWhere((p) => p.id == id, orElse: () => MusicPlatform(id, id))
     .name;
 
-/// 搜索页平台胶囊短名（照慕夏：小狗/小易/小Q/小酷/咪咕）。
+/// 搜索页平台胶囊短名（照慕夏：小狗/小易/小Q/小酷）。
 String platformShortName(String id) => switch (id) {
   'kg' => '小狗',
   'wy' => '小易',
   'tx' => '小Q',
   'kw' => '小酷',
-  'mg' => '咪咕',
   _ => platformName(id),
 };
 
@@ -1772,8 +1772,9 @@ class CatalogApi {
     return artist;
   }
 
-  /// MV 播放直链：酷狗 trackermv / 网易 brs。酷我/QQ/咪咕暂无
-  /// 可用取链，抛错明确提示。
+  /// MV 播放直链：酷狗 trackermv / 网易 brs / 酷我 wapi playUrl
+  /// （www 域名要 Secret 签名且云出口 illegal，wapi 域名免签名直给
+  /// mp4，2026-12-20 云端实测通）。QQ 暂无可用取链，抛错明确提示。
   Future<String> mvUrl(MusicMv mv) async {
     if (mv.platform == 'kg') {
       final hash = mv.id.toUpperCase();
@@ -1809,8 +1810,19 @@ class CatalogApi {
       }
       throw Exception('这个 MV 暂时取不到播放链接');
     }
+    if (mv.platform == 'kw') {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/v1/www/music/playUrl'
+        '?mid=${mv.id}&type=mv&httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final url = data is Map ? '${data['url'] ?? ''}' : '';
+      if (url.isNotEmpty) return url;
+      throw Exception('这个 MV 暂时取不到播放链接');
+    }
     throw Exception(
-      '${platformShortName(mv.platform)} MV 暂不支持播放，请切小狗/小易的 MV',
+      '${platformShortName(mv.platform)} MV 暂不支持播放，请切小狗/小易/小酷的 MV',
     );
   }
 
