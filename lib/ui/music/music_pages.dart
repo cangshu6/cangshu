@@ -53,6 +53,7 @@ class MusicDetailHeader extends StatefulWidget {
     this.creator = '',
     this.creatorAvatar = '',
     this.showActions = true,
+    this.tags = const [],
   });
 
   final String title;
@@ -79,6 +80,9 @@ class MusicDetailHeader extends StatefulWidget {
 
   /// 歌手页照慕夏不显示播放全部行。
   final bool showActions;
+
+  /// 歌单标签（欧美/流行…），meta 下一行小胶囊。
+  final List<String> tags;
 
   @override
   State<MusicDetailHeader> createState() => _MusicDetailHeaderState();
@@ -228,6 +232,35 @@ class _MusicDetailHeaderState extends State<MusicDetailHeader> {
                   ),
                 ],
               ),
+              if (widget.tags.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final tag in widget.tags)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest.withValues(
+                            alpha: 0.7,
+                          ),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          zh(tag),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurface.withValues(alpha: 0.75),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               if (widget.intro.trim().isNotEmpty) ...[
                 const SizedBox(height: 14),
                 InkWell(
@@ -1807,9 +1840,10 @@ class _MusicPlaylistDetailPageState extends State<MusicPlaylistDetailPage> {
                   MusicDetailHeader(
                     title: playlist.name,
                     coverUrl: playlist.coverUrl,
-                    platform: playlist.local ? '' : playlist.platform,
+                    platform: playlist.platform,
                     creator: playlist.creator,
                     creatorAvatar: playlist.creatorAvatar,
+                    tags: playlist.tags,
                     meta:
                         '${_songs.length} 首'
                         '${playlist.playCount > 0 ? ' · ${playlist.playCountText} 播放' : ''}',
@@ -1839,9 +1873,15 @@ class _MusicPlaylistDetailPageState extends State<MusicPlaylistDetailPage> {
                                   id: favId,
                                   name: playlist.name,
                                   coverUrl: playlist.coverUrl,
+                                  playCount: playlist.playCount,
+                                  songCount: _songs.length,
+                                  intro: playlist.intro,
                                   songs: _songs,
                                   local: true,
                                   platform: playlist.platform,
+                                  creator: playlist.creator,
+                                  creatorAvatar: playlist.creatorAvatar,
+                                  tags: playlist.tags,
                                 ),
                               );
                             }
@@ -2228,23 +2268,19 @@ class MusicPlaylistsPage extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(SnackBar(content: Text(zh('正在导入…'))));
     try {
-      final songs = await CatalogApi.instance.playlistSongs(
+      // 拉全详情（真名/封面/创建者/简介/标签）+ 全部歌曲再存，
+      // 不再只拉第一页、拼「平台歌单 id」当名字。
+      final playlist = await CatalogApi.instance.importPlaylist(
         parsed.$1,
         parsed.$2,
       );
-      if (songs.isEmpty) throw Exception('歌单里没有歌曲或接口无数据');
-      store.savePlaylist(
-        MusicPlaylist(
-          id: 'local-${DateTime.now().millisecondsSinceEpoch}',
-          name: zh('${platformName(parsed.$1)}歌单 ${parsed.$2}'),
-          coverUrl: songs.first.coverUrl,
-          songs: songs,
-          local: true,
-          platform: parsed.$1,
-        ),
-      );
+      store.savePlaylist(playlist);
       messenger.showSnackBar(
-        SnackBar(content: Text(zh('已导入 ${songs.length} 首'))),
+        SnackBar(
+          content: Text(
+            zh('已导入「${playlist.name}」${playlist.songs.length} 首'),
+          ),
+        ),
       );
     } catch (error) {
       messenger.showSnackBar(SnackBar(content: Text('$error')));
@@ -2252,38 +2288,187 @@ class MusicPlaylistsPage extends StatelessWidget {
   }
 }
 
-/// 本地页签：扫描常见目录的音频文件。
+/// 本地页签：MediaStore 扫全机音频（照慕夏）。
+/// 触发时机（hao 纠正）：进页不自动弹权限——先静默查，已授权
+/// 直接扫；未授权显示「扫描本地音乐」按钮，点扫描/刷新才弹
+/// 系统权限「请求访问您的音乐与音频」，拒绝给去设置入口。
 class MusicLocalPage extends StatefulWidget {
-  const MusicLocalPage({super.key, required this.store});
+  const MusicLocalPage({super.key, required this.store, this.active = false});
   final MusicStore store;
+
+  /// 页签是否当前显示（IndexedStack 会预建所有页，靠它判断进页）。
+  final bool active;
 
   @override
   State<MusicLocalPage> createState() => _MusicLocalPageState();
 }
 
-class _MusicLocalPageState extends State<MusicLocalPage> {
+class _MusicLocalPageState extends State<MusicLocalPage>
+    with WidgetsBindingObserver {
+  static const _channel = MethodChannel('duanju/device');
+
   List<MusicSong>? _songs;
   var _scanning = false;
+  var _denied = false;
+  var _checkedOnce = false;
+  var _query = '';
+  var _sortAsc = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.active) _enter();
+  }
+
+  @override
+  void didUpdateWidget(MusicLocalPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) _enter();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从系统设置改完权限回来：静默重查，已授权自动扫。
+    if (state == AppLifecycleState.resumed && _denied && widget.active) {
+      _enter();
+    }
+  }
+
+  /// 进页：只静默查权限，不弹框。已授权直接扫描；
+  /// 未授权停在空状态，等用户点扫描才申请。
+  Future<void> _enter() async {
+    if (_scanning) return;
+    var granted = false;
+    try {
+      granted =
+          await _channel.invokeMethod<bool>('checkAudioPermission') ?? false;
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _checkedOnce = true);
+    if (granted) {
+      _denied = false;
+      await _scan();
+    } else if (_songs == null) {
+      setState(() => _denied = false);
+    }
+  }
+
+  /// 点扫描/刷新：未授权先弹系统权限，允许后扫描；
+  /// 拒绝显示去设置入口。
+  Future<void> _requestAndScan() async {
+    if (_scanning) return;
+    var granted = false;
+    try {
+      granted =
+          await _channel.invokeMethod<bool>('requestAudioPermission') ??
+          false;
+    } catch (_) {}
+    if (!mounted) return;
+    if (!granted) {
+      setState(() {
+        _denied = true;
+        _checkedOnce = true;
+      });
+      return;
+    }
+    setState(() => _denied = false);
+    await _scan();
+  }
+
+  Future<void> _openSettings() async {
+    try {
+      await _channel.invokeMethod<bool>('openAppPermissionSettings');
+    } catch (_) {}
+  }
 
   Future<void> _scan() async {
-    setState(() => _scanning = true);
+    if (_scanning) return;
+    setState(() {
+      _scanning = true;
+      _error = null;
+    });
     final songs = <MusicSong>[];
-    final dirs = <Directory>[
-      widget.store.effectiveDownloadsDir,
-      widget.store.downloadsDir,
-      Directory('/storage/emulated/0/Music'),
-      Directory('/storage/emulated/0/Download'),
-      Directory('/storage/emulated/0/Download/Music'),
-    ];
+    final seenPaths = <String>{};
+    try {
+      final rows = await _channel.invokeListMethod<dynamic>(
+        'scanLocalAudio',
+        {'filterRecordings': widget.store.filterRecordings},
+      );
+      for (final row in rows ?? const []) {
+        if (row is! Map) continue;
+        final pathValue = '${row['path'] ?? ''}';
+        if (pathValue.isEmpty || !seenPaths.add(pathValue)) continue;
+        final title = '${row['title'] ?? ''}'.trim();
+        final artist = '${row['artist'] ?? ''}'.trim();
+        songs.add(
+          MusicSong(
+            id: 'local:$pathValue',
+            name: title.isEmpty
+                ? path.basenameWithoutExtension(pathValue)
+                : title,
+            singer: (artist.isEmpty || artist == '<unknown>')
+                ? zh('未知歌手')
+                : artist,
+            albumName: '${row['album'] ?? ''}'.trim(),
+            albumId: '${row['albumId'] ?? ''}',
+            durationSeconds: (((row['durationMs'] as num?) ?? 0) / 1000)
+                .round(),
+            coverUrl: '${row['coverPath'] ?? ''}',
+            localPath: pathValue,
+          ),
+        );
+      }
+    } on PlatformException catch (e) {
+      if (e.code == 'permission_denied') {
+        if (mounted) {
+          setState(() {
+            _denied = true;
+            _scanning = false;
+          });
+        }
+        return;
+      }
+      _error = e.message ?? e.code;
+    } catch (e) {
+      _error = '$e';
+    }
+    // 补扫应用下载目录（自己下载的歌可能还没进 MediaStore）。
+    await _scanDownloads(songs, seenPaths);
+    songs.sort((a, b) => a.name.compareTo(b.name));
+    if (!mounted) return;
+    setState(() {
+      _songs = songs;
+      _scanning = false;
+      _checkedOnce = true;
+    });
+  }
+
+  Future<void> _scanDownloads(
+    List<MusicSong> songs,
+    Set<String> seenPaths,
+  ) async {
     const extensions = {'.mp3', '.flac', '.m4a', '.aac', '.ogg', '.wav'};
-    for (final dir in dirs) {
+    for (final dir in {
+      widget.store.effectiveDownloadsDir.path,
+      widget.store.downloadsDir.path,
+    }) {
       try {
-        if (!await dir.exists()) continue;
-        await for (final entity in dir.list(recursive: true)) {
+        final directory = Directory(dir);
+        if (!await directory.exists()) continue;
+        await for (final entity in directory.list(recursive: true)) {
           if (entity is! File) continue;
           if (!extensions.contains(path.extension(entity.path).toLowerCase())) {
             continue;
           }
+          if (!seenPaths.add(entity.path)) continue;
           final base = path.basenameWithoutExtension(entity.path);
           if (widget.store.filterRecordings) {
             final lower = entity.path.toLowerCase();
@@ -2307,16 +2492,36 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
         }
       } catch (_) {}
     }
-    if (!mounted) return;
-    setState(() {
-      _songs = songs;
-      _scanning = false;
-    });
+  }
+
+  List<MusicSong> get _visible {
+    final all = _songs ?? const <MusicSong>[];
+    final q = _query.trim().toLowerCase();
+    final list = q.isEmpty
+        ? [...all]
+        : all
+              .where(
+                (s) =>
+                    s.name.toLowerCase().contains(q) ||
+                    s.singer.toLowerCase().contains(q) ||
+                    s.albumName.toLowerCase().contains(q),
+              )
+              .toList();
+    list.sort(
+      (a, b) =>
+          _sortAsc ? a.name.compareTo(b.name) : b.name.compareTo(a.name),
+    );
+    return list;
   }
 
   @override
   Widget build(BuildContext context) {
     final songs = _songs;
+    final visible = _visible;
+    final totalMinutes = (songs ?? const <MusicSong>[]).fold<int>(
+      0,
+      (sum, s) => sum + s.durationSeconds,
+    );
     return Scaffold(
       extendBody: true,
       appBar: AppBar(
@@ -2325,12 +2530,36 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
-            onPressed: _scanning ? null : _scan,
+            onPressed: _scanning ? null : _requestAndScan,
           ),
         ],
       ),
       body: _scanning
           ? const Center(child: CircularProgressIndicator())
+          : _denied
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.library_music_rounded, size: 64),
+                    const SizedBox(height: 16),
+                    Text(zh('没有音乐与音频访问权限，扫不到本地歌曲')),
+                    const SizedBox(height: 24),
+                    FilledButton(
+                      onPressed: _requestAndScan,
+                      child: Text(zh('重新申请权限')),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                      onPressed: _openSettings,
+                      child: Text(zh('去系统设置开启')),
+                    ),
+                  ],
+                ),
+              ),
+            )
           : songs == null
           ? Center(
               child: Column(
@@ -2341,23 +2570,112 @@ class _MusicLocalPageState extends State<MusicLocalPage> {
                   Text(zh('还没有扫描本地音乐')),
                   const SizedBox(height: 24),
                   FilledButton(
-                    onPressed: _scan,
+                    onPressed: _checkedOnce ? _requestAndScan : null,
                     child: Text(zh('扫描本地音乐')),
                   ),
                 ],
               ),
             )
-          : songs.isEmpty
-          ? Center(child: Text(zh('没扫到本地歌曲（Music/Download 目录）')))
-          : ListView.builder(
-              // 页签页底部留白让过主页一体式毛玻璃底栏。
-              padding: const EdgeInsets.only(bottom: 160),
-              itemCount: songs.length,
-              itemBuilder: (context, index) => MusicSongTile(
-                store: widget.store,
-                song: songs[index],
-                onTap: () => _play(context, widget.store, songs, index),
-              ),
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        zh(
+                          '${songs.length} 首 · 约 ${(totalMinutes / 60).ceil()} 分钟',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        onChanged: (v) => setState(() => _query = v),
+                        decoration: InputDecoration(
+                          hintText: zh('搜索歌名 / 歌手 / 专辑'),
+                          prefixIcon: const Icon(Icons.search_rounded),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(28),
+                            borderSide: BorderSide.none,
+                          ),
+                          filled: true,
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          FilledButton.icon(
+                            onPressed: visible.isEmpty
+                                ? null
+                                : () => _play(context, widget.store, visible, 0),
+                            icon: const Icon(Icons.play_arrow_rounded),
+                            label: Text(zh('播放全部')),
+                          ),
+                          const SizedBox(width: 10),
+                          OutlinedButton.icon(
+                            onPressed: visible.isEmpty
+                                ? null
+                                : () => _play(
+                                    context,
+                                    widget.store,
+                                    visible,
+                                    Random().nextInt(visible.length),
+                                  ),
+                            icon: const Icon(Icons.shuffle_rounded),
+                            label: Text(zh('随机')),
+                          ),
+                          const Spacer(),
+                          TextButton.icon(
+                            onPressed: () =>
+                                setState(() => _sortAsc = !_sortAsc),
+                            icon: Icon(
+                              _sortAsc
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_downward_rounded,
+                              size: 16,
+                            ),
+                            label: Text(zh('歌名')),
+                          ),
+                        ],
+                      ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            _error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: visible.isEmpty
+                      ? Center(
+                          child: Text(
+                            zh(
+                              songs.isEmpty
+                                  ? '没扫到本地歌曲'
+                                  : '没有匹配的歌曲',
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          // 页签页底部留白让过主页一体式毛玻璃底栏。
+                          padding: const EdgeInsets.only(bottom: 160),
+                          itemCount: visible.length,
+                          itemBuilder: (context, index) => MusicSongTile(
+                            store: widget.store,
+                            song: visible[index],
+                            onTap: () =>
+                                _play(context, widget.store, visible, index),
+                          ),
+                        ),
+                ),
+              ],
             ),
     );
   }

@@ -87,6 +87,17 @@ class _MusicNetworkImageState extends State<_MusicNetworkImage> {
 
   @override
   Widget build(BuildContext context) {
+    // 本地封面（MediaStore 缩略图缓存文件）走 Image.file。
+    if (widget.url.startsWith('/') || widget.url.startsWith('file://')) {
+      final file = File(widget.url.replaceFirst('file://', ''));
+      return Image.file(
+        file,
+        width: widget.width,
+        height: widget.height,
+        fit: widget.fit,
+        errorBuilder: widget.errorBuilder,
+      );
+    }
     final candidates = musicImageCandidates(widget.url);
     final index = _attempt.clamp(0, candidates.length - 1);
     return Image.network(
@@ -298,7 +309,7 @@ class _MusicAppPageState extends State<MusicAppPage> {
                     onOpenTab: (tab) => setState(() => _tab = tab),
                   ),
                   MusicPlaylistsPage(store: store),
-                  MusicLocalPage(store: store),
+                  MusicLocalPage(store: store, active: _tab == 2),
                   MusicMinePage(store: store),
                 ],
               ),
