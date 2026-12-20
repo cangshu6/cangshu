@@ -469,21 +469,52 @@ class LegadoEngine {
   // ================= URL 规格 / 模板 =================
 
   /// 拆 url,{options}：options 是 JSON 或单引号宽松写法。
+  /// 也认已被百分号编码的尾巴 ,%7B...%7D（旧版把选项拼进路径
+  /// 存下的章节链接，如 ...html,%7B%22charset%22:%22gbk%22%7D），
+  /// 解码后按选项处理，不再当路径请求出 404。
   static ({String url, Map<String, dynamic> options}) _parseUrlSpec(
     String spec,
   ) {
+    const knownKeys = {
+      'charset',
+      'method',
+      'body',
+      'headers',
+      'retry',
+      'type',
+      'webView',
+      'webJs',
+      'js',
+    };
     final candidates = <int>[];
-    var index = spec.indexOf(',{');
-    while (index >= 0) {
-      candidates.add(index);
-      index = spec.indexOf(',{', index + 1);
+    for (final marker in const [',', ', ']) {
+      var index = spec.indexOf('$marker{');
+      while (index >= 0) {
+        candidates.add(index);
+        index = spec.indexOf('$marker{', index + 1);
+      }
     }
+    final lower = spec.toLowerCase();
+    var encoded = lower.indexOf(',%7b');
+    while (encoded >= 0) {
+      candidates.add(encoded);
+      encoded = lower.indexOf(',%7b', encoded + 1);
+    }
+    candidates.sort();
     // 从最后一个候选往前试，options 在末尾的概率最高。
     for (final candidate in candidates.reversed) {
-      final tail = spec.substring(candidate + 1).trim();
-      if (!tail.endsWith('}')) continue;
+      var tail = spec.substring(candidate + 1).trim();
+      if (tail.toLowerCase().startsWith('%7b')) {
+        try {
+          tail = Uri.decodeComponent(tail).trim();
+        } catch (_) {
+          continue;
+        }
+      }
+      if (!tail.startsWith('{') || !tail.endsWith('}')) continue;
       final parsed = _looseJson(tail);
-      if (parsed is Map) {
+      if (parsed is Map &&
+          parsed.keys.any((key) => knownKeys.contains('$key'))) {
         return (
           url: spec.substring(0, candidate).trim(),
           options: parsed.cast<String, dynamic>(),
@@ -642,24 +673,45 @@ class LegadoEngine {
   /// 相对链接按 base 补全。
   static String resolveUrl(String base, String url) => _resolveUrl(base, url);
 
-  static String _resolveUrl(String base, String url) {
+  /// 相对链接按 base 补全。尾部 ,{options}（charset/method 等）先拆下，
+  /// 只补全 URL 部分再原样拼回——直接 Uri 解析会把选项编码进路径
+  /// （,%7B%22charset%22...%7D）导致正文 404。stripOptions 用于封面/
+  /// 正文图片这类直接加载的链接，选项对图片组件无用、留着反而打不开。
+  static String _resolveUrl(
+    String base,
+    String url, {
+    bool stripOptions = false,
+  }) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return '';
     if (trimmed.startsWith('data:') || trimmed.startsWith('javascript:')) {
       return trimmed;
     }
-    final baseUri = _safeUri(base);
-    if (baseUri == null) return trimmed;
-    var target = trimmed;
+    final parsed = _parseUrlSpec(trimmed);
+    final baseUri = _safeUri(_parseUrlSpec(base.trim()).url);
+    if (baseUri == null) {
+      return stripOptions && parsed.options.isNotEmpty
+          ? parsed.url
+          : trimmed;
+    }
+    var target = parsed.url;
     if (target.startsWith('//')) {
       target = '${baseUri.scheme}:$target';
     }
     final targetUri = _safeUri(target);
-    if (targetUri == null) return trimmed;
+    if (targetUri == null) {
+      return stripOptions && parsed.options.isNotEmpty
+          ? parsed.url
+          : trimmed;
+    }
     try {
-      return baseUri.resolveUri(targetUri).toString();
+      final resolved = baseUri.resolveUri(targetUri).toString();
+      if (parsed.options.isEmpty || stripOptions) return resolved;
+      return '$resolved,${jsonEncode(parsed.options)}';
     } catch (_) {
-      return trimmed;
+      return stripOptions && parsed.options.isNotEmpty
+          ? parsed.url
+          : trimmed;
     }
   }
 
@@ -887,11 +939,27 @@ class LegadoEngine {
           url = '${decoded['url'] ?? ''}';
           body = '${decoded['body'] ?? ''}';
         }
+        // url 也可能带 ,{charset,headers} 选项，拆出来用，别编码进路径。
+        final parsedPost = _parseUrlSpec(url);
+        final postHeaders = <String, String>{};
+        final rawPostHeaders = parsedPost.options['headers'];
+        if (rawPostHeaders is Map) {
+          rawPostHeaders.forEach((k, v) => postHeaders['$k'] = '$v');
+        }
         final fetched = await _fetchRaw(
           ctx.source,
-          _resolveUrl(ctx.baseUrl.isEmpty ? ctx.source.url : ctx.baseUrl, url),
+          _resolveUrl(
+            ctx.baseUrl.isEmpty ? ctx.source.url : ctx.baseUrl,
+            parsedPost.url,
+          ),
           method: 'POST',
-          body: body,
+          body: body.isNotEmpty
+              ? body
+              : '${parsedPost.options['body'] ?? ''}',
+          headers: postHeaders,
+          charset: '${parsedPost.options['charset'] ?? ''}'
+              .trim()
+              .toLowerCase(),
         );
         ctx.ajaxCache['POST:$url\n$body'] = fetched.text;
       case 'MD5':
@@ -2699,6 +2767,7 @@ var cache = {
         cover: _resolveUrl(
           fetched.finalUrl,
           (await field('coverUrl')).trim(),
+          stripOptions: true,
         ),
         intro: _cleanIntro(await field('intro')),
         kind: _stripLabel(_cleanField(await field('kind'))),
@@ -2784,7 +2853,11 @@ var cache = {
       author: pick(_stripLabel(_cleanField(await field('author'))), book.author),
       intro: pick(_cleanIntro(await field('intro')), book.intro),
       cover: pick(
-        _resolveUrl(fetched.finalUrl, (await field('coverUrl')).trim()),
+        _resolveUrl(
+          fetched.finalUrl,
+          (await field('coverUrl')).trim(),
+          stripOptions: true,
+        ),
         book.cover,
       ),
       kind: pick(_stripLabel(_cleanField(await field('kind'))), book.kind),
@@ -3027,7 +3100,7 @@ var cache = {
   Future<int> ping(BookSource source) async {
     final stopwatch = Stopwatch()..start();
     try {
-      await _fetchRaw(source, _resolveUrl(source.url, source.url))
+      await _fetchSpec(source, source.url)
           .timeout(const Duration(seconds: 15));
       return stopwatch.elapsedMilliseconds;
     } catch (_) {
@@ -3093,7 +3166,9 @@ var cache = {
             node.attributes['data-src'] ??
             '';
         if (src.isNotEmpty) {
-          buffer.write('\n[图片：${_resolveUrl(baseUrl, src)}]\n');
+          buffer.write(
+            '\n[图片：${_resolveUrl(baseUrl, src, stripOptions: true)}]\n',
+          );
         }
         return;
       }
