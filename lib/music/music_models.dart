@@ -209,6 +209,7 @@ class MusicPlaylist {
     this.local = false,
     this.platform = 'kg',
     this.creator = '',
+    this.creatorAvatar = '',
   });
 
   /// 酷狗 specialid 或本地歌单 id（local-<时间戳>）。
@@ -228,28 +229,41 @@ class MusicPlaylist {
 
   /// 歌单作者 / 专辑歌手（搜索结果展示用）。
   final String creator;
+  final String creatorAvatar;
 
   String get playCountText {
     if (playCount <= 0) return '';
+    if (playCount >= 100000000) {
+      return '${(playCount / 100000000).toStringAsFixed(1)}亿';
+    }
     if (playCount >= 10000) {
       return '${(playCount / 10000).toStringAsFixed(1)}万';
     }
     return '$playCount';
   }
 
-  MusicPlaylist copyWith({String? name, List<MusicSong>? songs}) =>
-      MusicPlaylist(
-        id: id,
-        name: name ?? this.name,
-        coverUrl: coverUrl,
-        playCount: playCount,
-        songCount: songs?.length ?? songCount,
-        intro: intro,
-        songs: songs ?? this.songs,
-        local: local,
-        platform: platform,
-        creator: creator,
-      );
+  MusicPlaylist copyWith({
+    String? name,
+    List<MusicSong>? songs,
+    String? coverUrl,
+    String? intro,
+    String? creator,
+    String? creatorAvatar,
+    int? playCount,
+    int? songCount,
+  }) => MusicPlaylist(
+    id: id,
+    name: name ?? this.name,
+    coverUrl: coverUrl ?? this.coverUrl,
+    playCount: playCount ?? this.playCount,
+    songCount: songs?.length ?? songCount ?? this.songCount,
+    intro: intro ?? this.intro,
+    songs: songs ?? this.songs,
+    local: local,
+    platform: platform,
+    creator: creator ?? this.creator,
+    creatorAvatar: creatorAvatar ?? this.creatorAvatar,
+  );
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -330,17 +344,48 @@ class MusicArtist {
     required this.name,
     this.coverUrl = '',
     this.platform = 'wy',
+    this.intro = '',
+    this.songCount = 0,
+    this.albumCount = 0,
   });
 
   final String id;
   final String name;
   final String coverUrl;
 
-  /// 平台代号 wy/kg。
+  /// 平台代号 wy/kg/kw/tx。
   final String platform;
+
+  /// 简介与歌曲/专辑数（歌手详情接口补齐，列表可为空）。
+  final String intro;
+  final int songCount;
+  final int albumCount;
+
+  MusicArtist copyWith({
+    String? name,
+    String? coverUrl,
+    String? intro,
+    int? songCount,
+    int? albumCount,
+  }) => MusicArtist(
+    id: id,
+    name: name ?? this.name,
+    coverUrl: coverUrl ?? this.coverUrl,
+    platform: platform,
+    intro: intro ?? this.intro,
+    songCount: songCount ?? this.songCount,
+    albumCount: albumCount ?? this.albumCount,
+  );
 }
 
-/// MV（搜索结果展示；暂无 MV 播放，点开提示）。
+/// 歌单广场分类（各平台自己的分类，id 含义随平台）。
+class MusicPlaylistCategory {
+  const MusicPlaylistCategory(this.id, this.name);
+  final String id;
+  final String name;
+}
+
+/// MV（搜索结果，点开取链播放）。
 class MusicMv {
   const MusicMv({
     required this.id,

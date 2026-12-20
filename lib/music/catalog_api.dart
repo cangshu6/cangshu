@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import '../app_http.dart';
 import 'music_models.dart';
 
@@ -696,6 +698,7 @@ class CatalogApi {
               _firstText([item['pic300'], item['pic'], item['pic120']]),
             ),
             platform: 'kw',
+            songCount: _int(item['musicNum']),
           ),
     ];
   }
@@ -908,20 +911,24 @@ class CatalogApi {
 
   // ---------- 热门歌单 ----------
 
+  /// 热门歌单。[categoryId] 为广场分类 id（空 = 全部），含义随平台：
+  /// kg special_tag_id / wy 分类名 / kw `id|digest` / tx categoryId。
   Future<List<MusicPlaylist>> hotPlaylists(
     String platform, {
     int page = 1,
+    String categoryId = '',
   }) => switch (platform) {
-    'kw' => _hotKw(page),
-    'tx' => _hotTx(page),
-    'wy' => _hotWy(page),
+    'kw' => _hotKw(page, categoryId),
+    'tx' => _hotTx(page, categoryId),
+    'wy' => _hotWy(page, categoryId),
     'mg' => _hotMg(page),
-    _ => _hotKg(page),
+    _ => _hotKg(page, categoryId),
   };
 
-  Future<List<MusicPlaylist>> _hotKg(int page) async {
+  Future<List<MusicPlaylist>> _hotKg(int page, String categoryId) async {
     final json = await _request(
-      'http://mobilecdn.kugou.com/api/v3/tag/specialList?tagid=0&sort=3'
+      'http://mobilecdn.kugou.com/api/v3/tag/specialList'
+      '?tagid=${categoryId.isEmpty ? 0 : categoryId}&sort=3'
       '&page=$page&pagesize=30&showtype=10&version=9108&plat=0',
     );
     return [
@@ -935,14 +942,22 @@ class CatalogApi {
             songCount: _int(item['songcount']),
             intro: '${item['intro'] ?? ''}',
             platform: 'kg',
+            creator: '${item['username'] ?? ''}',
           ),
     ].where((playlist) => playlist.id.isNotEmpty).toList();
   }
 
-  Future<List<MusicPlaylist>> _hotKw(int page) async {
+  Future<List<MusicPlaylist>> _hotKw(int page, String categoryId) async {
+    // 分类走 getTagPlayList（id+digest），全部走热门推荐。
+    final parts = categoryId.split('|');
     final json = await _request(
-      'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
-      '?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30&order=hot',
+      parts.length == 2
+          ? 'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagPlayList'
+                '?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30'
+                '&id=${parts[0]}&digest=${parts[1]}'
+          : 'http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList'
+                '?loginUid=0&loginSid=0&appUid=76039576&pn=$page&rn=30'
+                '&order=hot',
     );
     if (json is! Map) return const [];
     final data = json['data'];
@@ -959,17 +974,19 @@ class CatalogApi {
             songCount: _int(item['total']),
             intro: '${item['desc'] ?? ''}',
             platform: 'kw',
+            creator: '${item['uname'] ?? ''}',
           ),
     ].where((playlist) => playlist.id.isNotEmpty).toList();
   }
 
-  Future<List<MusicPlaylist>> _hotTx(int page) async {
+  Future<List<MusicPlaylist>> _hotTx(int page, String categoryId) async {
     final sin = (page - 1) * 30;
     final json = await _request(
       'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg'
       '?picmid=1&rnd=0.1&g_tk=5381&loginUin=0&hostUin=0&format=json'
       '&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json'
-      '&needNewCode=0&categoryId=10000000&sortId=5&sin=$sin&ein=${sin + 29}',
+      '&needNewCode=0&categoryId=${categoryId.isEmpty ? 10000000 : categoryId}'
+      '&sortId=5&sin=$sin&ein=${sin + 29}',
       headers: const {'Referer': 'https://y.qq.com/'},
     );
     if (json is! Map) return const [];
@@ -986,15 +1003,21 @@ class CatalogApi {
             playCount: _int(item['listennum']),
             intro: '${item['introduction'] ?? ''}',
             platform: 'tx',
+            creator: item['creator'] is Map
+                ? '${(item['creator'] as Map)['name'] ?? ''}'
+                : '',
+            creatorAvatar: item['creator'] is Map
+                ? _cover((item['creator'] as Map)['avatarUrl'])
+                : '',
           ),
     ].where((playlist) => playlist.id.isNotEmpty).toList();
   }
 
-  Future<List<MusicPlaylist>> _hotWy(int page) async {
+  Future<List<MusicPlaylist>> _hotWy(int page, String categoryId) async {
     final json = await _request(
       'https://music.163.com/api/playlist/list'
-      '?cat=${Uri.encodeQueryComponent('全部')}&order=hot&limit=30'
-      '&offset=${(page - 1) * 30}',
+      '?cat=${Uri.encodeQueryComponent(categoryId.isEmpty ? '全部' : categoryId)}'
+      '&order=hot&limit=30&offset=${(page - 1) * 30}',
       headers: const {'Referer': 'https://music.163.com/'},
     );
     if (json is! Map || json['playlists'] is! List) return const [];
@@ -1009,6 +1032,12 @@ class CatalogApi {
             songCount: _int(item['trackCount']),
             intro: '${item['description'] ?? ''}',
             platform: 'wy',
+            creator: item['creator'] is Map
+                ? '${(item['creator'] as Map)['nickname'] ?? ''}'
+                : '',
+            creatorAvatar: item['creator'] is Map
+                ? _cover((item['creator'] as Map)['avatarUrl'])
+                : '',
           ),
     ].where((playlist) => playlist.id.isNotEmpty).toList();
   }
@@ -1581,6 +1610,299 @@ class CatalogApi {
       for (final item in json['songs'] as List)
         if (item is Map) _wySong(item.cast<String, dynamic>()),
     ].where((song) => song.platformId.isNotEmpty).toList();
+  }
+
+
+  // ---------- 歌单广场分类（各平台自己的分类） ----------
+
+  /// 广场分类列表，首项恒为「全部」。失败抛错，UI 可只留全部。
+  Future<List<MusicPlaylistCategory>> playlistCategories(
+    String platform,
+  ) async {
+    const all = MusicPlaylistCategory('', '全部');
+    switch (platform) {
+      case 'wy':
+        final json = await _request(
+          'https://music.163.com/api/playlist/catalogue',
+          headers: const {'Referer': 'https://music.163.com/'},
+        );
+        final sub = json is Map ? json['sub'] : null;
+        if (sub is! List) return const [all];
+        final hot = <MusicPlaylistCategory>[];
+        final rest = <MusicPlaylistCategory>[];
+        for (final item in sub) {
+          if (item is! Map) continue;
+          final name = '${item['name'] ?? ''}';
+          if (name.isEmpty) continue;
+          (item['hot'] == true ? hot : rest).add(
+            MusicPlaylistCategory(name, name),
+          );
+        }
+        return [all, ...hot, ...rest];
+      case 'kw':
+        final json = await _request(
+          'http://wapi.kuwo.cn/api/pc/classify/playlist/getTagList'
+          '?loginUid=0&loginSid=0&appUid=76039576',
+          headers: const {'Referer': 'http://www.kuwo.cn/'},
+        );
+        final data = json is Map ? json['data'] : null;
+        if (data is! List) return const [all];
+        final categories = <MusicPlaylistCategory>[all];
+        final seen = <String>{};
+        for (final group in data) {
+          final items = group is Map ? group['data'] : null;
+          if (items is! List) continue;
+          for (final item in items) {
+            if (item is! Map) continue;
+            final name = '${item['name'] ?? ''}';
+            final id = '${item['id'] ?? ''}';
+            final digest = '${item['digest'] ?? ''}';
+            if (name.isEmpty || id.isEmpty || digest.isEmpty) continue;
+            if (seen.add('$id|$digest')) {
+              categories.add(MusicPlaylistCategory('$id|$digest', name));
+            }
+          }
+        }
+        return categories;
+      case 'tx':
+        final json = await _request(
+          'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_tag_conf.fcg'
+          '?picmid=1&rnd=0.1&g_tk=5381&loginUin=0&hostUin=0&format=json'
+          '&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json'
+          '&needNewCode=0',
+          headers: const {'Referer': 'https://y.qq.com/'},
+        );
+        final data = json is Map ? json['data'] : null;
+        final groups = data is Map ? data['categories'] : null;
+        if (groups is! List) return const [all];
+        final categories = <MusicPlaylistCategory>[all];
+        final seen = <String>{};
+        for (final group in groups) {
+          final items = group is Map ? group['items'] : null;
+          if (items is! List) continue;
+          for (final item in items) {
+            if (item is! Map) continue;
+            final name = '${item['categoryName'] ?? ''}';
+            final id = '${item['categoryId'] ?? ''}';
+            if (name.isEmpty || id.isEmpty || id == '10000000') continue;
+            if (seen.add(id)) {
+              categories.add(MusicPlaylistCategory(id, name));
+            }
+          }
+        }
+        return categories;
+      default: // kg：推荐标签 + 年龄组子分类（special_tag_id）
+        final categories = <MusicPlaylistCategory>[all];
+        final seen = <String>{};
+        try {
+          final json = await _request(
+            'http://mobilecdn.kugou.com/api/v3/tag/recommend'
+            '?showtype=3&apiver=2&plat=0',
+          );
+          for (final item in _infoList(json)) {
+            if (item is! Map) continue;
+            final name = '${item['name'] ?? ''}';
+            final id = '${item['special_tag_id'] ?? ''}';
+            if (name.isEmpty || id.isEmpty || id == '0') continue;
+            if (seen.add(id)) {
+              categories.add(MusicPlaylistCategory(id, name));
+            }
+          }
+        } catch (_) {}
+        try {
+          final json = await _request(
+            'http://mobilecdn.kugou.com/api/v3/tag/list'
+            '?pid=0&apiver=2&plat=0',
+          );
+          for (final group in _infoList(json)) {
+            final children = group is Map ? group['children'] : null;
+            if (children is! List) continue;
+            for (final item in children) {
+              if (item is! Map) continue;
+              final name = '${item['name'] ?? ''}';
+              final id = '${item['special_tag_id'] ?? ''}';
+              if (name.isEmpty || id.isEmpty || id == '0') continue;
+              if (seen.add(id)) {
+                categories.add(MusicPlaylistCategory(id, name));
+              }
+            }
+          }
+        } catch (_) {}
+        return categories;
+    }
+  }
+
+  // ---------- 歌手详情 / MV / 歌单信息 ----------
+
+  /// 歌手详情补齐：简介、歌曲数、专辑数、头像。拿不到返回原对象。
+  Future<MusicArtist> artistDetail(MusicArtist artist) async {
+    try {
+      if (artist.platform == 'kg') {
+        final json = await _request(
+          'http://mobilecdn.kugou.com/api/v3/singer/info'
+          '?version=9108&plat=0&singerid=${artist.id}',
+        );
+        final data = json is Map ? json['data'] : null;
+        if (data is! Map) return artist;
+        return artist.copyWith(
+          coverUrl: _firstText([_cover(data['imgurl']), artist.coverUrl]),
+          intro: _firstText([data['profile'], data['intro']]),
+          songCount: _int(data['songcount']),
+          albumCount: _int(data['albumcount']),
+        );
+      }
+      if (artist.platform == 'wy') {
+        final json = await _request(
+          'https://music.163.com/api/artist/${artist.id}',
+          headers: const {'Referer': 'https://music.163.com/'},
+        );
+        final data = json is Map ? json['artist'] : null;
+        if (data is! Map) return artist;
+        return artist.copyWith(
+          coverUrl: _firstText([
+            _cover(data['img1v1Url'] ?? data['picUrl']),
+            artist.coverUrl,
+          ]),
+          intro: '${data['briefDesc'] ?? ''}',
+          songCount: _int(data['musicSize']),
+          albumCount: _int(data['albumSize']),
+        );
+      }
+    } catch (_) {}
+    return artist;
+  }
+
+  /// MV 播放直链：酷狗 trackermv / 网易 brs。酷我/QQ/咪咕暂无
+  /// 可用取链，抛错明确提示。
+  Future<String> mvUrl(MusicMv mv) async {
+    if (mv.platform == 'kg') {
+      final hash = mv.id.toUpperCase();
+      final key = md5.convert(utf8.encode('${hash}kugoumvcloud')).toString();
+      final json = await _request(
+        'http://trackermv.kugou.com/interface/index/cmd=100'
+        '&hash=$hash&key=$key&ext=mp4',
+      );
+      final mvdata = json is Map ? json['mvdata'] : null;
+      if (mvdata is Map) {
+        for (final quality in ['sq', 'sd', 'rq', 'le', 'hd']) {
+          final item = mvdata[quality];
+          final url = item is Map ? '${item['downurl'] ?? ''}' : '';
+          if (url.isNotEmpty) return url;
+        }
+      }
+      throw Exception('这个 MV 暂时取不到播放链接');
+    }
+    if (mv.platform == 'wy') {
+      final json = await _request(
+        'https://music.163.com/api/mv/detail?id=${mv.id}&type=mp4',
+        headers: const {'Referer': 'https://music.163.com/'},
+      );
+      final data = json is Map ? json['data'] : null;
+      final brs = data is Map ? data['brs'] : null;
+      if (brs is Map && brs.isNotEmpty) {
+        final keys = brs.keys.map((k) => int.tryParse('$k') ?? 0).toList()
+          ..sort();
+        // 优先 720 及以下最高档，省流量又够清晰。
+        final pick = keys.where((k) => k <= 720).lastOrNull ?? keys.last;
+        final url = '${brs['$pick'] ?? ''}';
+        if (url.isNotEmpty) return url;
+      }
+      throw Exception('这个 MV 暂时取不到播放链接');
+    }
+    throw Exception(
+      '${platformShortName(mv.platform)} MV 暂不支持播放，请切小狗/小易的 MV',
+    );
+  }
+
+  /// 歌单详情信息补齐：创建者/头像/简介/封面/播放量。
+  /// 拿不到返回原对象。
+  Future<MusicPlaylist> playlistInfo(MusicPlaylist playlist) async {
+    if (playlist.local) return playlist;
+    try {
+      if (playlist.platform == 'kg') {
+        final json = await _request(
+          'http://mobilecdn.kugou.com/api/v3/special/info'
+          '?specialid=${playlist.id}&plat=0&version=9108',
+        );
+        final data = json is Map ? json['data'] : null;
+        if (data is! Map) return playlist;
+        return playlist.copyWith(
+          coverUrl: _firstText([_cover(data['imgurl']), playlist.coverUrl]),
+          intro: _firstText([data['intro'], playlist.intro]),
+          creator: _firstText([data['nickname'], playlist.creator]),
+          creatorAvatar: _cover(data['user_avatar']),
+          playCount: _int(data['playcount']),
+          songCount: _int(data['songcount']),
+        );
+      }
+      if (playlist.platform == 'wy') {
+        final json = await _request(
+          'https://music.163.com/api/v6/playlist/detail'
+          '?id=${playlist.id}&n=1',
+          headers: const {'Referer': 'https://music.163.com/'},
+        );
+        final data = json is Map ? json['playlist'] : null;
+        if (data is! Map) return playlist;
+        final creator = data['creator'];
+        return playlist.copyWith(
+          coverUrl: _firstText([
+            _cover(data['coverImgUrl']),
+            playlist.coverUrl,
+          ]),
+          intro: _firstText([data['description'], playlist.intro]),
+          creator: creator is Map
+              ? _firstText([creator['nickname'], playlist.creator])
+              : playlist.creator,
+          creatorAvatar: creator is Map
+              ? _cover(creator['avatarUrl'])
+              : playlist.creatorAvatar,
+          playCount: _int(data['playCount']),
+          songCount: _int(data['trackCount']),
+        );
+      }
+      if (playlist.platform == 'tx') {
+        final json = await _request(
+          'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
+          '?type=1&json=1&utf8=1&onlysong=0&new_format=1'
+          '&disstid=${playlist.id}&g_tk=5381&loginUin=0&hostUin=0'
+          '&format=json&inCharset=utf8&outCharset=utf-8&notice=0'
+          '&platform=yqq.json&needNewCode=0',
+          headers: {
+            'Referer': 'https://y.qq.com/n/yqq/playlist/${playlist.id}.html',
+          },
+        );
+        final cdlist = json is Map ? json['cdlist'] : null;
+        final data = cdlist is List && cdlist.isNotEmpty
+            ? cdlist.first
+            : null;
+        if (data is! Map) return playlist;
+        return playlist.copyWith(
+          coverUrl: _firstText([_cover(data['logo']), playlist.coverUrl]),
+          intro: _firstText([data['desc'], playlist.intro]),
+          creator: _firstText([data['nickname'], playlist.creator]),
+          creatorAvatar: _cover(data['headurl']),
+          playCount: _int(data['visitnum']),
+          songCount: _int(data['total_song_num'] ?? data['songnum']),
+        );
+      }
+      if (playlist.platform == 'kw') {
+        final json = await _request(
+          'http://wapi.kuwo.cn/api/www/playlist/playListInfo'
+          '?pid=${playlist.id}&pn=1&rn=1&httpsStatus=1',
+          headers: const {'Referer': 'http://www.kuwo.cn/'},
+        );
+        final data = json is Map ? json['data'] : null;
+        if (data is! Map) return playlist;
+        return playlist.copyWith(
+          coverUrl: _firstText([_cover(data['pic']), playlist.coverUrl]),
+          intro: _firstText([data['desc'], data['info'], playlist.intro]),
+          creator: _firstText([data['uname'], playlist.creator]),
+          playCount: _int(data['listencnt']),
+          songCount: _int(data['total']),
+        );
+      }
+    } catch (_) {}
+    return playlist;
   }
 
   // ---------- 歌词 ----------

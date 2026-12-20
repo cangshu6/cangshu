@@ -40,6 +40,7 @@ class MusicStore extends ChangeNotifier {
   List<MusicSong> favorites = [];
   List<MusicSong> recent = [];
   List<MusicSong> downloads = [];
+  List<String> searchHistory = [];
 
   // 设置
   String themeMode = 'dark'; // light / dark / system
@@ -70,6 +71,10 @@ class MusicStore extends ChangeNotifier {
       favorites = parseList('favorites', MusicSong.fromJson);
       recent = parseList('recent', MusicSong.fromJson);
       downloads = parseList('downloads', MusicSong.fromJson);
+      searchHistory = [
+        for (final item in (json['searchHistory'] as List? ?? const []))
+          if ('$item'.trim().isNotEmpty) '$item',
+      ];
       final settings = json['settings'];
       if (settings is Map) {
         themeMode = '${settings['themeMode'] ?? themeMode}';
@@ -93,6 +98,7 @@ class MusicStore extends ChangeNotifier {
       'favorites': [for (final song in favorites) song.toJson()],
       'recent': [for (final song in recent) song.toJson()],
       'downloads': [for (final song in downloads) song.toJson()],
+      'searchHistory': searchHistory,
       'settings': {
         'themeMode': themeMode,
         'fontName': fontName,
@@ -230,6 +236,29 @@ class MusicStore extends ChangeNotifier {
       song,
       ...downloads.where((item) => item.id != song.id),
     ];
+    _changed();
+  }
+
+  // ---------- 搜索历史 ----------
+
+  void recordSearch(String keyword) {
+    final word = keyword.trim();
+    if (word.isEmpty) return;
+    searchHistory = [
+      word,
+      ...searchHistory.where((item) => item != word),
+    ].take(20).toList();
+    _changed();
+  }
+
+  void removeSearch(String keyword) {
+    searchHistory = searchHistory.where((item) => item != keyword).toList();
+    _changed();
+  }
+
+  void clearSearchHistory() {
+    if (searchHistory.isEmpty) return;
+    searchHistory = [];
     _changed();
   }
 
