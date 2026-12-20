@@ -2567,9 +2567,40 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
           if (scopeItems.isNotEmpty && !scopeItems.contains(scopeValue)) {
             scopeValue = scopeItems.first;
           }
+          // 输入框统一描边+弹窗底色填充：浮动标签压在边框开口处，
+          // 填充色与弹窗一致才不会被边框挡住半截。
+          final dialogSurface =
+              Theme.of(context).colorScheme.surfaceContainerHigh;
+          InputDecoration fieldDecoration(String label, {String? hint}) =>
+              InputDecoration(
+                labelText: zh(label),
+                hintText: hint == null ? null : zh(hint),
+                isDense: true,
+                filled: true,
+                fillColor: dialogSurface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 1.6,
+                  ),
+                ),
+              );
           return AlertDialog(
             title: Text(zh('新增净化规则')),
             content: SingleChildScrollView(
+              // 顶部留白：首个输入框聚焦时浮动标签上浮到边框，
+              // 没留白会被滚动区顶边裁掉半截。
+              padding: const EdgeInsets.only(top: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2577,27 +2608,20 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
                   TextField(
                     controller: nameController,
                     autofocus: true,
-                    decoration: InputDecoration(
-                      labelText: zh('规则名称'),
-                      isDense: true,
-                    ),
+                    decoration: fieldDecoration('规则名称'),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
                   TextField(
                     controller: patternController,
-                    decoration: InputDecoration(
-                      labelText: zh('正则表达式'),
-                      hintText: zh('例如：本书首发.*'),
-                      isDense: true,
+                    decoration: fieldDecoration(
+                      '正则表达式',
+                      hint: '例如：本书首发.*',
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 16),
                   TextField(
                     controller: replacementController,
-                    decoration: InputDecoration(
-                      labelText: zh('替换为（留空即删除）'),
-                      isDense: true,
-                    ),
+                    decoration: fieldDecoration('替换为（留空即删除）'),
                   ),
                   const SizedBox(height: 16),
                   Text(zh('作用域')),
@@ -2639,11 +2663,8 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: scopeValue,
-                      decoration: InputDecoration(
-                        labelText: zh(
-                          scopeType == 'source' ? '选择书源' : '选择书籍',
-                        ),
-                        isDense: true,
+                      decoration: fieldDecoration(
+                        scopeType == 'source' ? '选择书源' : '选择书籍',
                       ),
                       items: [
                         for (final item in scopeItems)
