@@ -39,7 +39,8 @@ String _formatBytes(int bytes) {
   return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
 }
 
-/// 每页页头：左上小仓鼠图标（点击返回大厅）+ 标题 + 右侧操作。
+/// 每页页头：左上小仓鼠图标（只作标识，不可点；书架系统返回键
+/// 回大厅，其他页返回键回书架）+ 标题 + 右侧操作。
 class NovelPageHeader extends StatelessWidget {
   const NovelPageHeader({
     super.key,
@@ -49,6 +50,8 @@ class NovelPageHeader extends StatelessWidget {
   });
 
   final String title;
+
+  /// 保留参数兼容五页调用；页头仓鼠已不可点，不再触发。
   final VoidCallback onBackToLobby;
   final List<Widget> actions;
 
@@ -58,21 +61,13 @@ class NovelPageHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: Row(
         children: [
-          Semantics(
-            button: true,
-            label: zh('返回大厅'),
-            child: InkWell(
-              onTap: onBackToLobby,
-              borderRadius: BorderRadius.circular(10),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.asset(
-                  'assets/cangshu-icon-1024.png',
-                  width: 36,
-                  height: 36,
-                  fit: BoxFit.cover,
-                ),
-              ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.asset(
+              'assets/cangshu-icon-1024.png',
+              width: 36,
+              height: 36,
+              fit: BoxFit.cover,
             ),
           ),
           const SizedBox(width: 10),

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../novel/legado_engine.dart';
 import '../../novel/local_book.dart';
@@ -13,27 +14,35 @@ import '../../novel/novel_store.dart';
 import '../../novel/novel_tts.dart';
 import '../../zh_script.dart';
 
-/// 阅读主题：store.themeName 存中文名，bg/fg 成对。
+/// 阅读主题：store.themeName 存内部名，label 为照 PureRead 的显示名。
 class _ReaderTheme {
-  const _ReaderTheme(this.name, this.background, this.foreground);
+  const _ReaderTheme(this.name, this.label, this.background, this.foreground);
   final String name;
+  final String label;
   final Color background;
   final Color foreground;
 }
 
 const _readerThemes = <_ReaderTheme>[
-  _ReaderTheme('纸白', Color(0xFFF7F3EA), Color(0xFF2B2B2B)),
-  _ReaderTheme('护眼', Color(0xFFDCE8D2), Color(0xFF2F3A2A)),
-  _ReaderTheme('羊皮纸', Color(0xFFF3E9D2), Color(0xFF4A3A20)),
-  _ReaderTheme('静谧暗夜', Color(0xFF1E2430), Color(0xFFC9D1D9)),
-  _ReaderTheme('OLED纯黑', Color(0xFF000000), Color(0xFFBDBDBD)),
+  _ReaderTheme('OLED纯黑', 'OLED纯黑', Color(0xFF000000), Color(0xFFBDBDBD)),
+  _ReaderTheme('纸白', '米白护眼', Color(0xFFF7F3EA), Color(0xFF2B2B2B)),
+  _ReaderTheme('羊皮纸', '羊皮纸感', Color(0xFFF3E9D2), Color(0xFF4A3A20)),
+  _ReaderTheme('静谧暗夜', '静谧暗夜', Color(0xFF1E2430), Color(0xFFC9D1D9)),
 ];
 
-_ReaderTheme _themeByName(String name) {
+_ReaderTheme _themeByName(String name, NovelStore store) {
+  if (name == '自定义') {
+    return _ReaderTheme(
+      '自定义',
+      '自定义配色',
+      Color(store.customBg),
+      Color(store.customFg),
+    );
+  }
   for (final theme in _readerThemes) {
     if (theme.name == name) return theme;
   }
-  return _readerThemes[2]; // 默认羊皮纸
+  return _readerThemes[2]; // 默认羊皮纸感
 }
 
 /// 仓鼠小说阅读器：在线书走 LegadoEngine，本地 txt/epub 走 local_book。
@@ -75,7 +84,20 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   /// 章内进度比例 0~1（与 chapterOffset 同义）。
   double _fraction = 0;
   bool _showBars = false;
-  bool _showSettings = false;
+
+  /// 自动阅读（滚动模式自动滚屏 / 翻页模式定时翻页）。
+  bool _autoReading = false;
+  Timer? _autoTimer;
+
+  /// 页脚时钟（照 PureRead 右下角百分比+时间）。
+  DateTime _now = DateTime.now();
+  Timer? _clockTimer;
+
+  bool _downloading = false;
+  bool _downloadCancel = false;
+
+  /// 书内搜索高亮词（当前章段落底色标记）。
+  String _highlight = '';
 
   final ScrollController _scrollController = ScrollController();
   PageController _pageController = PageController();
@@ -109,11 +131,25 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     _fraction = _book.chapterOffset.clamp(0.0, 1.0).toDouble();
     _loadImportedFonts();
     _ttsSub = NovelTts.instance.events.listen(_onTtsEvent);
+    HardwareKeyboard.instance.addHandler(_onKeyEvent);
+    _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+    _applyScreenSettings();
     _loadToc();
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKeyEvent);
+    _clockTimer?.cancel();
+    _autoTimer?.cancel();
+    // 退出阅读器恢复常亮/沉浸设置，不影响其他页面。
+    unawaited(WakelockPlus.disable().catchError((_) {}));
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+          .catchError((_) {}),
+    );
     widget.store.removeListener(_onStoreChanged);
     _ttsTimer?.cancel();
     _ttsSub?.cancel();
@@ -309,16 +345,28 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   List<String> _buildPages(Size size) {
     final store = widget.store;
     final key =
-        '${size.width}x${size.height}/${store.fontSize}/${store.lineHeight}/$_chapterIndex/${_paragraphs.length}';
+        '${size.width}x${size.height}/${store.fontSize}/${store.lineHeight}/'
+        '${store.marginHorizontal}/${store.marginVertical}/'
+        '${store.paragraphSpacing}/${store.letterSpacing}/'
+        '${store.columnMode}/${store.firstLineIndent}/'
+        '$_chapterIndex/${_paragraphs.length}';
     if (key == _pagesKey && _pages.isNotEmpty) return _pages;
+    final columns = _columnCount(context);
+    final usableWidth =
+        (size.width - store.marginHorizontal * 2) / columns -
+            (columns == 2 ? 14 : 0);
     final charsPerLine =
-        ((size.width - 40) / store.fontSize).floor().clamp(8, 80).toInt();
-    final linesPerPage = ((size.height - 120) /
-            (store.fontSize * store.lineHeight + 6))
+        (usableWidth / (store.fontSize + store.letterSpacing))
+            .floor()
+            .clamp(8, 80)
+            .toInt();
+    final linesPerPage = ((size.height - store.marginVertical * 2 - 60) /
+            (store.fontSize * store.lineHeight + store.paragraphSpacing / 3))
         .floor()
         .clamp(5, 60)
         .toInt();
-    final charsPerPage = (charsPerLine * linesPerPage * 0.92).floor();
+    final charsPerPage =
+        (charsPerLine * linesPerPage * columns * 0.92).floor();
     final pages = <String>[];
     var current = StringBuffer();
     var currentLength = 0;
@@ -331,7 +379,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     }
 
     for (final paragraph in _paragraphs) {
-      var rest = '　　$paragraph';
+      var rest = _formatParagraph(paragraph);
       while (rest.isNotEmpty) {
         final room = charsPerPage - currentLength;
         if (room <= 0) {
@@ -530,6 +578,67 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     });
   }
 
+  /// 保持屏幕常亮 + 全屏沉浸，按设置即时生效。
+  void _applyScreenSettings() {
+    final store = widget.store;
+    unawaited(
+      (store.keepScreenOn ? WakelockPlus.enable() : WakelockPlus.disable())
+          .catchError((_) {}),
+    );
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        store.immersiveMode
+            ? SystemUiMode.immersiveSticky
+            : SystemUiMode.edgeToEdge,
+      ).catchError((_) {}),
+    );
+  }
+
+  /// 音量键翻页（Android）：开启时拦截音量上下键翻页/滚屏。
+  bool _onKeyEvent(KeyEvent event) {
+    if (!widget.store.volumeKeyTurn || event is! KeyDownEvent) return false;
+    if (event.logicalKey == LogicalKeyboardKey.audioVolumeUp) {
+      _tapSide(-1);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.audioVolumeDown) {
+      _tapSide(1);
+      return true;
+    }
+    return false;
+  }
+
+  /// 自动阅读开关：滚动模式匀速滚屏（到底自动下一章），
+  /// 翻页模式每 8 秒翻一页。
+  void _toggleAutoReading() {
+    setState(() => _autoReading = !_autoReading);
+    _autoTimer?.cancel();
+    if (!_autoReading) return;
+    _autoTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (!mounted || !_autoReading) return;
+      if (widget.store.pageMode == 'page') return;
+      if (!_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      final target = position.pixels + 2.2;
+      if (target >= position.maxScrollExtent) {
+        if (_chapterIndex + 1 < _chapters.length) {
+          _goChapter(_chapterIndex + 1);
+        } else {
+          _toggleAutoReading();
+        }
+        return;
+      }
+      _scrollController.jumpTo(target);
+    });
+    if (widget.store.pageMode == 'page') {
+      _autoTimer?.cancel();
+      _autoTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+        if (!mounted || !_autoReading) return;
+        _tapSide(1);
+      });
+    }
+  }
+
   void _showMessage(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -542,12 +651,18 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    final theme = _themeByName(store.themeName);
+    final theme = _themeByName(store.themeName, store);
     return Scaffold(
       backgroundColor: theme.background,
       body: Stack(
         children: [
-          Positioned.fill(child: _buildBody(theme)),
+          Positioned.fill(
+            child: store.safeAreaPadding
+                ? SafeArea(child: _buildBody(theme))
+                : _buildBody(theme),
+          ),
+          if (!_showBars && _error == null && !_loadingToc)
+            _buildFooterInfo(theme),
           // 点按区域：中央唤出/收起上下栏；page 模式左右点按翻页。
           // 只认 tap，拖动仍归滚动/翻页手势。
           Positioned.fill(
@@ -564,10 +679,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                   flex: 4,
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onTap: () => setState(() {
-                      _showBars = !_showBars;
-                      if (!_showBars) _showSettings = false;
-                    }),
+                    onTap: () => setState(() => _showBars = !_showBars),
                   ),
                 ),
                 Expanded(
@@ -590,10 +702,23 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   void _tapSide(int direction) {
     if (widget.store.pageMode != 'page' || _pages.isEmpty) {
-      setState(() {
-        _showBars = !_showBars;
-        if (!_showBars) _showSettings = false;
-      });
+      // 滚动模式左右点按滚一屏；菜单开着时先收菜单。
+      if (_showBars) {
+        setState(() => _showBars = false);
+        return;
+      }
+      if (_scrollController.hasClients) {
+        final position = _scrollController.position;
+        final target = (position.pixels +
+                direction * position.viewportDimension * 0.9)
+            .clamp(0.0, position.maxScrollExtent)
+            .toDouble();
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut,
+        );
+      }
       return;
     }
     final target = _pageIndex + direction;
@@ -603,11 +728,15 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     }
     if (target > _pages.length) return; // 末尾哨兵页之后没有了
     if (_pageController.hasClients) {
-      _pageController.animateToPage(
-        target,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
+      if (widget.store.pageTurnMode == 'none') {
+        _pageController.jumpToPage(target);
+      } else {
+        _pageController.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
     }
   }
 
@@ -685,13 +814,182 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       color: theme.foreground,
       fontSize: store.fontSize,
       height: store.lineHeight,
+      letterSpacing: store.letterSpacing,
+      fontWeight: switch (store.fontWeightName) {
+        '细' => FontWeight.w300,
+        '中' => FontWeight.w500,
+        '粗' => FontWeight.w700,
+        _ => FontWeight.w400,
+      },
       fontFamily: store.fontName.isEmpty ? null : store.fontName,
     );
   }
 
+  /// 段落排版（照 PureRead）：段首双字缩进、中英文混排微距、
+  /// 行尾标点避头尾（关闭标点前加词连接符，不落行首）。
+  String _formatParagraph(String text) {
+    final store = widget.store;
+    var result = zhContent(text);
+    if (store.mixedSpacing) {
+      result = result
+          .replaceAllMapped(
+            RegExp(r'([\u4e00-\u9fff])([A-Za-z0-9])'),
+            (m) => '${m[1]}\u2009${m[2]}',
+          )
+          .replaceAllMapped(
+            RegExp(r'([A-Za-z0-9])([\u4e00-\u9fff])'),
+            (m) => '${m[1]}\u2009${m[2]}',
+          );
+    }
+    if (store.punctuationRules) {
+      result = result.replaceAllMapped(
+        RegExp(r'([，。、；：？！…—·」』】》”’%])'),
+        (m) => '\u2060${m[1]}',
+      );
+    }
+    return store.firstLineIndent ? '　　$result' : result;
+  }
+
+  /// 页脚信息（照 PureRead）：左 页码/总页，右 进度% + 时间。
+  Widget _buildFooterInfo(_ReaderTheme theme) {
+    final store = widget.store;
+    final totalPages = store.pageMode == 'page' && _pages.isNotEmpty
+        ? _pages.length
+        : _estimatedPages();
+    final page = store.pageMode == 'page'
+        ? (_pageIndex + 1).clamp(1, totalPages)
+        : (_fraction * totalPages).ceil().clamp(1, totalPages);
+    final clock =
+        '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
+    final style = TextStyle(
+      color: theme.foreground.withValues(alpha: 0.55),
+      fontSize: 12,
+    );
+    return Positioned(
+      left: 16,
+      right: 16,
+      bottom: 6,
+      child: SafeArea(
+        top: false,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('$page / $totalPages', style: style),
+            Text(
+              '${(_fraction * 100).toStringAsFixed(1)}%  $clock',
+              style: style,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  int _estimatedPages() {
+    final chars = _paragraphs.fold<int>(0, (sum, p) => sum + p.length);
+    final perPage = (widget.store.fontSize * 45).round().clamp(200, 2000);
+    return (chars / perPage).ceil().clamp(1, 9999);
+  }
+
   Widget _buildScrollView(_ReaderTheme theme) {
+    final store = widget.store;
     final style = _bodyStyle(theme);
     final highlightPara = _ttsActive ? _ttsParagraph : -1;
+    final columns = _columnCount(context);
+    Widget paragraph(int i) {
+      final hit = _highlight.isNotEmpty &&
+          _paragraphs[i].contains(_highlight);
+      return Container(
+        key: _paragraphKeys.putIfAbsent(i, () => GlobalKey()),
+        margin: EdgeInsets.only(bottom: store.paragraphSpacing),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: i == highlightPara || hit
+            ? BoxDecoration(
+                color: theme.foreground.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(4),
+              )
+            : null,
+        child: Text(_formatParagraph(_paragraphs[i]), style: style),
+      );
+    }
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 页眉：书名 · 章名（照 PureRead 小字页眉，不重复大标题）。
+        Text(
+          '${zhContent(_book.name)} · '
+          '${zhContent(_chapters[_chapterIndex].title)}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: theme.foreground.withValues(alpha: 0.55),
+            fontSize: 13,
+          ),
+        ),
+        const SizedBox(height: 18),
+        if (columns == 2)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < (_paragraphs.length + 1) ~/ 2; i++)
+                      paragraph(i),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 28),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = (_paragraphs.length + 1) ~/ 2;
+                        i < _paragraphs.length;
+                        i++)
+                      paragraph(i),
+                  ],
+                ),
+              ),
+            ],
+          )
+        else
+          for (var i = 0; i < _paragraphs.length; i++) paragraph(i),
+        const SizedBox(height: 28),
+        // 章末上一章/下一章（照 PureRead 胶囊按钮）。
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            OutlinedButton(
+              onPressed: _chapterIndex > 0
+                  ? () => _goChapter(_chapterIndex - 1)
+                  : null,
+              style: OutlinedButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 36, vertical: 14),
+                shape: const StadiumBorder(),
+              ),
+              child: Text(zh('上一章')),
+            ),
+            const SizedBox(width: 20),
+            FilledButton.tonal(
+              onPressed: _chapterIndex + 1 < _chapters.length
+                  ? () => _goChapter(_chapterIndex + 1)
+                  : null,
+              style: FilledButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 36, vertical: 14),
+                shape: const StadiumBorder(),
+              ),
+              child: Text(zh('下一章')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (_restoring) return false;
@@ -713,63 +1011,28 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       },
       child: SingleChildScrollView(
         controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(20, 56, 20, 72),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              zhContent(_chapters[_chapterIndex].title),
-              style: style.copyWith(
-                fontSize: widget.store.fontSize + 4,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 18),
-            for (var i = 0; i < _paragraphs.length; i++)
-              Container(
-                key: _paragraphKeys.putIfAbsent(i, () => GlobalKey()),
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: i == highlightPara
-                    ? BoxDecoration(
-                        color: theme.foreground.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(4),
-                      )
-                    : null,
-                child: Text(
-                  '　　${zhContent(_paragraphs[i])}',
-                  style: style,
-                ),
-              ),
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _chapterIndex > 0
-                        ? () => _goChapter(_chapterIndex - 1)
-                        : null,
-                    child: Text(zh('上一章')),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _chapterIndex + 1 < _chapters.length
-                        ? () => _goChapter(_chapterIndex + 1)
-                        : null,
-                    child: Text(zh('下一章')),
-                  ),
-                ),
-              ],
-            ),
-          ],
+        padding: EdgeInsets.fromLTRB(
+          store.marginHorizontal,
+          store.marginVertical + 12,
+          store.marginHorizontal,
+          store.marginVertical + 36,
         ),
+        child: content,
       ),
     );
   }
 
+  /// 分栏数：自动按屏宽（>=700 双栏），单/双栏手动。
+  int _columnCount(BuildContext context) {
+    return switch (widget.store.columnMode) {
+      'single' => 1,
+      'double' => 2,
+      _ => MediaQuery.sizeOf(context).width >= 700 ? 2 : 1,
+    };
+  }
+
   Widget _buildPageView(_ReaderTheme theme) {
+    final store = widget.store;
     final size = MediaQuery.sizeOf(context);
     final pages = _buildPages(size);
     final style = _bodyStyle(theme);
@@ -787,8 +1050,65 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         }
       });
     }
+    Widget pageContent(int page) {
+      final text = pages[page];
+      final columns = _columnCount(context);
+      Widget body;
+      if (columns == 2 && text.length > 40) {
+        final mid = text.length ~/ 2;
+        final split = text.indexOf('
+', mid);
+        final cut = split < 0 ? mid : split;
+        body = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: Text(text.substring(0, cut), style: style)),
+            const SizedBox(width: 28),
+            Expanded(
+              child: Text(
+                text.substring(cut).trimLeft(),
+                style: style,
+              ),
+            ),
+          ],
+        );
+      } else {
+        body = Text(text, style: style);
+      }
+      return Container(
+        color: theme.background,
+        padding: EdgeInsets.fromLTRB(
+          store.marginHorizontal,
+          store.marginVertical + 12,
+          store.marginHorizontal,
+          store.marginVertical + 36,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${zhContent(_book.name)} · '
+              '${zhContent(_chapters[_chapterIndex].title)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: theme.foreground.withValues(alpha: 0.55),
+                fontSize: 13,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Expanded(child: body),
+          ],
+        ),
+      );
+    }
+
     return PageView.builder(
       controller: _pageController,
+      // 无动画模式禁止滑动翻页（点按/音量键跳页）。
+      physics: store.pageTurnMode == 'none'
+          ? const NeverScrollableScrollPhysics()
+          : null,
       // 多一页哨兵：滑到它自动进下一章（最后一章显示已读完）。
       itemCount: pages.length + 1,
       onPageChanged: (page) {
@@ -818,89 +1138,105 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
             ),
           );
         }
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 56, 20, 48),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (page == 0) ...[
-                Text(
-                  zhContent(_chapters[_chapterIndex].title),
-                  style: style.copyWith(
-                    fontSize: widget.store.fontSize + 4,
-                    fontWeight: FontWeight.w700,
-                  ),
+        final content = pageContent(page);
+        // 覆盖/仿真翻页：按页面偏移做变换（平移为默认滑动）。
+        if (store.pageTurnMode != 'cover' &&
+            store.pageTurnMode != 'simulation') {
+          return content;
+        }
+        return AnimatedBuilder(
+          animation: _pageController,
+          builder: (context, child) {
+            var offset = 0.0;
+            if (_pageController.hasClients &&
+                _pageController.position.hasContentDimensions) {
+              offset = (_pageController.page ?? page.toDouble()) - page;
+            }
+            if (offset == 0) return child!;
+            if (store.pageTurnMode == 'simulation') {
+              // 仿真：绕左边缘翻折（rotateY + 透视）。
+              final angle = offset.clamp(-1.0, 1.0) * 1.1;
+              return Transform(
+                alignment: Alignment.centerLeft,
+                transform: Matrix4.identity()
+                  ..setEntry(3, 2, 0.0012)
+                  ..rotateY(angle),
+                child: child,
+              );
+            }
+            // 覆盖：新页盖在旧页上滑入，带阴影与轻微缩放。
+            final t = offset.clamp(-1.0, 1.0).abs();
+            return Transform.translate(
+              offset: Offset(offset * 24, 0),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.25 * t),
+                      blurRadius: 18,
+                      offset: const Offset(-6, 0),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
-              ],
-              Expanded(
-                child: Text(zhContent(pages[page]), style: style),
+                child: child,
               ),
-              Text(
-                '${_chapterIndex + 1}/${_chapters.length} · '
-                '${page + 1}/${pages.length}',
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: theme.foreground.withValues(alpha: 0.55),
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
+            );
+          },
+          child: content,
         );
       },
     );
   }
 
+  /// 顶栏（照 PureRead）：返回/换源/下载/搜索/书签/全屏/隐藏。
   Widget _buildTopBar(_ReaderTheme theme) {
-    final barColor = theme.background.withValues(alpha: 0.97);
+    Widget action(IconData icon, String tip, VoidCallback? onTap) {
+      return IconButton(
+        icon: Icon(icon, color: theme.foreground),
+        tooltip: zh(tip),
+        onPressed: onTap,
+      );
+    }
+
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       child: Material(
-        color: barColor,
+        color: theme.background.withValues(alpha: 0.97),
+        elevation: 2,
         child: SafeArea(
           bottom: false,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              IconButton(
-                icon: Icon(Icons.arrow_back, color: theme.foreground),
-                onPressed: () => Navigator.of(context).pop(),
+              action(Icons.arrow_back, '返回',
+                  () => Navigator.of(context).pop()),
+              action(Icons.swap_horiz, '换源',
+                  _isLocal ? null : _changeSource),
+              action(
+                Icons.download_outlined,
+                '下载',
+                _isLocal || _chapters.isEmpty ? null : _downloadChapters,
               ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      zhContent(_book.name),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: theme.foreground,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (_chapters.isNotEmpty)
-                      Text(
-                        zhContent(_chapters[_chapterIndex].title),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: theme.foreground.withValues(alpha: 0.65),
-                          fontSize: 12,
-                        ),
-                      ),
-                  ],
-                ),
+              action(Icons.search, '搜索',
+                  _paragraphs.isEmpty ? null : _showBookSearch),
+              action(Icons.bookmark_border, '书签', _showBookmarks),
+              action(
+                widget.store.immersiveMode
+                    ? Icons.fullscreen_exit
+                    : Icons.fullscreen,
+                '全屏',
+                () {
+                  widget.store.updateSettings(
+                    (s) => s.immersiveMode = !s.immersiveMode,
+                  );
+                  _applyScreenSettings();
+                  setState(() => _showBars = false);
+                },
               ),
-              IconButton(
-                icon: Icon(Icons.list, color: theme.foreground),
-                tooltip: zh('目录'),
-                onPressed: _chapters.isEmpty ? null : _showToc,
-              ),
+              action(Icons.visibility_off_outlined, '隐藏',
+                  () => setState(() => _showBars = false)),
             ],
           ),
         ),
@@ -908,21 +1244,23 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     );
   }
 
+  /// 底栏（照 PureRead）：上一章+进度条+下一章，
+  /// 目录/夜间/听书/自动/书签/设置六钮。
   Widget _buildBottomBar(_ReaderTheme theme) {
     final store = widget.store;
-    final isNight = store.themeName == '静谧暗夜';
+    final isNight = store.themeName == '静谧暗夜' || store.themeName == 'OLED纯黑';
     return Positioned(
       left: 0,
       right: 0,
       bottom: 0,
       child: Material(
         color: theme.background.withValues(alpha: 0.97),
+        elevation: 2,
         child: SafeArea(
           top: false,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_showSettings) _buildSettingsPanel(theme),
               Row(
                 children: [
                   TextButton(
@@ -943,10 +1281,6 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                       },
                     ),
                   ),
-                  Text(
-                    '${(_fraction * 100).round()}%',
-                    style: TextStyle(color: theme.foreground, fontSize: 12),
-                  ),
                   TextButton(
                     onPressed: _chapterIndex + 1 < _chapters.length
                         ? () => _goChapter(_chapterIndex + 1)
@@ -962,6 +1296,16 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                       _chapters.isEmpty ? null : _showToc),
                   _barAction(
                     theme,
+                    isNight
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    zh('夜间'),
+                    () => store.updateSettings(
+                      (s) => s.themeName = isNight ? '羊皮纸' : '静谧暗夜',
+                    ),
+                  ),
+                  _barAction(
+                    theme,
                     _ttsActive ? Icons.headphones : Icons.headset_outlined,
                     zh('听书'),
                     _paragraphs.isEmpty
@@ -974,17 +1318,18 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                             }
                           },
                   ),
-                  _barAction(theme, Icons.text_fields, zh('设置'), () {
-                    setState(() => _showSettings = !_showSettings);
-                  }),
                   _barAction(
                     theme,
-                    isNight ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                    isNight ? zh('日间') : zh('夜间'),
-                    () => store.updateSettings(
-                      (s) => s.themeName = isNight ? '羊皮纸' : '静谧暗夜',
-                    ),
+                    _autoReading
+                        ? Icons.pause_circle_outline
+                        : Icons.menu_book_outlined,
+                    zh('自动'),
+                    _paragraphs.isEmpty ? null : _toggleAutoReading,
                   ),
+                  _barAction(theme, Icons.bookmark_add_outlined, zh('书签'),
+                      _showBookmarks),
+                  _barAction(theme, Icons.tune, zh('设置'),
+                      () => _showReaderSettings(theme)),
                 ],
               ),
             ],
@@ -1017,124 +1362,837 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     );
   }
 
-  Widget _buildSettingsPanel(_ReaderTheme theme) {
+  /// 排版与主题设置弹窗（照 PureRead 截图，全部真接 store）。
+  void _showReaderSettings(_ReaderTheme theme) {
     final store = widget.store;
-    final labelStyle = TextStyle(color: theme.foreground, fontSize: 13);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Text(zh('字号'), style: labelStyle),
-              IconButton(
-                icon: Icon(Icons.remove, color: theme.foreground),
-                onPressed: () => store.updateSettings(
-                  (s) => s.fontSize =
-                      (s.fontSize - 1).clamp(12.0, 32.0).toDouble(),
-                ),
-              ),
-              Text('${store.fontSize.round()}', style: labelStyle),
-              IconButton(
-                icon: Icon(Icons.add, color: theme.foreground),
-                onPressed: () => store.updateSettings(
-                  (s) => s.fontSize =
-                      (s.fontSize + 1).clamp(12.0, 32.0).toDouble(),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(zh('行距'), style: labelStyle),
-              Expanded(
-                child: Slider(
-                  value: store.lineHeight.clamp(1.2, 2.4).toDouble(),
-                  min: 1.2,
-                  max: 2.4,
-                  divisions: 12,
-                  onChanged: (value) =>
-                      store.updateSettings((s) => s.lineHeight = value),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final item in _readerThemes)
-                ChoiceChip(
-                  label: Text(zh(item.name)),
-                  selected: store.themeName == item.name,
-                  backgroundColor: item.background,
-                  labelStyle: TextStyle(color: item.foreground),
-                  onSelected: (_) =>
-                      store.updateSettings((s) => s.themeName = item.name),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(zh('翻页'), style: labelStyle),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: Text(zh('上下滚动')),
-                selected: store.pageMode == 'scroll',
-                onSelected: (_) {
-                  store.updateSettings((s) => s.pageMode = 'scroll');
-                  _restorePosition();
-                },
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: Text(zh('左右翻页')),
-                selected: store.pageMode == 'page',
-                onSelected: (_) {
-                  store.updateSettings((s) => s.pageMode = 'page');
-                  _pagesKey = '';
-                  _restorePosition();
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(zh('字体'), style: labelStyle),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Wrap(
-                  spacing: 8,
-                  children: [
-                    ChoiceChip(
-                      label: Text(zh('系统默认')),
-                      selected: store.fontName.isEmpty,
-                      onSelected: (_) =>
-                          store.updateSettings((s) => s.fontName = ''),
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: false,
+      builder: (sheetContext) {
+        return ListenableBuilder(
+          listenable: store,
+          builder: (context, _) {
+            final current = _themeByName(store.themeName, store);
+            Widget sliderRow(
+              String label,
+              double value,
+              double min,
+              double max,
+              String display,
+              void Function(double) onChanged,
+            ) {
+              return Row(
+                children: [
+                  SizedBox(width: 72, child: Text(zh(label))),
+                  Expanded(
+                    child: Slider(
+                      value: value.clamp(min, max).toDouble(),
+                      min: min,
+                      max: max,
+                      onChanged: (v) =>
+                          store.updateSettings((_) {
+                            onChanged(v);
+                          }),
                     ),
-                    for (final font in store.importedFonts)
-                      ChoiceChip(
-                        label: Text(font['name'] ?? ''),
-                        selected: store.fontName == (font['name'] ?? ''),
-                        onSelected: (_) => store.updateSettings(
-                          (s) => s.fontName = font['name'] ?? '',
-                        ),
+                  ),
+                  SizedBox(
+                    width: 44,
+                    child: Text(display, textAlign: TextAlign.right),
+                  ),
+                ],
+              );
+            }
+
+            Widget segmented(
+              String label,
+              List<(String, String)> options,
+              String selected,
+              void Function(String) onPick,
+            ) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    if (label.isNotEmpty)
+                      SizedBox(width: 72, child: Text(zh(label))),
+                    Expanded(
+                      child: SegmentedButton<String>(
+                        segments: [
+                          for (final option in options)
+                            ButtonSegment(
+                              value: option.$1,
+                              label: Text(
+                                zh(option.$2),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        selected: {selected},
+                        showSelectedIcon: false,
+                        onSelectionChanged: (values) =>
+                            store.updateSettings((_) {
+                              onPick(values.first);
+                            }),
                       ),
-                    ActionChip(
-                      avatar: const Icon(Icons.file_upload_outlined, size: 16),
-                      label: Text(zh('导入字体')),
-                      onPressed: _importFont,
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Widget toggle(String label, bool value, void Function(bool) set) {
+              return SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(zh(label)),
+                value: value,
+                onChanged: (v) {
+                  store.updateSettings((_) {
+                    set(v);
+                  });
+                  _applyScreenSettings();
+                },
+              );
+            }
+
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              zh('排版与主题设置'),
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () =>
+                                Navigator.of(sheetContext).pop(),
+                          ),
+                        ],
+                      ),
+                      Text(zh('阅读主题')),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          for (final item in _readerThemes)
+                            ChoiceChip(
+                              avatar: CircleAvatar(
+                                backgroundColor: item.background,
+                                radius: 9,
+                              ),
+                              label: Text(zh(item.label)),
+                              selected: store.themeName == item.name,
+                              onSelected: (_) => store.updateSettings(
+                                (s) => s.themeName = item.name,
+                              ),
+                            ),
+                          ChoiceChip(
+                            avatar: const Icon(Icons.palette_outlined,
+                                size: 18),
+                            label: Text(zh('自定义配色')),
+                            selected: store.themeName == '自定义',
+                            onSelected: (_) => _showCustomColors(current),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      sliderRow('字号', store.fontSize, 12, 32,
+                          '${store.fontSize.round()}',
+                          (v) => store.fontSize = v),
+                      sliderRow('行高倍率', store.lineHeight, 1.2, 2.4,
+                          store.lineHeight.toStringAsFixed(2),
+                          (v) => store.lineHeight = v),
+                      sliderRow('段间距', store.paragraphSpacing, 0, 32,
+                          '${store.paragraphSpacing.round()}',
+                          (v) => store.paragraphSpacing = v),
+                      sliderRow('字间距', store.letterSpacing, 0, 2,
+                          store.letterSpacing.toStringAsFixed(1),
+                          (v) => store.letterSpacing = v),
+                      sliderRow('左右边距', store.marginHorizontal, 8, 48,
+                          '${store.marginHorizontal.round()}',
+                          (v) => store.marginHorizontal = v),
+                      sliderRow('上下边距', store.marginVertical, 8, 56,
+                          '${store.marginVertical.round()}',
+                          (v) => store.marginVertical = v),
+                      segmented(
+                        '字重',
+                        const [
+                          ('细', '细'),
+                          ('标准', '标准'),
+                          ('中', '中'),
+                          ('粗', '粗'),
+                        ],
+                        store.fontWeightName,
+                        (v) => store.fontWeightName = v,
+                      ),
+                      segmented(
+                        '分栏布局',
+                        const [
+                          ('auto', '自动'),
+                          ('single', '单栏'),
+                          ('double', '双栏'),
+                        ],
+                        store.columnMode,
+                        (v) => store.columnMode = v,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(zh('翻页模式')),
+                      segmented(
+                        '',
+                        const [
+                          ('none', '无'),
+                          ('slide', '平移'),
+                          ('cover', '覆盖'),
+                          ('simulation', '仿真'),
+                          ('scroll', '滚动'),
+                        ],
+                        store.pageTurnMode,
+                        (v) {
+                          store.pageTurnMode = v;
+                          store.pageMode = v == 'scroll' ? 'scroll' : 'page';
+                          _pagesKey = '';
+                          _restorePosition();
+                        },
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${zh('当前字体')}：'
+                              '${store.fontName.isEmpty ? zh('系统默认') : store.fontName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.text_fields, size: 18),
+                            label: Text(zh('导入 .ttf/.otf')),
+                            onPressed: _importFont,
+                          ),
+                        ],
+                      ),
+                      if (store.importedFonts.isNotEmpty)
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: Text(zh('系统默认')),
+                              selected: store.fontName.isEmpty,
+                              onSelected: (_) => store.updateSettings(
+                                (s) => s.fontName = '',
+                              ),
+                            ),
+                            for (final font in store.importedFonts)
+                              ChoiceChip(
+                                label: Text(font['name'] ?? ''),
+                                selected:
+                                    store.fontName == (font['name'] ?? ''),
+                                onSelected: (_) => store.updateSettings(
+                                  (s) => s.fontName = font['name'] ?? '',
+                                ),
+                              ),
+                          ],
+                        ),
+                      toggle('段首双字缩进', store.firstLineIndent,
+                          (v) => store.firstLineIndent = v),
+                      toggle('中文行尾标点避头尾禁则', store.punctuationRules,
+                          (v) => store.punctuationRules = v),
+                      toggle('中英文与数字混排微距', store.mixedSpacing,
+                          (v) => store.mixedSpacing = v),
+                      toggle('音量键翻页（Android）', store.volumeKeyTurn,
+                          (v) => store.volumeKeyTurn = v),
+                      toggle('阅读时保持屏幕常亮', store.keepScreenOn,
+                          (v) => store.keepScreenOn = v),
+                      toggle('全面屏安全区边距', store.safeAreaPadding,
+                          (v) => store.safeAreaPadding = v),
+                      toggle('全屏沉浸模式（F11）', store.immersiveMode,
+                          (v) => store.immersiveMode = v),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 自定义配色：背景/文字色板点选，即时生效。
+  void _showCustomColors(_ReaderTheme current) {
+    final store = widget.store;
+    const backgrounds = <int>[
+      0xFFF7F3EA, 0xFFF3E9D2, 0xFFDCE8D2, 0xFFE8EEF5, 0xFFF5E6E0,
+      0xFF1E2430, 0xFF000000, 0xFF2B2118,
+    ];
+    const foregrounds = <int>[
+      0xFF2B2B2B, 0xFF4A3A20, 0xFF2F3A2A, 0xFF333F50, 0xFF5A2E2E,
+      0xFFC9D1D9, 0xFFBDBDBD, 0xFFE8DCC8,
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        return ListenableBuilder(
+          listenable: store,
+          builder: (context, _) {
+            Widget swatches(
+              String label,
+              List<int> colors,
+              int selected,
+              void Function(int) pick,
+            ) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(zh(label)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    children: [
+                      for (final color in colors)
+                        InkWell(
+                          onTap: () => store.updateSettings((s) {
+                            pick(color);
+                            s.themeName = '自定义';
+                          }),
+                          customBorder: const CircleBorder(),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: Color(color),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: selected == color
+                                    ? Theme.of(context).colorScheme.primary
+                                    : Colors.grey.withValues(alpha: 0.5),
+                                width: selected == color ? 3 : 1,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
+              );
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      zh('自定义配色'),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    swatches('背景色', backgrounds, store.customBg,
+                        (c) => store.customBg = c),
+                    swatches('文字色', foregrounds, store.customFg,
+                        (c) => store.customFg = c),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Color(store.customBg),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        zh('预览：仓鼠小说，夜读正好。'),
+                        style: TextStyle(color: Color(store.customFg)),
+                      ),
                     ),
                   ],
                 ),
               ),
-            ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 书签弹窗（照 PureRead）：书签(N)、可选备注+添加书签、列表跳转删除。
+  void _showBookmarks() {
+    final store = widget.store;
+    final noteController = TextEditingController();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return ListenableBuilder(
+          listenable: store,
+          builder: (context, _) {
+            final marks = store.bookmarksOf(_book.id);
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${zh('书签')} (${marks.length})',
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () =>
+                                Navigator.of(sheetContext).pop(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: noteController,
+                              decoration: InputDecoration(
+                                hintText: zh('可选备注...'),
+                                border: const OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          FilledButton.icon(
+                            icon: const Icon(Icons.bookmark_add_outlined),
+                            label: Text(zh('添加书签')),
+                            onPressed: _chapters.isEmpty
+                                ? null
+                                : () {
+                                    final para = _currentParagraph;
+                                    final excerpt = _paragraphs.isEmpty
+                                        ? ''
+                                        : _paragraphs[para];
+                                    store.addBookmark(
+                                      NovelBookmark(
+                                        id: '${DateTime.now().millisecondsSinceEpoch}',
+                                        bookId: _book.id,
+                                        bookName: _book.name,
+                                        chapterIndex: _chapterIndex,
+                                        chapterTitle:
+                                            _chapters[_chapterIndex].title,
+                                        offset: _fraction,
+                                        note: noteController.text.trim(),
+                                        excerpt: excerpt.length > 60
+                                            ? excerpt.substring(0, 60)
+                                            : excerpt,
+                                        createdAt: DateTime.now()
+                                            .millisecondsSinceEpoch,
+                                      ),
+                                    );
+                                    noteController.clear();
+                                  },
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 28),
+                      if (marks.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 48),
+                          child: Center(child: Text(zh('暂无书签'))),
+                        )
+                      else
+                        Flexible(
+                          child: ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: marks.length,
+                            itemBuilder: (context, index) {
+                              final mark = marks[index];
+                              return ListTile(
+                                leading: const Icon(Icons.bookmark),
+                                title: Text(
+                                  zhContent(
+                                    mark.note.isEmpty
+                                        ? mark.chapterTitle
+                                        : mark.note,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  zhContent(
+                                    '${mark.chapterTitle}'
+                                    '${mark.excerpt.isEmpty ? '' : ' · ${mark.excerpt}'}',
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline),
+                                  tooltip: zh('删除书签'),
+                                  onPressed: () =>
+                                      store.deleteBookmark(mark.id),
+                                ),
+                                onTap: () {
+                                  Navigator.of(sheetContext).pop();
+                                  _loadChapter(
+                                    mark.chapterIndex,
+                                    restoreFraction: mark.offset,
+                                  );
+                                },
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ).whenComplete(noteController.dispose);
+  }
+
+  /// 书内搜索：全书逐章查找，结果点选跳转并高亮。
+  Future<void> _showBookSearch() async {
+    final controller = TextEditingController(text: _highlight);
+    final keyword = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(zh('书内搜索')),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(hintText: zh('输入关键词')),
+          onSubmitted: (value) =>
+              Navigator.of(dialogContext).pop(value.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(zh('取消')),
           ),
-          const SizedBox(height: 6),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: Text(zh('搜索')),
+          ),
         ],
       ),
     );
+    controller.dispose();
+    if (keyword == null || keyword.isEmpty || !mounted) return;
+    setState(() => _highlight = keyword);
+    final results = <(int, String)>[];
+    var cancelled = false;
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Expanded(child: Text(zh('正在全书搜索…'))),
+            TextButton(
+              onPressed: () {
+                cancelled = true;
+                Navigator.of(dialogContext).pop();
+              },
+              child: Text(zh('取消')),
+            ),
+          ],
+        ),
+      ),
+    );
+    for (var i = 0; i < _chapters.length && !cancelled; i++) {
+      try {
+        final text = await _fetchContent(i);
+        final at = text.indexOf(keyword);
+        if (at >= 0) {
+          final start = (at - 20).clamp(0, text.length);
+          final end = (at + keyword.length + 30).clamp(0, text.length);
+          results.add((i, text.substring(start, end).replaceAll('
+', ' ')));
+          if (results.length >= 100) break;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (!cancelled) Navigator.of(context).pop();
+    if (results.isEmpty) {
+      _showMessage(zh('全书没有找到这个词'));
+      return;
+    }
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  '${zh('搜索结果')} ${results.length}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: results.length,
+                  itemBuilder: (context, index) {
+                    final (chapter, excerpt) = results[index];
+                    return ListTile(
+                      title: Text(
+                        zhContent(_chapters[chapter].title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        zhContent(excerpt),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () =>
+                          Navigator.of(sheetContext).pop(chapter),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && mounted) _loadChapter(picked);
+  }
+
+  /// 下载：缓存当前章起后续 50 章（可取消），离线可读。
+  Future<void> _downloadChapters() async {
+    if (_downloading || _chapters.isEmpty) return;
+    final end = (_chapterIndex + 50).clamp(0, _chapters.length);
+    var done = 0;
+    var failed = 0;
+    _downloading = true;
+    _downloadCancel = false;
+    final progress = ValueNotifier<int>(0);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(zh('下载章节')),
+        content: ValueListenableBuilder<int>(
+          valueListenable: progress,
+          builder: (context, value, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(
+                value: end == _chapterIndex
+                    ? 1
+                    : value / (end - _chapterIndex),
+              ),
+              const SizedBox(height: 12),
+              Text('$value / ${end - _chapterIndex}'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              _downloadCancel = true;
+              Navigator.of(dialogContext).pop();
+            },
+            child: Text(zh('取消')),
+          ),
+        ],
+      ),
+    );
+    for (var i = _chapterIndex; i < end && !_downloadCancel; i++) {
+      try {
+        await _fetchContent(i);
+        done++;
+      } catch (_) {
+        failed++;
+      }
+      progress.value = done + failed;
+    }
+    _downloading = false;
+    if (!mounted) {
+      progress.dispose();
+      return;
+    }
+    if (!_downloadCancel) Navigator.of(context).pop();
+    progress.dispose();
+    _showMessage(
+      '${zh('已下载')} $done ${zh('章')}'
+      '${failed > 0 ? '，$failed ${zh('章失败')}' : ''}',
+    );
+  }
+
+  /// 换源：多源搜同书名，点选后换来源续读当前章。
+  Future<void> _changeSource() async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 16),
+            Text(zh('正在其他书源搜索…')),
+          ],
+        ),
+      ),
+    );
+    List<NovelBook> results;
+    try {
+      results = await _engine.searchAll(_book.name);
+    } catch (error) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      _showMessage('${zh('换源搜索失败')}：$error');
+      return;
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    final candidates =
+        results.where((book) => book.sourceId != _book.sourceId).toList();
+    if (candidates.isEmpty) {
+      _showMessage(zh('其他书源没有搜到这本书'));
+      return;
+    }
+    final picked = await showModalBottomSheet<NovelBook>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  zh('选择书源'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text('${zh('共')} ${candidates.length} ${zh('个来源')}'),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: candidates.length,
+                  itemBuilder: (context, index) {
+                    final candidate = candidates[index];
+                    return ListTile(
+                      title: Text(
+                        zhContent(
+                          candidate.sourceName.isEmpty
+                              ? candidate.name
+                              : candidate.sourceName,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        zhContent(
+                          [
+                            if (candidate.author.isNotEmpty)
+                              candidate.author,
+                            if (candidate.lastChapter.isNotEmpty)
+                              '${zh('最新')}：${candidate.lastChapter}',
+                          ].join(' · '),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => Navigator.of(sheetContext).pop(candidate),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final oldId = _book.id;
+    final wasOnShelf = widget.store.isOnShelf(oldId);
+    final keepChapter = _chapterIndex;
+    final keepFraction = _fraction;
+    _book = NovelBook(
+      id: NovelBook.makeId(
+        sourceId: picked.sourceId,
+        bookUrl: picked.bookUrl,
+      ),
+      sourceId: picked.sourceId,
+      sourceName: picked.sourceName,
+      name: _book.name,
+      author: _book.author.isNotEmpty ? _book.author : picked.author,
+      cover: picked.cover.isNotEmpty ? picked.cover : _book.cover,
+      intro: picked.intro.isNotEmpty ? picked.intro : _book.intro,
+      kind: _book.kind,
+      lastChapter:
+          picked.lastChapter.isNotEmpty ? picked.lastChapter : _book.lastChapter,
+      wordCount: _book.wordCount,
+      bookUrl: picked.bookUrl,
+      tocUrl: picked.tocUrl,
+      group: _book.group,
+      chapterIndex: keepChapter,
+      chapterOffset: keepFraction,
+      lastReadTitle: _book.lastReadTitle,
+      addedAt: _book.addedAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (wasOnShelf) {
+      widget.store.removeFromShelf(oldId);
+      widget.store.addToShelf(_book);
+    }
+    _contentCache.clear();
+    _chapterIndex = keepChapter;
+    _fraction = keepFraction;
+    _showMessage('${zh('已换源到')} ${picked.sourceName}');
+    await _loadToc();
   }
 
   Future<void> _importFont() async {
@@ -1238,7 +2296,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     return Positioned(
       left: 12,
       right: 12,
-      bottom: _showBars ? 148 : 16,
+      bottom: _showBars ? 168 : 36,
       child: Material(
         color: theme.foreground.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(14),
