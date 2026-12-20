@@ -47,6 +47,8 @@
             android:foregroundServiceType="dataSync" android:exported="false" android:stopWithTask="false"/>
         <service android:name=".PlaybackService"
             android:foregroundServiceType="mediaPlayback" android:exported="false"/>
+        <service android:name=".NovelTtsService"
+                android:foregroundServiceType="mediaPlayback" android:exported="false"/>
         <service android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback" android:exported="true">
             <intent-filter>
