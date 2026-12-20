@@ -8,6 +8,43 @@ import '../../music/music_store.dart';
 import '../../zh_script.dart';
 import 'music_pages.dart';
 
+/// 音乐封面图请求头：网易 p1/p2.music.126.net 在 hao 网络无 VPN
+/// 时加载失败（开 VPN 正常），带 Referer/UA 尽量兼容；首页广场
+/// 已改酷狗数据源（kgimg/kugou 国内域名）绕开。
+Map<String, String> musicImageHeaders(String url) => {
+  'User-Agent':
+      'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
+  if (url.contains('music.126.net')) 'Referer': 'https://music.163.com/',
+  if (url.contains('y.qq.com') || url.contains('gtimg.cn'))
+    'Referer': 'https://y.qq.com/',
+};
+
+Widget musicNetworkImage(
+  String url, {
+  double? width,
+  double? height,
+  BoxFit? fit,
+  ImageErrorWidgetBuilder? errorBuilder,
+}) => Image.network(
+  url,
+  width: width,
+  height: height,
+  fit: fit,
+  headers: musicImageHeaders(url),
+  errorBuilder: errorBuilder,
+);
+
+/// 平台色标（搜索页胶囊/结果行，照慕夏配色）。
+Color musicPlatformColor(String platform) => switch (platform) {
+  'kg' => const Color(0xFF4A90D9),
+  'wy' => const Color(0xFFE05252),
+  'tx' => const Color(0xFF31C27C),
+  'kw' => const Color(0xFFE8A13A),
+  'mg' => const Color(0xFFE86AA8),
+  _ => const Color(0xFF888888),
+};
+
 /// 仓鼠音乐子软件：照慕夏音乐结构——首页 / 歌单 / 本地 / 我的，
 /// 底部迷你播放条。catalog 五平台直连，播放走用户导入的 LX 音源，
 /// 源与影视/漫画物理分开存（music/ 目录）。
@@ -238,7 +275,7 @@ class MiniPlayerBar extends StatelessWidget {
                                 color: scheme.primaryContainer,
                                 child: const Icon(Icons.music_note_rounded),
                               )
-                            : Image.network(
+                            : musicNetworkImage(
                                 song.coverUrl,
                                 width: 48,
                                 height: 48,
@@ -407,8 +444,9 @@ class _MusicHomePageState extends State<MusicHomePage> {
     super.dispose();
   }
 
-  /// 首页只保留网易广场：热门歌单 + 网易排行榜 + 歌手，
-  /// 不再有平台切换（hao 定案）。
+  /// 首页广场用酷狗数据源：网易封面域名在 hao 网络无 VPN 时
+  /// 加载不出（绿占位），hao 授权换酷狗（封面 kgimg 国内域名）。
+  /// 热门歌单 + 酷狗排行榜 + 酷狗歌手，不再有平台切换。
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -416,10 +454,10 @@ class _MusicHomePageState extends State<MusicHomePage> {
     });
     try {
       final results = await Future.wait([
-        CatalogApi.instance.hotPlaylists('wy'),
-        CatalogApi.instance.ranks('wy'),
+        CatalogApi.instance.hotPlaylists('kg'),
+        CatalogApi.instance.ranks('kg'),
         CatalogApi.instance
-            .artists('wy')
+            .artists('kg')
             .catchError((_) => <MusicArtist>[]),
       ]);
       final hot = results[0] as List<MusicPlaylist>;
@@ -429,7 +467,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
       ranks = await Future.wait([
         for (final rank in ranks)
           CatalogApi.instance
-              .rankSongs('wy', rank.id)
+              .rankSongs('kg', rank.id)
               .then((songs) => rank.copyWith(topSongs: songs.take(3).toList()))
               .catchError((_) => rank),
       ]);
@@ -517,7 +555,15 @@ class _MusicHomePageState extends State<MusicHomePage> {
             const SizedBox(height: 16),
             _quickEntries(context),
             const SizedBox(height: 24),
-            _sectionTitle(context, '热门歌单'),
+            _sectionHeader(
+              context,
+              '热门歌单',
+              onMore: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => MusicPlaylistSquarePage(store: store),
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             SizedBox(
               height: 190,
@@ -595,7 +641,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
                     MaterialPageRoute<void>(
                       builder: (_) => MusicRankPage(
                         store: widget.store,
-                        platform: 'wy',
+                        platform: 'kg',
                         rank: rank,
                       ),
                     ),
@@ -624,7 +670,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
                                     size: 44,
                                   ),
                                 )
-                              : Image.network(
+                              : musicNetworkImage(
                                   rank.coverUrl,
                                   width: 132,
                                   height: 132,
@@ -729,7 +775,15 @@ class _MusicHomePageState extends State<MusicHomePage> {
                   fit: StackFit.expand,
                   children: [
                     if (playlist.coverUrl.isNotEmpty)
-                      Image.network(playlist.coverUrl, fit: BoxFit.cover),
+                      musicNetworkImage(
+                        playlist.coverUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.primaryContainer,
+                        ),
+                      ),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -829,6 +883,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
               store: store,
               title: '最近播放',
               songs: store.recent,
+              onClear: store.clearRecent,
             ),
           ),
         ),
@@ -914,7 +969,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
                       color: Theme.of(context).colorScheme.primaryContainer,
                       child: const Icon(Icons.queue_music_rounded, size: 48),
                     )
-                  : Image.network(
+                  : musicNetworkImage(
                       playlist.coverUrl,
                       width: 140,
                       height: 140,
@@ -963,12 +1018,16 @@ class MusicSongTile extends StatelessWidget {
     required this.song,
     required this.onTap,
     this.index,
+    this.platformBadge = false,
   });
 
   final MusicStore store;
   final MusicSong song;
   final VoidCallback onTap;
   final int? index;
+
+  /// 搜索结果行：副标题歌手·时长 + 平台色标（照慕夏）。
+  final bool platformBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -1018,7 +1077,7 @@ class MusicSongTile extends StatelessWidget {
                               : Icons.music_note_rounded,
                         ),
                       )
-                    : Image.network(
+                    : musicNetworkImage(
                         song.coverUrl,
                         width: 48,
                         height: 48,
@@ -1042,12 +1101,44 @@ class MusicSongTile extends StatelessWidget {
               fontWeight: isCurrent ? FontWeight.w700 : null,
             ),
           ),
-          subtitle: Text(
-            '${song.singer}${song.albumName.isEmpty ? '' : ' · ${song.albumName}'}'
-            '${song.durationText.isEmpty ? '' : ' · ${song.durationText}'}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          subtitle: platformBadge
+              ? Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '${song.singer}'
+                        '${song.durationText.isEmpty ? '' : ' · ${song.durationText}'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: musicPlatformColor(song.source),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        zh(platformShortName(song.source)),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Text(
+                  '${song.singer}${song.albumName.isEmpty ? '' : ' · ${song.albumName}'}'
+                  '${song.durationText.isEmpty ? '' : ' · ${song.durationText}'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
           trailing: PopupMenuButton<String>(
             onSelected: (action) async {
               switch (action) {
@@ -1160,7 +1251,7 @@ void showMusicQueue(BuildContext context, MusicStore store) {
                                     : Icons.music_note_rounded,
                               ),
                             )
-                          : Image.network(
+                          : musicNetworkImage(
                               song.coverUrl,
                               width: 44,
                               height: 44,
