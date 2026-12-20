@@ -28,6 +28,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Rect
+import android.graphics.Bitmap
+import android.util.Size
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaScannerConnection
@@ -49,6 +51,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.roundToInt
 
@@ -56,6 +59,7 @@ private const val SURFACE_RESIZE_REDRAW_WAIT_MS = 100L
 private const val ORIENTATION_SETTLE_MS = 800L
 private const val CREATE_DOCUMENT_REQUEST = 7301
 private const val STORAGE_PERMISSION_REQUEST = 7302
+private const val AUDIO_PERMISSION_REQUEST = 7303
 private const val PICTURE_IN_PICTURE_ACTION = "com.guoapp.PICTURE_IN_PICTURE_ACTION"
 
 private const val LARGE_CANVAS_DP = 1000f
@@ -75,6 +79,7 @@ class MainActivity : AudioServiceActivity() {
     private var pictureInPictureReceiver: BroadcastReceiver? = null
     private var documentResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
+    private var audioPermissionResult: MethodChannel.Result? = null
     private var textInput: TextInputBridge? = null
     private var mediaControls: MediaControls? = null
     private var headroomReadAt = 0L
@@ -636,6 +641,62 @@ class MainActivity : AudioServiceActivity() {
                             }
                             result.success(opened)
                         }
+                        "checkAudioPermission" -> {
+                            result.success(hasAudioPermission())
+                        }
+                        "requestAudioPermission" -> {
+                            if (hasAudioPermission()) {
+                                result.success(true)
+                            } else if (audioPermissionResult != null) {
+                                result.error("permission_pending", "正在申请音乐权限", null)
+                            } else {
+                                audioPermissionResult = result
+                                requestPermissions(
+                                    arrayOf(audioPermission()),
+                                    AUDIO_PERMISSION_REQUEST
+                                )
+                            }
+                        }
+                        "openAppPermissionSettings" -> {
+                            val opened = runCatching {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:$packageName")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.isSuccess
+                            result.success(opened)
+                        }
+                        "scanLocalAudio" -> {
+                            if (!hasAudioPermission()) {
+                                result.error(
+                                    "permission_denied",
+                                    "没有音乐与音频访问权限",
+                                    null
+                                )
+                            } else {
+                                val filterRecordings =
+                                    call.argument<Boolean>("filterRecordings") ?: true
+                                Thread {
+                                    val outcome = runCatching {
+                                        scanLocalAudio(filterRecordings)
+                                    }
+                                    runOnUiThread {
+                                        outcome.fold(
+                                            { result.success(it) },
+                                            {
+                                                result.error(
+                                                    "scan_failed",
+                                                    "扫描失败：${it.message}",
+                                                    null
+                                                )
+                                            }
+                                        )
+                                    }
+                                }.start()
+                            }
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -751,12 +812,140 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    private fun audioPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    private fun hasAudioPermission(): Boolean =
+        checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED
+
+    private fun scanLocalAudio(filterRecordings: Boolean): List<Map<String, Any?>> {
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DISPLAY_NAME
+        )
+        val coverDir = File(cacheDir, "music_covers").apply { mkdirs() }
+        val coverByAlbum = mutableMapOf<Long, String>()
+        val songs = mutableListOf<Map<String, Any?>>()
+        contentResolver.query(
+            collection,
+            projection,
+            null,
+            null,
+            "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(dataCol).orEmpty()
+                if (path.isEmpty()) continue
+                val durationMs = cursor.getLong(durationCol)
+                val size = cursor.getLong(sizeCol)
+                val displayName = cursor.getString(nameCol).orEmpty()
+                if (filterRecordings && isRecording(path, displayName, durationMs, size)) {
+                    continue
+                }
+                val id = cursor.getLong(idCol)
+                val albumId = cursor.getLong(albumIdCol)
+                val coverPath = if (albumId > 0) {
+                    coverByAlbum.getOrPut(albumId) {
+                        cacheAlbumCover(coverDir, albumId, id)
+                    }
+                } else ""
+                songs += mapOf(
+                    "id" to id,
+                    "title" to cursor.getString(titleCol).orEmpty(),
+                    "artist" to cursor.getString(artistCol).orEmpty(),
+                    "album" to cursor.getString(albumCol).orEmpty(),
+                    "albumId" to albumId,
+                    "durationMs" to durationMs,
+                    "size" to size,
+                    "path" to path,
+                    "coverPath" to coverPath
+                )
+            }
+        }
+        return songs
+    }
+
+    private fun isRecording(
+        path: String,
+        displayName: String,
+        durationMs: Long,
+        size: Long
+    ): Boolean {
+        val lowerPath = path.lowercase()
+        val lowerName = displayName.lowercase()
+        if (lowerPath.contains("/recordings/") ||
+            lowerPath.contains("/recorder/") ||
+            lowerPath.contains("/sounds/record") ||
+            lowerPath.contains("录音")
+        ) return true
+        if (Regex("^(audio|rec|recording|voice)[ _-]?\\d").containsMatchIn(lowerName)) {
+            return true
+        }
+        if (durationMs in 1 until 10_000) return true
+        if (size in 1 until 300 * 1024 && durationMs in 1 until 30_000) return true
+        return false
+    }
+
+    private fun cacheAlbumCover(coverDir: File, albumId: Long, songId: Long): String {
+        val target = File(coverDir, "album_$albumId.jpg")
+        if (target.isFile && target.length() > 0) return target.path
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    songId
+                )
+                val bitmap = contentResolver.loadThumbnail(uri, Size(300, 300), null)
+                FileOutputStream(target).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+            } else {
+                val uri = ContentUris.withAppendedId(
+                    Uri.parse("content://media/external/audio/albumart"),
+                    albumId
+                )
+                val input = contentResolver.openInputStream(uri) ?: return ""
+                input.use { stream ->
+                    FileOutputStream(target).use { out -> stream.copyTo(out) }
+                }
+            }
+            if (target.isFile && target.length() > 0) target.path else ""
+        }.getOrDefault("")
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == AUDIO_PERMISSION_REQUEST) {
+            val result = audioPermissionResult ?: return
+            audioPermissionResult = null
+            result.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            return
+        }
         if (requestCode != STORAGE_PERMISSION_REQUEST) return
         val result = permissionResult ?: return
         permissionResult = null
@@ -879,3 +1068,4 @@ class MainActivity : AudioServiceActivity() {
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }
+
