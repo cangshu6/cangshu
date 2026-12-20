@@ -846,59 +846,22 @@ class _ModulesPageState extends State<ModulesPage>
       selected: _effectiveFilter == filter,
       onTap: () => setState(() => _filter = filter),
     );
-    return Row(
-      children: [
-        Expanded(
-          child: HorizontalScrollArrows(
-            builder: (context, controller) => SingleChildScrollView(
-              controller: controller,
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                spacing: 8,
-                children: [
-                  chip(_ModuleFilter.all, '全部'),
-                  chip(_ModuleFilter.enabled, '已启用'),
-                  chip(_ModuleFilter.disabled, '已停用'),
-                  chip(_ModuleFilter.needsLogin, '需登录'),
-                  if (_showAdult) chip(_ModuleFilter.adult, '18+'),
-                  chip(_ModuleFilter.hasUpdate, '有更新'),
-                ],
-              ),
-            ),
-          ),
+    return HorizontalScrollArrows(
+      builder: (context, controller) => SingleChildScrollView(
+        controller: controller,
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          spacing: 8,
+          children: [
+            chip(_ModuleFilter.all, '全部'),
+            chip(_ModuleFilter.enabled, '已启用'),
+            chip(_ModuleFilter.disabled, '已停用'),
+            chip(_ModuleFilter.needsLogin, '需登录'),
+            if (_showAdult) chip(_ModuleFilter.adult, '18+'),
+            chip(_ModuleFilter.hasUpdate, '有更新'),
+          ],
         ),
-        const SizedBox(width: 8),
-        if (!_batchMode) ...[
-          OutlinedButton.icon(
-            onPressed: _checkingHealth || modules.isEmpty ? null : _checkHealth,
-            icon: _checkingHealth
-                ? const SizedBox.square(
-                    dimension: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.speed_rounded, size: 17),
-            label: Text(zh(_checkingHealth ? '测速中' : '测速')),
-          ),
-          const SizedBox(width: 6),
-        ],
-        if (_batchMode)
-          FilledButton.tonalIcon(
-            onPressed: () => setState(() {
-              _batchMode = false;
-              _selected.clear();
-            }),
-            icon: const Icon(Icons.check_rounded),
-            label: Text(zh('完成批量')),
-          )
-        else
-          OutlinedButton.icon(
-            onPressed: modules.isEmpty
-                ? null
-                : () => setState(() => _batchMode = true),
-            icon: const Icon(Icons.checklist_rounded),
-            label: Text(zh('批量管理')),
-          ),
-      ],
+      ),
     );
   }
 
@@ -1403,18 +1366,79 @@ class _ModulesPageState extends State<ModulesPage>
   // 供已安装页的更新提示使用）。
   Widget? _refreshButton() => null;
 
+  Widget _speedBatchButtons() {
+    final hasModules =
+        _modules?.any((module) => module.scope == _scope) ?? false;
+    final style = OutlinedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      textStyle: const TextStyle(fontSize: 13),
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!_batchMode) ...[
+          OutlinedButton.icon(
+            style: style,
+            onPressed: _checkingHealth || !hasModules ? null : _checkHealth,
+            icon: _checkingHealth
+                ? const SizedBox.square(
+                    dimension: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.speed_rounded, size: 16),
+            label: Text(zh(_checkingHealth ? '测速中' : '测速')),
+          ),
+          const SizedBox(width: 6),
+        ],
+        if (_batchMode)
+          FilledButton.tonalIcon(
+            style: style,
+            onPressed: () => setState(() {
+              _batchMode = false;
+              _selected.clear();
+            }),
+            icon: const Icon(Icons.check_rounded, size: 16),
+            label: Text(zh('完成批量')),
+          )
+        else
+          OutlinedButton.icon(
+            style: style,
+            onPressed: hasModules
+                ? () => setState(() => _batchMode = true)
+                : null,
+            icon: const Icon(Icons.checklist_rounded, size: 16),
+            label: Text(zh('批量管理')),
+          ),
+      ],
+    );
+  }
+
   Widget _tabBar() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 4),
-    child: TabBar(
-      controller: _tabs,
-      isScrollable: true,
-      tabAlignment: TabAlignment.start,
-      labelStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-      unselectedLabelStyle: const TextStyle(
-        fontSize: 15,
-        fontWeight: FontWeight.w500,
-      ),
-      tabs: [for (final label in _tabLabels) Tab(text: zh(label))],
+    child: Row(
+      children: [
+        Flexible(
+          child: TabBar(
+            controller: _tabs,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            labelStyle: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+            unselectedLabelStyle: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+            tabs: [for (final label in _tabLabels) Tab(text: zh(label))],
+          ),
+        ),
+        if (_tabs.index == 0) ...[
+          _speedBatchButtons(),
+          const SizedBox(width: 8),
+        ],
+      ],
     ),
   );
 
@@ -1541,6 +1565,7 @@ class _ModulesPageState extends State<ModulesPage>
                   ),
                 ),
               ),
+              if (_tabs.index == 0) _speedBatchButtons(),
               ?_refreshButton(),
             ],
           ),
