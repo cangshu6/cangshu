@@ -45,6 +45,23 @@ Color musicPlatformColor(String platform) => switch (platform) {
   _ => const Color(0xFF888888),
 };
 
+/// 平台小色标（小狗蓝/小易红/小Q绿/小酷黄/咪咕粉）。
+Widget musicPlatformBadge(String platform) => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+  decoration: BoxDecoration(
+    color: musicPlatformColor(platform),
+    borderRadius: BorderRadius.circular(11),
+  ),
+  child: Text(
+    zh(platformShortName(platform)),
+    style: const TextStyle(
+      color: Colors.white,
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+    ),
+  ),
+);
+
 /// 仓鼠音乐子软件：照慕夏音乐结构——首页 / 歌单 / 本地 / 我的，
 /// 底部迷你播放条。catalog 五平台直连，播放走用户导入的 LX 音源，
 /// 源与影视/漫画物理分开存（music/ 目录）。
@@ -1077,17 +1094,32 @@ class MusicSongTile extends StatelessWidget {
                               : Icons.music_note_rounded,
                         ),
                       )
-                    : musicNetworkImage(
-                        song.coverUrl,
-                        width: 48,
-                        height: 48,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Container(
-                          width: 48,
-                          height: 48,
-                          color: scheme.primaryContainer,
-                          child: const Icon(Icons.music_note_rounded),
-                        ),
+                    : Stack(
+                        children: [
+                          musicNetworkImage(
+                            song.coverUrl,
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Container(
+                              width: 48,
+                              height: 48,
+                              color: scheme.primaryContainer,
+                              child: const Icon(Icons.music_note_rounded),
+                            ),
+                          ),
+                          if (isCurrent && player.playing)
+                            Positioned.fill(
+                              child: Container(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                child: const Icon(
+                                  Icons.equalizer_rounded,
+                                  color: Colors.white,
+                                  size: 26,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
               ),
             ],
