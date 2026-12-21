@@ -327,7 +327,7 @@ Future<File> _copyPickedFile(
   required int maxBytes,
   required String limitLabel,
 }) async {
-  final size = await picked.length();
+  final size = await picked.length() ?? 0;
   if (size > maxBytes) {
     throw StateError('文件超过 $limitLabel 上限，换一个小一点的');
   }
