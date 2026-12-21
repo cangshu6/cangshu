@@ -1435,6 +1435,15 @@ class LegadoEngine {
       return [replaced];
     }
 
+    // 单花括号模板 {$.path} / {@@规则}：替换后是纯文本/URL
+    // 直接返回（与 {{}} 模板同理），不拿去当 CSS 选择器。
+    if ((text.contains(r'{$.') || text.contains('{@@')) &&
+        !text.contains('{{')) {
+      final replaced =
+          _replaceSingleBraceTemplates(text, _jsInput(content, ctx), ctx);
+      if (replaced.trim() != text.trim()) return [replaced];
+    }
+
     // ##正则##替换## 后缀。
     final hashIndex = _indexOfTopHash(text);
     if (hashIndex > 0) {
@@ -1548,10 +1557,59 @@ class LegadoEngine {
         break;
       }
       final code = text.substring(start + 2, end - 2).trim();
-      buffer.write('${_runJs(code, input, ctx) ?? ''}');
+      buffer.write(_evalTemplateExpr(code, input, ctx));
       i = end;
     }
     return buffer.toString();
+  }
+
+  /// {{...}} 模板表达式求值。Legado/PureRead 语义
+  /// （legado_mustache_resolver.dart evaluateMustacheExpression）：
+  /// {{$.data.id}} / {{@json:...}} / {{@css:...}} / {{@@规则}}
+  /// 是**规则**不是 JS，在当前内容上按 JSONPath/CSS 求值，
+  /// 无匹配返回空串；其余才是 JS 表达式。当 JS 跑 $.data.id
+  /// 会因 $ 未定义抛错，整条 tocUrl/bookUrl 模板随之失效。
+  String _evalTemplateExpr(String code, dynamic input, _Ctx ctx) {
+    final lower = code.toLowerCase();
+    String? rule;
+    if (code.startsWith(r'$.') ||
+        code.startsWith(r'$[') ||
+        lower.startsWith('@json:') ||
+        lower.startsWith('@css:') ||
+        lower.startsWith('@xpath:')) {
+      rule = code;
+    } else if (code.startsWith('@@')) {
+      rule = code.substring(2).trim();
+    } else if (code.startsWith('@') && !lower.startsWith('@js:')) {
+      rule = code.substring(1).trim();
+    }
+    if (rule != null) {
+      try {
+        final values = _evalItems(rule, input, ctx.fork());
+        return values.isEmpty ? '' : _itemToString(values.first, ctx);
+      } on _JsNeed {
+        rethrow;
+      } catch (_) {
+        return '';
+      }
+    }
+    final jsCode =
+        lower.startsWith('@js:') ? code.substring(4).trim() : code;
+    return '${_runJs(jsCode, input, ctx) ?? ''}';
+  }
+
+  /// 单花括号模板 {$.path} / {@@规则}（PureRead
+  /// resolveSingleBraceTemplates）：URL/字段模板里嵌 JSONPath，
+  /// 无匹配替换为空串。{{...}} 双花括号不在此处理。
+  String _replaceSingleBraceTemplates(
+    String text,
+    dynamic input,
+    _Ctx ctx,
+  ) {
+    return text.replaceAllMapped(
+      RegExp(r'\{(\$\.[^{}]*|@@[^{}]*)\}'),
+      (match) => _evalTemplateExpr(match.group(1)!.trim(), input, ctx),
+    );
   }
 
   /// 找 <js>...</js> 或 @js: 段，返回 (段起始, 段结束, JS代码)。
@@ -2957,10 +3015,15 @@ class LegadoEngine {
     var trimmed = code.trim();
     if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return input;
-    final hasTopReturn = RegExp(
-      r'(^|[;\n}])\s*return\b',
-    ).hasMatch(trimmed);
-    final forms = hasTopReturn
+    // 顶层 return 判定必须分清嵌套函数：IIFE
+    // `(function(){ ...; return x; })()` 里的 return 在函数内，
+    // 脚本完成值就是 IIFE 的返回值（Legado AnalyzeRule.evalJS
+    // 直接 script.eval 取完成值，rimvoid/legado AnalyzeRule.kt:829）。
+    // 旧正则把 `; return` 一律当顶层 return，先走函数体形式，
+    // IIFE 的返回值被外层函数丢弃、完成值 undefined 回退成
+    // 入参 result——来看小说 tocUrl 的 <js>(function(){...})()</js>
+    // 因此原样返回整段详情 JSON，目录接口永远拼不出来。
+    final forms = _hasTopLevelReturn(trimmed)
         ? const ['function', 'eval']
         : const ['eval', 'function'];
     Object? firstError;
@@ -2978,6 +3041,162 @@ class LegadoEngine {
         ? '${firstLine.substring(0, 60)}…'
         : firstLine;
     throw FormatException('JS 执行失败：$firstError（脚本首行：$hint）');
+  }
+
+  /// 脚本里是否有**顶层** return（不在任何嵌套函数体内）。
+  /// 扫描时跳过字符串/模板串/注释/正则字面量，维护花括号栈
+  /// 并标记函数体括号（function 声明、箭头函数、方法简写）；
+  /// return 出现时栈里没有函数体括号才算顶层（if/for 块里的
+  /// return 仍是顶层，eval 不接受、要走函数体形式）。
+  static bool _hasTopLevelReturn(String code) {
+    final braceStack = <bool>[]; // true = 函数体括号
+    final parenWords = <String>[]; // 每个 '(' 前的标识符
+    var pendingFunctionBrace = false;
+    var lastWord = '';
+    var lastChar = '';
+    var i = 0;
+    bool isIdentStart(String c) =>
+        RegExp(r'[A-Za-z_$]').hasMatch(c) || c.codeUnitAt(0) > 127;
+    bool isIdentChar(String c) =>
+        RegExp(r'[A-Za-z0-9_$]').hasMatch(c) || c.codeUnitAt(0) > 127;
+    while (i < code.length) {
+      final char = code[i];
+      // 注释。
+      if (char == '/' && i + 1 < code.length && code[i + 1] == '/') {
+        final end = code.indexOf('\n', i);
+        i = end < 0 ? code.length : end;
+        continue;
+      }
+      if (char == '/' && i + 1 < code.length && code[i + 1] == '*') {
+        final end = code.indexOf('*/', i + 2);
+        i = end < 0 ? code.length : end + 2;
+        continue;
+      }
+      // 字符串/模板串（模板串 ${} 内是代码，简化为整段跳过：
+      // 里面出现 return 只会是嵌套函数，不影响顶层判定方向——
+      // 漏判嵌套 return 无害，误判顶层才有害）。
+      if (char == "'" || char == '"' || char == '`') {
+        i++;
+        while (i < code.length && code[i] != char) {
+          if (code[i] == r'\') i++;
+          i++;
+        }
+        i++;
+        lastWord = '';
+        lastChar = char;
+        continue;
+      }
+      // 正则字面量：/ 出现在运算符/关键字之后才是正则，
+      // 否则是除号。正则里可能有 } 或 return 字样，必须跳过。
+      if (char == '/') {
+        const regexPrevChars = '=(:,!&|?{};+-*%<>^~[';
+        const regexPrevWords = {
+          'return', 'typeof', 'case', 'in', 'of', 'new',
+          'delete', 'void', 'instanceof', 'do', 'else',
+        };
+        if (lastChar.isEmpty ||
+            regexPrevChars.contains(lastChar) ||
+            regexPrevWords.contains(lastWord)) {
+          i++;
+          var inClass = false;
+          while (i < code.length) {
+            final c = code[i];
+            if (c == r'\') {
+              i += 2;
+              continue;
+            }
+            if (c == '[') inClass = true;
+            if (c == ']') inClass = false;
+            if (c == '/' && !inClass) break;
+            if (c == '\n') break;
+            i++;
+          }
+          i++;
+          lastWord = '';
+          lastChar = '/';
+          continue;
+        }
+      }
+      if (isIdentStart(char)) {
+        final start = i;
+        while (i < code.length && isIdentChar(code[i])) {
+          i++;
+        }
+        final word = code.substring(start, i);
+        if (word == 'return' && !braceStack.contains(true)) {
+          return true;
+        }
+        if (word == 'function') pendingFunctionBrace = true;
+        lastWord = word;
+        lastChar = 'a';
+        continue;
+      }
+      if (char == '=' && i + 1 < code.length && code[i + 1] == '>') {
+        // 箭头函数：紧跟的 { 是函数体（表达式体无 return）。
+        var j = i + 2;
+        while (j < code.length && code[j].trim().isEmpty) {
+          j++;
+        }
+        if (j < code.length && code[j] == '{') {
+          pendingFunctionBrace = true;
+        }
+        i += 2;
+        lastWord = '';
+        lastChar = '>';
+        continue;
+      }
+      if (char == '(') {
+        parenWords.add(lastWord);
+        lastWord = '';
+        lastChar = char;
+        i++;
+        continue;
+      }
+      if (char == ')') {
+        final word = parenWords.isEmpty ? '' : parenWords.removeLast();
+        // 方法简写 {f(){...}} / 类方法：')' 后跟 '{' 且 '(' 前
+        // 不是控制流关键字时，这个 { 是函数体。
+        const controlWords = {'if', 'for', 'while', 'switch', 'catch', 'with'};
+        if (word.isNotEmpty && !controlWords.contains(word)) {
+          var j = i + 1;
+          while (j < code.length && code[j].trim().isEmpty) {
+            j++;
+          }
+          if (j < code.length && code[j] == '{') {
+            pendingFunctionBrace = true;
+          }
+        }
+        lastWord = '';
+        lastChar = char;
+        i++;
+        continue;
+      }
+      if (char == '{') {
+        // 函数体括号只出现在 ')' 或 '=>' 之后；参数默认值里的
+        // 对象字面量 { 不算，别把 pending 误消费掉。
+        final isFunctionBody =
+            pendingFunctionBrace && (lastChar == ')' || lastChar == '>');
+        braceStack.add(isFunctionBody);
+        if (isFunctionBody) pendingFunctionBrace = false;
+        lastWord = '';
+        lastChar = char;
+        i++;
+        continue;
+      }
+      if (char == '}') {
+        if (braceStack.isNotEmpty) braceStack.removeLast();
+        lastWord = '';
+        lastChar = char;
+        i++;
+        continue;
+      }
+      if (char.trim().isNotEmpty) {
+        lastWord = '';
+        lastChar = char;
+      }
+      i++;
+    }
+    return false;
   }
 
   dynamic _runJsOnce(String code, dynamic input, _Ctx ctx, String form) {
