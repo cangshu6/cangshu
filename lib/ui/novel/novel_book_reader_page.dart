@@ -662,42 +662,31 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       backgroundColor: theme.background,
       body: Stack(
         children: [
+          // 点按区域：中央唤出/收起上下栏，左右点按翻页/滚屏。
+          // 必须包住正文而不是盖一层在上面：盖层会抢先赢下点击
+          // 手势竞技场，章末上一章/下一章按钮点了没反应。包住时
+          // 深层按钮先入场、优先获胜；拖动仍归滚动/翻页手势。
           Positioned.fill(
-            child: store.safeAreaPadding
-                ? SafeArea(child: _buildBody(theme))
-                : _buildBody(theme),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTapUp: (details) {
+                final width = MediaQuery.sizeOf(context).width;
+                final x = details.globalPosition.dx;
+                if (x < width * 0.3) {
+                  _tapSide(-1);
+                } else if (x > width * 0.7) {
+                  _tapSide(1);
+                } else {
+                  setState(() => _showBars = !_showBars);
+                }
+              },
+              child: store.safeAreaPadding
+                  ? SafeArea(child: _buildBody(theme))
+                  : _buildBody(theme),
+            ),
           ),
           if (!_showBars && _error == null && !_loadingToc)
             _buildFooterInfo(theme),
-          // 点按区域：中央唤出/收起上下栏；page 模式左右点按翻页。
-          // 只认 tap，拖动仍归滚动/翻页手势。
-          Positioned.fill(
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => _tapSide(-1),
-                  ),
-                ),
-                Expanded(
-                  flex: 4,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => setState(() => _showBars = !_showBars),
-                  ),
-                ),
-                Expanded(
-                  flex: 3,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => _tapSide(1),
-                  ),
-                ),
-              ],
-            ),
-          ),
           if (_showBars) _buildTopBar(theme),
           if (_showBars) _buildBottomBar(theme),
           if (_ttsActive) _buildTtsBar(theme),

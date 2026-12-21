@@ -793,6 +793,11 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
   /// 已加载/正在加载的「源|分类」键，避免 build 里重复触发。
   String? _loadedKey;
 
+  /// @js: exploreUrl 的分类要执行 JS 才拿得到，按源缓存。
+  final _jsCategories = <String, List<(String, String)>>{};
+  final _jsCategoriesLoading = <String>{};
+  String? _categoriesError;
+
   NovelStore get store => widget.store;
 
   List<BookSource> get _sources => store.sources
@@ -847,7 +852,33 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
   }
 
   Widget _discoverBody(BuildContext context, BookSource source) {
-    final categories = _engine.exploreCategories(source);
+    var categories = _engine.exploreCategories(source);
+    final exploreText = source.exploreUrl.trim();
+    if (categories.isEmpty &&
+        (exploreText.startsWith('@js:') || exploreText.startsWith('<js>'))) {
+      categories = _jsCategories[source.id] ?? const [];
+      if (!_jsCategories.containsKey(source.id) &&
+          !_jsCategoriesLoading.contains(source.id)) {
+        _jsCategoriesLoading.add(source.id);
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          try {
+            final loaded = await _engine.exploreCategoriesAsync(source);
+            if (mounted) {
+              setState(() => _jsCategories[source.id] = loaded);
+            }
+          } catch (error) {
+            if (mounted) {
+              setState(() {
+                _jsCategories[source.id] = const [];
+                _categoriesError = '$error';
+              });
+            }
+          } finally {
+            _jsCategoriesLoading.remove(source.id);
+          }
+        });
+      }
+    }
     final categoryUrl = categories.any((c) => c.$2 == _categoryUrl)
         ? _categoryUrl
         : (categories.isEmpty ? null : categories.first.$2);
@@ -909,11 +940,16 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
     String? categoryUrl,
   ) {
     if (categoryUrl == null) {
+      if (_jsCategoriesLoading.contains(source.id)) {
+        return const Center(child: CircularProgressIndicator());
+      }
       return _emptyState(
         context,
         icon: Icons.category_outlined,
         title: '这个书源没有发现分类',
-        message: '换一个书源试试，或去搜索页搜书。',
+        message: _categoriesError == null
+            ? '换一个书源试试，或去搜索页搜书。'
+            : '分类生成失败：${_shortError(_categoriesError!)}',
       );
     }
     if (_loading && _books.isEmpty) {
@@ -924,7 +960,7 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
         context,
         icon: Icons.cloud_off_outlined,
         title: '加载失败',
-        message: _error!,
+        message: _shortError(_error!),
         actions: [
           FilledButton.tonal(
             onPressed: () => _load(source, categoryUrl, reset: true),
@@ -1066,6 +1102,10 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
       ),
     );
   }
+
+  /// 错误信息截断：整串 URL 报错会把屏幕刷满，看不出重点。
+  static String _shortError(String error) =>
+      error.length > 300 ? '${error.substring(0, 300)}…' : error;
 
   Future<void> _load(
     BookSource source,
@@ -1214,7 +1254,7 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
         context,
         icon: Icons.cloud_off_outlined,
         title: '搜索失败',
-        message: _error!,
+        message: _shortError(_error!),
         actions: [
           FilledButton.tonal(
             onPressed: _search,
