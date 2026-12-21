@@ -8,7 +8,7 @@ import '../../zh_script.dart';
 
 /// 仓鼠大厅：打开软件先到这里，双列封面卡片网格，每张卡上半封面、下半标题栏，
 /// 点开各自进入独立子软件。五大类：仓鼠影视 / 仓鼠漫画 / 仓鼠音乐 /
-/// 仓鼠小说 / 仓鼠直播。
+/// 仓鼠小说 / 仓鼠直播 / 仓鼠电台。
 ///
 /// 仓鼠影视由调用方经 [onOpenVideo] 推入现有影视子软件（自带底部页签与
 /// 独立导航栈）；漫画 / 音乐 / 小说 / 直播第一期先进入各自的占位页。
@@ -22,6 +22,7 @@ class LobbyPage extends StatelessWidget {
     required this.onOpenMusic,
     required this.onOpenNovel,
     required this.onOpenLive,
+    required this.onOpenRadio,
   });
 
   /// 进入影视子软件。
@@ -38,6 +39,9 @@ class LobbyPage extends StatelessWidget {
 
   /// 进入直播子软件。
   final VoidCallback onOpenLive;
+
+  /// 进入电台子软件。
+  final VoidCallback onOpenRadio;
 
   /// 大厅入口定义（集中一处）：新增功能卡只加一条。
   List<_LobbyEntry> _entries(BuildContext context) => <_LobbyEntry>[
@@ -86,6 +90,15 @@ class LobbyPage extends StatelessWidget {
           icon: Icons.live_tv_rounded,
           colors: const [Color(0xFFEF4444), Color(0xFFB91C1C)],
           onTap: onOpenLive,
+        ),
+        _LobbyEntry(
+          key: const ValueKey('lobby-radio'),
+          title: '仓鼠电台',
+          subtitle: '全球电台收听',
+          coverAsset: 'assets/lobby/cover-radio.webp',
+          icon: Icons.radio_rounded,
+          colors: const [Color(0xFF0EA5E9), Color(0xFF0369A1)],
+          onTap: onOpenRadio,
         ),
       ];
 
