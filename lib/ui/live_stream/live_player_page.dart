@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -96,12 +97,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   /// 正在投屏的 DLNA 设备（null = 未投屏）。
   DlnaDevice? _castingDevice;
 
-  /// 遮挡块 1/2/3：默认位置错开（左上/中部/右下），
-  /// 进房从 appSupport/live/masks.json 恢复。
+  /// 遮挡块 1/2/3：默认画面中部横向长条、纵向错开（照 Focus Live），
+  /// 进房从 appSupport/live/masks.json 恢复已保存的位置/大小。
   final _masks = <_MaskBlock>[
-    _MaskBlock(x: 0.04, y: 0.06),
-    _MaskBlock(x: 0.35, y: 0.41),
-    _MaskBlock(x: 0.66, y: 0.76),
+    _MaskBlock(x: 0.28, y: 0.16),
+    _MaskBlock(x: 0.28, y: 0.42),
+    _MaskBlock(x: 0.28, y: 0.68),
   ];
   var _userPaused = false;
   var _controlsVisible = true;
@@ -1325,8 +1326,8 @@ class _LivePlayerPageState extends State<LivePlayerPage>
           if (item is! Map) continue;
           final mask = _masks[i];
           mask.enabled = item['enabled'] == true;
-          mask.w = _maskNum(item['w'], mask.w).clamp(0.08, 1.0);
-          mask.h = _maskNum(item['h'], mask.h).clamp(0.06, 1.0);
+          mask.w = _maskNum(item['w'], mask.w).clamp(0.12, 1.0);
+          mask.h = _maskNum(item['h'], mask.h).clamp(0.08, 1.0);
           mask.x = _maskNum(item['x'], mask.x).clamp(0.0, 1.0 - mask.w);
           mask.y = _maskNum(item['y'], mask.y).clamp(0.0, 1.0 - mask.h);
         }
@@ -1361,94 +1362,150 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
   }
 
-  /// 单个遮挡块：黑块盖住视频区一块，可拖动移动、右下角手柄缩放，
-  /// 边界钳制在视频区内。控制条显示时带描边+标签+手柄，隐藏时纯黑。
-  /// 点按/双击与视频区一致（切控制条/播放暂停），不挡其余区域手势。
+  /// 单个遮挡块（照 Focus Live 样式借鉴）：半透明毛玻璃圆角矩形。
+  /// 移动/缩放按钮与播放器控制条同显同隐：控制条显示时块中央有
+  /// 深色胶囊拖动按钮（六点图标，按住拖整块）、右下角有圆形缩放
+  /// 手柄（斜箭头）；控制条隐藏时只剩毛玻璃块本身，无按钮无描边
+  /// 无标签。块身点按/双击与视频区一致（切控制条/播放暂停）。
+  /// 位置/大小归一化持久化，钳制在视频区内，横竖屏通用。
   Widget _maskWidget(int index, double areaWidth, double areaHeight) {
     final mask = _masks[index];
+    final radius = BorderRadius.circular(14);
     return Positioned(
       left: mask.x * areaWidth,
       top: mask.y * areaHeight,
       width: mask.w * areaWidth,
       height: mask.h * areaHeight,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _toggleControls,
-        onDoubleTap: _togglePlay,
-        onPanUpdate: (details) {
-          if (areaWidth <= 0 || areaHeight <= 0) return;
-          setState(() {
-            mask.x = (mask.x + details.delta.dx / areaWidth).clamp(
-              0.0,
-              1.0 - mask.w,
-            );
-            mask.y = (mask.y + details.delta.dy / areaHeight).clamp(
-              0.0,
-              1.0 - mask.h,
-            );
-          });
-        },
-        onPanEnd: (_) => unawaited(_saveMasks()),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.black,
-            border: _controlsVisible
-                ? Border.all(color: Colors.white54, width: 1)
-                : null,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggleControls,
+              onDoubleTap: _togglePlay,
+              child: ClipRRect(
+                borderRadius: radius,
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.20),
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
-          child: _controlsVisible
-              ? Stack(
-                  children: [
-                    Positioned(
-                      left: 6,
-                      top: 4,
-                      child: Text(
-                        zh('遮挡块 ${index + 1}'),
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 11,
-                        ),
-                      ),
+          if (_controlsVisible) ...[
+            // 中央胶囊拖动按钮：按住拖动整块。
+            Center(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) => _controlsTimer?.cancel(),
+                onPanUpdate: (details) {
+                  if (areaWidth <= 0 || areaHeight <= 0) return;
+                  setState(() {
+                    mask.x = (mask.x + details.delta.dx / areaWidth).clamp(
+                      0.0,
+                      1.0 - mask.w,
+                    );
+                    mask.y = (mask.y + details.delta.dy / areaHeight).clamp(
+                      0.0,
+                      1.0 - mask.h,
+                    );
+                  });
+                },
+                onPanEnd: (_) {
+                  unawaited(_saveMasks());
+                  _armControlsTimer();
+                },
+                onPanCancel: _armControlsTimer,
+                child: Container(
+                  width: 76,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
                     ),
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onPanUpdate: (details) {
-                          if (areaWidth <= 0 || areaHeight <= 0) return;
-                          setState(() {
-                            mask.w =
-                                (mask.w + details.delta.dx / areaWidth).clamp(
-                                  0.08,
-                                  1.0 - mask.x,
-                                );
-                            mask.h =
-                                (mask.h + details.delta.dy / areaHeight).clamp(
-                                  0.06,
-                                  1.0 - mask.y,
-                                );
-                          });
-                        },
-                        onPanEnd: (_) => unawaited(_saveMasks()),
-                        child: Container(
-                          width: 30,
-                          height: 30,
-                          alignment: Alignment.bottomRight,
-                          padding: const EdgeInsets.all(3),
-                          child: const Icon(
-                            Icons.open_in_full_rounded,
-                            size: 15,
-                            color: Colors.white70,
-                          ),
-                        ),
-                      ),
+                  ),
+                  child: Center(child: _maskDragDots()),
+                ),
+              ),
+            ),
+            // 右下角圆形缩放手柄：拖动改大小，半探出块外。
+            Positioned(
+              right: -12,
+              bottom: -12,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) => _controlsTimer?.cancel(),
+                onPanUpdate: (details) {
+                  if (areaWidth <= 0 || areaHeight <= 0) return;
+                  setState(() {
+                    mask.w = (mask.w + details.delta.dx / areaWidth).clamp(
+                      0.12,
+                      1.0 - mask.x,
+                    );
+                    mask.h = (mask.h + details.delta.dy / areaHeight).clamp(
+                      0.08,
+                      1.0 - mask.y,
+                    );
+                  });
+                },
+                onPanEnd: (_) {
+                  unawaited(_saveMasks());
+                  _armControlsTimer();
+                },
+                onPanCancel: _armControlsTimer,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.35),
                     ),
-                  ],
-                )
-              : null,
-        ),
+                  ),
+                  child: const Icon(
+                    Icons.open_in_full_rounded,
+                    size: 16,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
+    );
+  }
+
+  /// 胶囊按钮上的六点（3 列 × 2 行）拖动图标。
+  Widget _maskDragDots() {
+    Widget dot() => Container(
+      width: 4,
+      height: 4,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 4,
+      children: [
+        for (var row = 0; row < 2; row++)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 5,
+            children: [for (var col = 0; col < 3; col++) dot()],
+          ),
+      ],
     );
   }
 
@@ -2107,8 +2164,8 @@ class _MaskBlock {
     this.enabled = false,
     required this.x,
     required this.y,
-    this.w = 0.30,
-    this.h = 0.18,
+    this.w = 0.44,
+    this.h = 0.16,
   });
 
   bool enabled;
