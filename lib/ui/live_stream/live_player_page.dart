@@ -94,7 +94,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   /// 正在投屏的 DLNA 设备（null = 未投屏）。
   DlnaDevice? _castingDevice;
 
-  /// 遮挡块 1/2/3：只在当前播放页会话内有效（hao 定案）——
+  /// 遮挡块 1/2：只在当前播放页会话内有效（hao 定案）——
   /// 进房默认全关+默认位置大小，退出返回列表即还原关闭，
   /// 再进同一个房间也是初始状态。不持久化、不按房间记。
   final List<LiveMask> _masks = LiveMask.defaults();
@@ -948,7 +948,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   }
 
   /// ⋮ 菜单：打开直播间 / 投屏 / 定时关闭 / 房间音量 / 分享 /
-  /// 遮挡块 1/2/3（遮挡块在菜单内直接开关，不关菜单）。
+  /// 遮挡块 1/2（遮挡块在菜单内直接开关，不关菜单）。
   Future<void> _openPlayerMenu() async {
     String? action;
     await _showSheet<void>(
@@ -1315,7 +1315,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               child: Text(
                 zh(
                   '已添加遮挡块：拖动顶部手柄移动，拖动右下角手柄缩放；'
-                  '在右上角菜单里可再关掉（退出直播间自动关闭，最多3个）',
+                  '在右上角菜单里可再关掉（退出直播间自动关闭，最多2个）',
                 ),
                 style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.45),
               ),
