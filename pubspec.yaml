@@ -68,6 +68,7 @@ flutter:
   assets:
     - assets/danmaku_emoji/
     - assets/lobby/
+    - assets/radio/
     - assets/certs/cacert.pem
     - assets/actor_alias.json
     - assets/cangshu-icon-1024.png
