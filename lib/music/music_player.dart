@@ -48,6 +48,18 @@ class MusicPlayerController extends ChangeNotifier {
   _MusicAudioHandler? _handler;
   MusicStore? _store;
 
+  /// 播放仲裁：仓鼠电台开播时注册此回调，音乐开播先暂停电台。
+  static void Function()? onExternalPlay;
+
+  /// 电台开播时暂停音乐（互斥）。
+  Future<void> pauseExternal() async {
+    if (_player.playing) {
+      await _player.pause();
+      notifyListeners();
+      _handler?.syncState();
+    }
+  }
+
   List<MusicSong> queue = [];
   int index = -1;
   MusicPlayMode mode = MusicPlayMode.loop;
@@ -81,15 +93,20 @@ class MusicPlayerController extends ChangeNotifier {
     // 后台预热音源脚本运行时，点歌时直接取链。
     LxHost.instance.prewarm(store);
     if (_handler != null) return;
-    _handler = await AudioService.init(
-      builder: () => _MusicAudioHandler(this),
-      config: const AudioServiceConfig(
-        androidNotificationChannelId: 'com.cangshu.app.music',
-        androidNotificationChannelName: '仓鼠音乐',
-        androidNotificationOngoing: true,
-        androidStopForegroundOnPause: true,
-      ),
-    );
+    try {
+      _handler = await AudioService.init(
+        builder: () => _MusicAudioHandler(this),
+        config: const AudioServiceConfig(
+          androidNotificationChannelId: 'com.cangshu.app.music',
+          androidNotificationChannelName: '仓鼠音乐',
+          androidNotificationOngoing: true,
+          androidStopForegroundOnPause: true,
+        ),
+      );
+    } catch (_) {
+      // 仓鼠电台已持有 audio_service 会话：音乐无通知播放，不抢。
+      _handler = null;
+    }
     _listenToPlayer();
   }
 
@@ -377,6 +394,7 @@ class MusicPlayerController extends ChangeNotifier {
       error = null;
       notifyListeners();
       _handler?.syncState();
+      onExternalPlay?.call();
       unawaited(_player.play());
       _scheduleEqualizerApply();
       unawaited(_loadLyric(song));
@@ -438,6 +456,7 @@ class MusicPlayerController extends ChangeNotifier {
       await _player.pause();
       if (fade) await _player.setVolume(_volume);
     } else {
+      onExternalPlay?.call();
       if (fade) await _player.setVolume(0);
       unawaited(_player.play());
       _scheduleEqualizerApply();
