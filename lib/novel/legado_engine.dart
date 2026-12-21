@@ -732,7 +732,21 @@ class LegadoEngine {
   /// 请求（真机报过 URL 不合法：{"data":{...}} 整段详情 JSON）。
   /// 相对路径、?query、//host、带 ,{options} 的规格都放行。
   static String _validUrlSpec(String base, String candidate) {
-    final trimmed = candidate.trim();
+    var trimmed = candidate.trim();
+    // JS 返回带包裹引号的 URL（"'https://…'"）剥掉再校验。
+    if (trimmed.length >= 2 &&
+        ((trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+            (trimmed.startsWith('"') && trimmed.endsWith('"')))) {
+      trimmed = trimmed.substring(1, trimmed.length - 1).trim();
+    }
+    // 多行结果（模板字符串带换行等）逐行试，取首个合法行。
+    if (trimmed.contains('\n')) {
+      for (final line in trimmed.split('\n')) {
+        final valid = _validUrlSpec(base, line);
+        if (valid.isNotEmpty) return valid;
+      }
+      return '';
+    }
     if (trimmed.isEmpty || trimmed.length > 4096) return '';
     // JSON / HTML / 未替换模板，一眼不是 URL。
     if (trimmed.startsWith('{') ||
@@ -1189,7 +1203,7 @@ class LegadoEngine {
   static Map<String, dynamic> _bookJsMap(BookSource source, NovelBook book) {
     return {
       ...book.toJson(),
-      'origin': source.url,
+      'origin': _sourceBaseUrl(source),
       'originName': book.sourceName,
       'coverUrl': book.cover,
       'latestChapterTitle': book.lastChapter,
@@ -6903,14 +6917,18 @@ var Jsoup = __JsoupClass;
         final value =
             await _evalFirstAsync(fieldRule, scope, ctx.fork());
         if (value.trim().isNotEmpty) return value;
-        // 作用域内没取到时回退整页（部分源 init 只是预处理）。
-        if (!identical(scope, fetched.text)) {
-          return await _evalFirstAsync(fieldRule, fetched.text, ctx.fork());
-        }
-        return value;
       } catch (_) {
-        return '';
+        // 作用域求值抛错（如 tocUrl @js: 对 init 选出的对象做
+        // JSON.parse(result)）不等于规则失效，整页再试一次。
       }
+      // 作用域内没取到/抛错时回退整页（部分源 init 只是预处理，
+      // tocUrl 脚本常按整页原文写）。
+      if (!identical(scope, fetched.text)) {
+        try {
+          return await _evalFirstAsync(fieldRule, fetched.text, ctx.fork());
+        } catch (_) {}
+      }
+      return '';
     }
 
     String pick(String value, String fallback) =>
@@ -6926,14 +6944,39 @@ var Jsoup = __JsoupClass;
     // 时结果是整段详情 JSON，不是 URL，按「无独立目录地址」
     // 处理；等于详情页地址同理。旧书架里已存的坏 tocUrl
     // 也在这里清掉，不再回退保留。
-    var tocUrl = _validUrlSpec(
-      fetched.finalUrl,
-      (await field('tocUrl')).trim(),
-    );
-    if (tocUrl.isNotEmpty &&
-        (_sameUrlSpec(tocUrl, fetched.finalUrl) ||
-            _sameUrlSpec(tocUrl, book.bookUrl))) {
-      tocUrl = '';
+    var tocUrl = '';
+    final tocRule = rule['tocUrl'] ?? '';
+    if (tocRule.trim().isEmpty) {
+      lastTocUrlDebug = 'tocUrl规则无';
+    } else {
+      final raws = <String>[];
+      final contents = <dynamic>[
+        scope,
+        if (!identical(scope, fetched.text)) fetched.text,
+      ];
+      for (final content in contents) {
+        String raw;
+        try {
+          final items =
+              await _evalItemsAsync(tocRule, content, ctx.fork());
+          raw = items.isEmpty
+              ? ''
+              : _tocUrlRawFromItem(items.first, ctx);
+        } catch (error) {
+          raw = '求值抛错：$error';
+        }
+        raws.add(raw.trim());
+        final candidate = _validUrlSpec(fetched.finalUrl, raw.trim());
+        if (candidate.isNotEmpty &&
+            !_sameUrlSpec(candidate, fetched.finalUrl) &&
+            !_sameUrlSpec(candidate, book.bookUrl)) {
+          tocUrl = candidate;
+          break;
+        }
+      }
+      final hint = raws.join(' | ').replaceAll(RegExp(r'\s+'), ' ');
+      lastTocUrlDebug = 'tocUrl规则有，原始结果 '
+          '${hint.length > 140 ? '${hint.substring(0, 140)}…' : hint}';
     }
     if (tocUrl.isEmpty) {
       final kept = _validUrlSpec(fetched.finalUrl, book.tocUrl);
@@ -7052,11 +7095,37 @@ var Jsoup = __JsoupClass;
         }
       } catch (_) {}
     }
+    // 详情 body 解析 0 章、但源写了 tocUrl 规则：多半 tocUrl
+    // 求值丢了（作用域/缓存问题），强制重拉详情再试目录接口。
+    if (result.chapters.isEmpty &&
+        usedDetailBody &&
+        (source.ruleBookInfo['tocUrl'] ?? '').trim().isNotEmpty) {
+      try {
+        final refreshed = await bookInfo(effectiveBook);
+        if (refreshed.tocUrl.isNotEmpty &&
+            !_sameUrlSpec(refreshed.tocUrl, detailUrl)) {
+          final retry = await _tocPages(
+            source,
+            refreshed,
+            rule,
+            chapterList,
+            reverse,
+            refreshed.tocUrl,
+          );
+          if (retry.chapters.isNotEmpty) {
+            result = retry;
+            usedDetailBody = false;
+            primaryError = null;
+          }
+        }
+      } catch (_) {}
+    }
     final chapters = result.chapters;
     lastTocDebug = '目录页 ${result.firstPage}'
         '${usedDetailBody ? '（详情页内容）' : ''}，'
         '匹配 ${result.matched} 项，章节 ${chapters.length}'
-        '${result.debug.isEmpty ? '' : '，${result.debug}'}';
+        '${result.debug.isEmpty ? '' : '，${result.debug}'}'
+        '${chapters.isEmpty && lastTocUrlDebug.isNotEmpty ? '，$lastTocUrlDebug' : ''}';
     if (chapters.isEmpty) {
       if (primaryError != null) throw primaryError;
       throw FormatException(
@@ -7252,6 +7321,28 @@ var Jsoup = __JsoupClass;
   /// 最近一次目录抓取的诊断（目录页地址/匹配项数/章节数），
   /// 调试台与目录为空的错误信息里显示，排查目录规则用。
   String lastTocDebug = '';
+
+  /// 最近一次 ruleBookInfo.tocUrl 求值诊断（规则有无/原始结果），
+  /// 目录为空的错误信息里带上，截图即可定位 tocUrl 卡在哪层。
+  String lastTocUrlDebug = '';
+
+  /// tocUrl 规则结果转原始字符串：JS 返回 {url, method, headers}
+  /// 对象时拼回 URL 规格；其余走通用转字符串。
+  String _tocUrlRawFromItem(dynamic item, _Ctx ctx) {
+    if (item is Map) {
+      final url = '${item['url'] ?? item['href'] ?? item['tocUrl'] ?? ''}'
+          .trim();
+      if (url.isNotEmpty) {
+        final options = <String, dynamic>{
+          for (final entry in item.entries)
+            if (!['url', 'href', 'tocUrl'].contains('${entry.key}'))
+              '${entry.key}': entry.value,
+        };
+        return options.isEmpty ? url : '$url,${jsonEncode(options)}';
+      }
+    }
+    return _itemToString(item, ctx);
+  }
 
   /// chapterName 没取到时的兜底：元素文本 / JSON 常见键名。
   String _fallbackChapterTitle(dynamic item) {
