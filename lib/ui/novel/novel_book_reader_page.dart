@@ -249,7 +249,13 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     if (_isLocal) {
       text = _localChapters[index].content;
     } else {
-      text = await _engine.content(_book, _chapters[index]);
+      text = await _engine.content(
+        _book,
+        _chapters[index],
+        nextChapterUrl:
+            index + 1 < _chapters.length ? _chapters[index + 1].url : '',
+        prevChapterUrl: index > 0 ? _chapters[index - 1].url : '',
+      );
     }
     if (_contentCache.length > 12) _contentCache.clear();
     _contentCache[index] = text;
