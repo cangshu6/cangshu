@@ -21,6 +21,7 @@ import 'device_registration.dart';
 import 'comic/comic_app.dart';
 import 'music/music_app.dart';
 import 'live_stream/live_app.dart';
+import 'radio/radio_app.dart';
 import 'novel/novel_app.dart';
 import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
@@ -491,6 +492,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           onOpenLive: () => _navigator.currentState?.push(
             MaterialPageRoute<void>(
               builder: (_) => const LiveAppPage(),
+            ),
+          ),
+          onOpenRadio: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const RadioAppPage(),
             ),
           ),
         ),
