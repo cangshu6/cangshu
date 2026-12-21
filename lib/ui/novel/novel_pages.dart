@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -25,7 +26,8 @@ const _bottomPad = 96.0;
 
 void _toast(BuildContext context, String message) {
   if (!context.mounted) return;
-  ScaffoldMessenger.of(context).showSnackBar(
+  // maybeOf：context 不在 Scaffold 下时 of() 直接抛异常闪退。
+  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
     SnackBar(content: Text(zh(message)), behavior: SnackBarBehavior.floating),
   );
 }
@@ -37,6 +39,42 @@ String _formatBytes(int bytes) {
     return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
   }
   return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+}
+
+/// 超长文本只截断展示：源站返回 MB 级简介/正文快照时，
+/// SelectableText/Text 整段排版会卡死甚至被系统杀掉。
+String _capText(String text, [int max = 20000]) =>
+    text.length > max ? '${text.substring(0, max)}…' : text;
+
+/// 去重保序：同名书源/同名书会让 DropdownButton 断言闪退
+/// （value 对应多条 item）。
+List<String> _uniqueNames(Iterable<String> names) {
+  final seen = <String>{};
+  return [
+    for (final name in names)
+      if (name.isNotEmpty && seen.add(name)) name,
+  ];
+}
+
+/// 本地书元数据在后台 isolate 解析（顶层函数供 compute 用）：
+/// 大 TXT/EPUB 在 UI 线程同步分章会 ANR/闪退；只回传
+/// (标题, 章节数, 末章标题)，不把整本正文拷回主 isolate。
+(String, int, String) _localBookMeta((bool, List<int>, String) args) {
+  final (isEpub, bytes, baseName) = args;
+  if (isEpub) {
+    final parsed = parseEpub(bytes);
+    return (
+      parsed.$1.trim().isEmpty ? baseName : parsed.$1.trim(),
+      parsed.$2.length,
+      parsed.$2.isEmpty ? '' : parsed.$2.last.title,
+    );
+  }
+  final chapters = parseTxt(bytes);
+  return (
+    baseName,
+    chapters.length,
+    chapters.isEmpty ? '' : chapters.last.title,
+  );
 }
 
 /// 每页页头：左上小仓鼠图标（只作标识，不可点；书架系统返回键
@@ -68,6 +106,14 @@ class NovelPageHeader extends StatelessWidget {
               width: 36,
               height: 36,
               fit: BoxFit.cover,
+              // 1024 原图按显示尺寸解码，五页页头各一份不占内存。
+              cacheWidth: 108,
+              cacheHeight: 108,
+              errorBuilder: (context, error, stackTrace) => const SizedBox(
+                width: 36,
+                height: 36,
+                child: Icon(Icons.menu_book_rounded, size: 22),
+              ),
             ),
           ),
           const SizedBox(width: 10),
@@ -163,7 +209,15 @@ class NovelCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cover = book.cover.trim();
-    if (!cover.startsWith('http')) return _placeholder(context);
+    final uri = Uri.tryParse(cover);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return _placeholder(context);
+    }
+    // 按显示尺寸×像素比解码：此前全尺寸解码（封面常上千像素），
+    // 图片缓存被大图挤爆，切回书架封面反复重下/重解码闪烁。
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: Image.network(
@@ -171,6 +225,12 @@ class NovelCover extends StatelessWidget {
         width: width,
         height: height,
         fit: BoxFit.cover,
+        // clamp：cacheWidth<=0 触发断言，异常 dpr 下也不全尺寸解码。
+        cacheWidth: (width * dpr).round().clamp(1, 1024),
+        cacheHeight: (height * dpr).round().clamp(1, 1024),
+        // 重建/切回时保留旧图，不闪占位卡。
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
         headers: const {
           'User-Agent':
               'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 '
@@ -184,7 +244,18 @@ class NovelCover extends StatelessWidget {
   }
 }
 
+/// 连点防重：同一本书 600ms 内重复 push 会叠两层阅读器/详情页，
+/// 返回时像闪退/退不干净。
+final _lastOpenAt = <String, int>{};
+bool _openOnce(String key) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (now - (_lastOpenAt[key] ?? 0) < 600) return false;
+  _lastOpenAt[key] = now;
+  return true;
+}
+
 void _openReader(BuildContext context, NovelStore store, NovelBook book) {
+  if (!context.mounted || !_openOnce('reader:${book.id}')) return;
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => NovelBookReaderPage(store: store, book: book),
@@ -193,6 +264,7 @@ void _openReader(BuildContext context, NovelStore store, NovelBook book) {
 }
 
 void _openDetail(BuildContext context, NovelStore store, NovelBook book) {
+  if (!context.mounted || !_openOnce('detail:${book.id}')) return;
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => NovelBookDetailPage(store: store, book: book),
@@ -253,16 +325,59 @@ Future<String?> _inputDialog(
   int maxLines = 1,
   String initial = '',
 }) {
-  final controller = TextEditingController(text: initial);
+  if (!context.mounted) return Future<String?>.value();
   return showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(zh(title)),
+    builder: (context) => _InputDialog(
+      title: title,
+      hint: hint,
+      confirmLabel: confirmLabel,
+      maxLines: maxLines,
+      initial: initial,
+    ),
+  );
+}
+
+/// controller 归对话框 State 所有并随其 dispose 释放：
+/// 此前每次弹窗泄漏一个 TextEditingController，且在
+/// showDialog 返回后立即 dispose 会撞退出动画里的 TextField。
+class _InputDialog extends StatefulWidget {
+  const _InputDialog({
+    required this.title,
+    required this.hint,
+    required this.confirmLabel,
+    required this.maxLines,
+    required this.initial,
+  });
+
+  final String title;
+  final String hint;
+  final String confirmLabel;
+  final int maxLines;
+  final String initial;
+
+  @override
+  State<_InputDialog> createState() => _InputDialogState();
+}
+
+class _InputDialogState extends State<_InputDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(zh(widget.title)),
       content: TextField(
-        controller: controller,
+        controller: _controller,
         autofocus: true,
-        maxLines: maxLines,
-        decoration: InputDecoration(hintText: zh(hint)),
+        maxLines: widget.maxLines,
+        decoration: InputDecoration(hintText: zh(widget.hint)),
       ),
       actions: [
         TextButton(
@@ -270,12 +385,12 @@ Future<String?> _inputDialog(
           child: Text(zh('取消')),
         ),
         FilledButton(
-          onPressed: () => Navigator.of(context).pop(controller.text),
-          child: Text(zh(confirmLabel)),
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: Text(zh(widget.confirmLabel)),
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 Future<bool> _confirmDialog(
@@ -284,6 +399,7 @@ Future<bool> _confirmDialog(
   required String message,
   String confirmLabel = '确定',
 }) async {
+  if (!context.mounted) return false;
   final result = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -441,26 +557,35 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
       selected: _groupFilter == value,
       onTap: () => setState(() => _groupFilter = value),
     );
+    final groups = _groups;
+    // builder 懒构建：分组多时 children 全量建 chip 每次 notify 都卡。
     return SizedBox(
       height: 44,
-      child: ListView(
+      child: ListView.builder(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-        children: [
-          chip('全部', ''),
-          const SizedBox(width: 8),
-          chip('未分组', '__none__'),
-          for (final group in _groups) ...[
-            const SizedBox(width: 8),
-            chip(group, group),
-          ],
-          const SizedBox(width: 8),
-          GlassChip(
-            label: '+ 新建分组',
-            selected: false,
-            onTap: _createGroup,
-          ),
-        ],
+        itemCount: groups.length + 3,
+        itemBuilder: (context, index) {
+          final Widget item;
+          if (index == 0) {
+            item = chip('全部', '');
+          } else if (index == 1) {
+            item = chip('未分组', '__none__');
+          } else if (index == groups.length + 2) {
+            item = GlassChip(
+              label: '+ 新建分组',
+              selected: false,
+              onTap: _createGroup,
+            );
+          } else {
+            final group = groups[index - 2];
+            item = chip(group, group);
+          }
+          return Padding(
+            padding: EdgeInsets.only(left: index == 0 ? 0 : 8),
+            child: item,
+          );
+        },
       ),
     );
   }
@@ -680,10 +805,17 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
   /// 导入本地书：多选 txt/epub，复制到 novel/books/，
   /// 解析取标题与章节数后入架。
   Future<void> _importLocalBooks() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['txt', 'epub'],
-    );
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['txt', 'epub'],
+      );
+    } catch (error) {
+      // 选择器本身抛错（权限/插件）此前是未捕获异步异常。
+      if (mounted) _toast(context, '导入失败：$error');
+      return;
+    }
     if (files.isEmpty || !mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     var added = 0;
@@ -694,6 +826,11 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
       for (var i = 0; i < files.length; i++) {
         final file = files[i];
         try {
+          // 超大文件整读+解析必 OOM/ANR，先按大小拦下计失败。
+          if (file.size > 64 * 1024 * 1024) {
+            failed++;
+            continue;
+          }
           final bytes = file.path != null
               ? await File(file.path!).readAsBytes()
               : await file.readAsBytes();
@@ -704,20 +841,11 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
             RegExp(r'\.(txt|epub)$', caseSensitive: false),
             '',
           );
-          String title;
-          int chapterCount;
-          String lastChapter;
-          if (isEpub) {
-            final parsed = parseEpub(bytes);
-            title = parsed.$1.trim().isEmpty ? baseName : parsed.$1.trim();
-            chapterCount = parsed.$2.length;
-            lastChapter = parsed.$2.isEmpty ? '' : parsed.$2.last.title;
-          } else {
-            final chapters = parseTxt(bytes);
-            title = baseName;
-            chapterCount = chapters.length;
-            lastChapter = chapters.isEmpty ? '' : chapters.last.title;
-          }
+          // 后台 isolate 解析，不堵 UI 线程（见 _localBookMeta）。
+          final (title, chapterCount, lastChapter) = await compute(
+            _localBookMeta,
+            (isEpub, bytes, baseName),
+          );
           final stamp = DateTime.now().millisecondsSinceEpoch;
           final safeName = file.name.replaceAll(RegExp(r'[/\\]'), '_');
           final dest = File('${booksDir.path}/$stamp-$i-$safeName');
@@ -790,6 +918,10 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
   var _loadingMore = false;
   String? _error;
 
+  /// 加载代次：切源/切分类后旧请求回来直接丢弃，
+  /// 不能覆盖新分类的书单或把 loading 状态写乱。
+  var _loadSeq = 0;
+
   /// 已加载/正在加载的「源|分类」键，避免 build 里重复触发。
   String? _loadedKey;
 
@@ -852,7 +984,13 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
   }
 
   Widget _discoverBody(BuildContext context, BookSource source) {
-    var categories = _engine.exploreCategories(source);
+    // build 里同步解析分类：畸形 exploreUrl 抛错不能带崩整页。
+    var categories = const <(String, String)>[];
+    try {
+      categories = _engine.exploreCategories(source);
+    } catch (error) {
+      _categoriesError = '$error';
+    }
     final exploreText = source.exploreUrl.trim();
     if (categories.isEmpty &&
         (exploreText.startsWith('@js:') || exploreText.startsWith('<js>'))) {
@@ -891,42 +1029,53 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
     }
     return Column(
       children: [
+        // builder 懒构建：书源/分类上百时 children 全量建 chip，
+        // 每次 store notify 重建都卡顿甚至 ANR。
         SizedBox(
           height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-            children: [
-              for (final item in _sources) ...[
-                GlassChip(
-                  label: item.name,
-                  selected: item.id == source.id,
-                  onTap: () => setState(() {
-                    _sourceId = item.id;
-                    _categoryUrl = null;
-                  }),
-                ),
-                const SizedBox(width: 8),
-              ],
-            ],
+          child: Builder(
+            builder: (context) {
+              final items = _sources;
+              return ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                itemCount: items.length,
+                itemBuilder: (context, index) {
+                  final item = items[index];
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: GlassChip(
+                      label: item.name,
+                      selected: item.id == source.id,
+                      onTap: () => setState(() {
+                        _sourceId = item.id;
+                        _categoryUrl = null;
+                      }),
+                    ),
+                  );
+                },
+              );
+            },
           ),
         ),
         if (categories.isNotEmpty)
           SizedBox(
             height: 44,
-            child: ListView(
+            child: ListView.builder(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-              children: [
-                for (final category in categories) ...[
-                  GlassChip(
+              itemCount: categories.length,
+              itemBuilder: (context, index) {
+                final category = categories[index];
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GlassChip(
                     label: category.$1,
                     selected: category.$2 == categoryUrl,
                     onTap: () => setState(() => _categoryUrl = category.$2),
                   ),
-                  const SizedBox(width: 8),
-                ],
-              ],
+                );
+              },
             ),
           ),
         Expanded(child: _bookList(context, source, categoryUrl)),
@@ -997,6 +1146,10 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
                       ),
               ),
             );
+          }
+          // 书单被新请求替换缩短时旧 index 不能越界闪退。
+          if (index < 0 || index >= _books.length) {
+            return const SizedBox.shrink();
           }
           return _rankTile(context, _books[index], index);
         },
@@ -1112,21 +1265,27 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
     String categoryUrl, {
     required bool reset,
   }) async {
+    if (!mounted) return;
+    final int seq;
     if (reset) {
-      if (_loading) return;
+      // 切源/分类时旧请求还在飞也不能挡住新请求（此前直接 return，
+      // 新分类永远不加载、旧结果还覆盖进来）；新代次让旧结果作废。
+      seq = ++_loadSeq;
       setState(() {
         _loading = true;
+        _loadingMore = false;
         _error = null;
         _page = 1;
       });
     } else {
       if (_loadingMore || _loading) return;
+      seq = _loadSeq;
       setState(() => _loadingMore = true);
     }
     final page = reset ? 1 : _page + 1;
     try {
       final books = await _engine.explore(source, categoryUrl, page);
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         if (reset) {
           _books = books;
@@ -1140,7 +1299,7 @@ class _NovelDiscoverPageState extends State<NovelDiscoverPage> {
       });
       if (!reset && books.isEmpty) _toast(context, '没有更多了');
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
@@ -1282,7 +1441,9 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, _bottomPad),
       itemCount: _results.length,
-      itemBuilder: (context, index) => _resultTile(context, _results[index]),
+      itemBuilder: (context, index) => index < 0 || index >= _results.length
+          ? const SizedBox.shrink()
+          : _resultTile(context, _results[index]),
     );
   }
 
@@ -1351,6 +1512,7 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
   }
 
   Future<void> _search() async {
+    if (!mounted) return;
     final key = _controller.text.trim();
     if (key.isEmpty || _searching) return;
     FocusScope.of(context).unfocus();
@@ -1640,24 +1802,31 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
         if (_allGroups.isNotEmpty)
           SizedBox(
             height: 44,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-              children: [
-                GlassChip(
-                  label: '全部',
-                  selected: _groupFilter.isEmpty,
-                  onTap: () => setState(() => _groupFilter = ''),
-                ),
-                for (final group in _allGroups) ...[
-                  const SizedBox(width: 8),
-                  GlassChip(
-                    label: group,
-                    selected: _groupFilter == group,
-                    onTap: () => setState(() => _groupFilter = group),
+            child: Builder(
+              builder: (context) {
+                final groups = _allGroups;
+                return ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                  itemCount: groups.length + 1,
+                  itemBuilder: (context, index) => Padding(
+                    padding: EdgeInsets.only(left: index == 0 ? 0 : 8),
+                    child: index == 0
+                        ? GlassChip(
+                            label: '全部',
+                            selected: _groupFilter.isEmpty,
+                            onTap: () => setState(() => _groupFilter = ''),
+                          )
+                        : GlassChip(
+                            label: groups[index - 1],
+                            selected: _groupFilter == groups[index - 1],
+                            onTap: () => setState(
+                              () => _groupFilter = groups[index - 1],
+                            ),
+                          ),
                   ),
-                ],
-              ],
+                );
+              },
             ),
           ),
         Expanded(
@@ -1832,7 +2001,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       message: source.name,
       confirmLabel: '删除',
     );
-    if (!confirmed || !context.mounted) return;
+    if (!confirmed || !context.mounted || !mounted) return;
     store.deleteSource(source.id);
     setState(() => _pingResults.remove(source.id));
     if (context.mounted) _toast(context, '已删除书源');
@@ -1840,6 +2009,11 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
 
   Future<void> _importText(String text, String origin) async {
     if (text.trim().isEmpty) return;
+    // 粘贴/链接拿到超大文本时整串解析会 OOM；书源 JSON 远小于此。
+    if (text.length > 32 * 1024 * 1024) {
+      if (mounted) _toast(context, '导入失败：内容过大');
+      return;
+    }
     try {
       final count = await store.importSourcesFromText(text, origin: origin);
       if (mounted) _toast(context, '已导入 $count 个书源');
@@ -1849,12 +2023,23 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   }
 
   Future<void> _importFiles() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json', 'js', 'txt'],
-    );
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json', 'js', 'txt'],
+      );
+    } catch (error) {
+      if (mounted) _toast(context, '导入失败：$error');
+      return;
+    }
     for (final file in files) {
+      if (!mounted) return;
       try {
+        if (file.size > 32 * 1024 * 1024) {
+          if (mounted) _toast(context, '导入失败：文件过大');
+          continue;
+        }
         final bytes = file.path != null
             ? await File(file.path!).readAsBytes()
             : await file.readAsBytes();
@@ -1889,34 +2074,58 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       confirmLabel: '导入',
     );
     if (url == null || url.trim().isEmpty || !mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      _toast(context, '导入失败：链接不合法');
+      return;
+    }
+    // 此前：无超时可无限挂起、响应整串 join 无上限可 OOM、
+    // 出错不关 client、catch 里对已 dispose 的 messenger 弹窗。
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
     try {
-      final client = HttpClient();
-      final request = await client.getUrl(Uri.parse(url.trim()));
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 20));
       request.headers.set(
         HttpHeaders.userAgentHeader,
         'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 '
         '(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
       );
-      final response = await request.close();
-      final text = await response.transform(utf8.decoder).join();
-      client.close(force: true);
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
       if (response.statusCode != 200) {
         throw Exception('HTTP ${response.statusCode}');
       }
+      final chunks = <int>[];
+      await for (final chunk in response.timeout(
+        const Duration(seconds: 30),
+      )) {
+        chunks.addAll(chunk);
+        if (chunks.length > 32 * 1024 * 1024) {
+          throw Exception('内容过大');
+        }
+      }
+      final text = utf8.decode(chunks, allowMalformed: true);
       if (mounted) await _importText(text, '链接导入');
     } catch (error) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(zh('导入失败：$error')),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      if (mounted) _toast(context, '导入失败：$error');
+    } finally {
+      client.close(force: true);
     }
   }
 
   Future<void> _exportSources() async {
-    final json = await store.exportSourcesJson();
+    final String json;
+    try {
+      json = await store.exportSourcesJson();
+    } catch (error) {
+      if (mounted) _toast(context, '导出失败：$error');
+      return;
+    }
     if (!mounted) return;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -1939,25 +2148,33 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       ),
     );
     if (action == null || !mounted) return;
-    if (action == 'copy') {
-      await Clipboard.setData(ClipboardData(text: json));
-      if (mounted) _toast(context, '已复制书源 JSON');
-    } else {
-      final box = context.findRenderObject() as RenderBox?;
-      await SharePlus.instance.share(
-        ShareParams(
-          text: json,
-          subject: zh('仓鼠小说书源'),
-          sharePositionOrigin: box == null
-              ? null
-              : box.localToGlobal(Offset.zero) & box.size,
-        ),
-      );
+    try {
+      if (action == 'copy') {
+        await Clipboard.setData(ClipboardData(text: json));
+        if (mounted) _toast(context, '已复制书源 JSON');
+      } else {
+        // as 强转：render object 不是 RenderBox 时直接抛类型错误。
+        final render = context.findRenderObject();
+        final box = render is RenderBox ? render : null;
+        await SharePlus.instance.share(
+          ShareParams(
+            text: json,
+            subject: zh('仓鼠小说书源'),
+            sharePositionOrigin: box == null || !box.hasSize
+                ? null
+                : box.localToGlobal(Offset.zero) & box.size,
+          ),
+        );
+      }
+    } catch (error) {
+      // 分享/剪贴板超限等此前是未捕获异步异常。
+      if (mounted) _toast(context, '导出失败：$error');
     }
   }
 
   /// 批量测活：全部源 ping，每批 8 个并发，进度实时刷新。
   Future<void> _pingAll() async {
+    if (!mounted || _pinging) return;
     final sources = store.sources.toList();
     setState(() {
       _pinging = true;
@@ -1986,7 +2203,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
     if (!mounted) return;
     setState(() => _pinging = false);
     final ok = _pingResults.values.where((ms) => ms > 0).length;
-    _toast(context, '测活完成：正常 $ok / ${sources.length}');
+    if (mounted) _toast(context, '测活完成：正常 $ok / ${sources.length}');
   }
 
   // ---- 书源调试台 ----
@@ -2021,7 +2238,10 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
             border: const OutlineInputBorder(),
           ),
           items: [
-            for (final item in store.sources)
+            // 重复 id 会让 DropdownButton 断言闪退，按 id 去重。
+            for (final item in {
+              for (final s in store.sources) s.id: s,
+            }.values)
               DropdownMenuItem(
                 value: item.id,
                 child: Text(
@@ -2205,7 +2425,9 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
             ),
             const SizedBox(height: 8),
             SelectableText(
-              (body == null || body.isEmpty) ? zh(placeholder) : body,
+              (body == null || body.isEmpty)
+                  ? zh(placeholder)
+                  : _capText(body),
               style: TextStyle(
                 fontSize: 13,
                 height: 1.5,
@@ -2219,6 +2441,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   }
 
   Future<void> _runDebug(BookSource source) async {
+    if (!mounted || _debugging) return;
     final key = _debugKeyController.text.trim().isEmpty
         ? '凡人修仙传'
         : _debugKeyController.text.trim();
@@ -2349,8 +2572,13 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
   /// PureRead 式实时净化预览 (ContentSanitizer)。
   Widget _purifyPreviewCard(BuildContext context) {
     final theme = Theme.of(context);
-    final sourceNames = [for (final source in store.sources) source.name];
-    final bookNames = [for (final book in store.shelf) book.name];
+    // 去重+去空：同名源/同名书或空名与 '' 项重复都会让下拉断言闪退。
+    final sourceNames = _uniqueNames([
+      for (final source in store.sources) source.name,
+    ]);
+    final bookNames = _uniqueNames([
+      for (final book in store.shelf) book.name,
+    ]);
     if (_previewSource.isNotEmpty && !sourceNames.contains(_previewSource)) {
       _previewSource = '';
     }
@@ -2386,13 +2614,20 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
                       borderRadius: BorderRadius.circular(28),
                     ),
                   ),
-                  onPressed: () => setState(() {
-                    _previewOutput = store.previewPurify(
-                      _previewInputController.text,
-                      sourceName: _previewSource,
-                      bookName: _previewBook,
-                    );
-                  }),
+                  onPressed: () {
+                    // 超大粘贴文本同步跑全部正则会卡死 UI 线程。
+                    if (_previewInputController.text.length > 200000) {
+                      _toast(context, '待净化文本过长，请删减后再预览');
+                      return;
+                    }
+                    setState(() {
+                      _previewOutput = store.previewPurify(
+                        _previewInputController.text,
+                        sourceName: _previewSource,
+                        bookName: _previewBook,
+                      );
+                    });
+                  },
                   icon: const Icon(Icons.cleaning_services_outlined, size: 18),
                   label: Text(zh('运行净化')),
                 ),
@@ -2477,7 +2712,9 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: SelectableText(
-                _previewOutput ?? zh('点「运行净化」后在此预览结果。'),
+                _previewOutput == null
+                    ? zh('点「运行净化」后在此预览结果。')
+                    : _capText(_previewOutput!),
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.55,
@@ -2578,7 +2815,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       message: rule.name,
       confirmLabel: '删除',
     );
-    if (!confirmed || !context.mounted) return;
+    if (!confirmed || !context.mounted || !mounted) return;
     store.deletePurifyRule(rule.id);
     setState(() {});
     if (context.mounted) _toast(context, '已删除规则');
@@ -2595,9 +2832,9 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
           final scopeItems = scopeType == 'source'
-              ? [for (final source in store.sources) source.name]
+              ? _uniqueNames([for (final s in store.sources) s.name])
               : scopeType == 'book'
-              ? [for (final book in store.shelf) book.name]
+              ? _uniqueNames([for (final b in store.shelf) b.name])
               : <String>[];
           if (scopeItems.isNotEmpty && !scopeItems.contains(scopeValue)) {
             scopeValue = scopeItems.first;
@@ -2733,9 +2970,19 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
         },
       ),
     );
-    if (created != true || !mounted) return;
+    // 三个 controller 此前永不 dispose；延后到退出动画结束再释放，
+    // 避免动画中的 TextField 用到已 dispose 的 controller。
     final name = nameController.text.trim();
     final pattern = patternController.text.trim();
+    final replacement = replacementController.text;
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 400), () {
+        nameController.dispose();
+        patternController.dispose();
+        replacementController.dispose();
+      }),
+    );
+    if (created != true || !mounted) return;
     if (name.isEmpty || pattern.isEmpty) {
       _toast(context, '名称和正则不能为空');
       return;
@@ -2751,7 +2998,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
         id: 'rule-${DateTime.now().millisecondsSinceEpoch}',
         name: name,
         pattern: pattern,
-        replacement: replacementController.text,
+        replacement: replacement,
         enabled: true,
         scopeType: scopeType,
         scopeValue: scopeType == 'global' ? '' : scopeValue,
@@ -2813,15 +3060,20 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
   void initState() {
     super.initState();
     _refreshCache();
-    _snapshotsFuture = store.listSnapshots();
+    _snapshotsFuture = _snapshots();
     _ttsRate = store.ttsRate;
     _ttsPitch = store.ttsPitch;
   }
 
   void _refreshCache() {
-    _cacheSizeFuture = store.cacheSize();
-    _cacheCountFuture = store.cacheFileCount();
+    // catchError 兜底：扫目录失败不能变成未捕获异步异常，
+    // 也不能让 FutureBuilder 永远停在「计算中」。
+    _cacheSizeFuture = store.cacheSize().catchError((Object _) => 0);
+    _cacheCountFuture = store.cacheFileCount().catchError((Object _) => 0);
   }
+
+  Future<List<File>> _snapshots() =>
+      store.listSnapshots().catchError((Object _) => <File>[]);
 
   @override
   Widget build(BuildContext context) {
@@ -2841,7 +3093,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
                     icon: const Icon(Icons.refresh_rounded),
                     onPressed: () => setState(() {
                       _refreshCache();
-                      _snapshotsFuture = store.listSnapshots();
+                      _snapshotsFuture = _snapshots();
                     }),
                   ),
                 ],
@@ -3124,7 +3376,8 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
   String _snapshotTime(File file) {
     final match = RegExp(r'snapshot-(\d+)\.json').firstMatch(file.path);
     final millis = int.tryParse(match?.group(1) ?? '');
-    if (millis == null) return '';
+    // 畸形文件名的大数字会让 DateTime 构造抛 RangeError 带崩 build。
+    if (millis == null || millis < 0 || millis > 4102444800000) return '';
     final time = DateTime.fromMillisecondsSinceEpoch(millis);
     String two(int value) => value.toString().padLeft(2, '0');
     return '${time.year}-${two(time.month)}-${two(time.day)} '
@@ -3320,6 +3573,8 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     ValueChanged<double> onChanged,
     ValueChanged<double> onChangeEnd,
   ) {
+    // 损坏设置里的 NaN/Infinity 会让 Slider 断言闪退，先归一化。
+    final safe = value.isFinite ? value.clamp(0.5, 2.0) : 1.0;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
       child: Row(
@@ -3327,11 +3582,11 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
           SizedBox(width: 44, child: Text(zh(label))),
           Expanded(
             child: Slider(
-              value: value.clamp(0.5, 2.0),
+              value: safe,
               min: 0.5,
               max: 2.0,
               divisions: 30,
-              label: value.toStringAsFixed(2),
+              label: safe.toStringAsFixed(2),
               onChanged: onChanged,
               onChangeEnd: onChangeEnd,
             ),
@@ -3339,7 +3594,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
           SizedBox(
             width: 44,
             child: Text(
-              value.toStringAsFixed(2),
+              safe.toStringAsFixed(2),
               textAlign: TextAlign.end,
             ),
           ),
@@ -3365,12 +3620,13 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
       final file = File('${store.rootDir.path}/cangshu-novel-backup-$stamp.json');
       await file.writeAsString(backup, flush: true);
       if (!mounted) return;
-      final box = context.findRenderObject() as RenderBox?;
+      final render = context.findRenderObject();
+      final box = render is RenderBox ? render : null;
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(file.path)],
           subject: zh('仓鼠小说备份'),
-          sharePositionOrigin: box == null
+          sharePositionOrigin: box == null || !box.hasSize
               ? null
               : box.localToGlobal(Offset.zero) & box.size,
         ),
@@ -3421,7 +3677,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
       if (mounted) {
         setState(() {
           _refreshCache();
-          _snapshotsFuture = store.listSnapshots();
+          _snapshotsFuture = _snapshots();
           _ttsRate = store.ttsRate;
           _ttsPitch = store.ttsPitch;
         });
@@ -3445,13 +3701,23 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
   }
 
   Future<void> _importBackupFile() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json', 'txt'],
-    );
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json', 'txt'],
+      );
+    } catch (error) {
+      if (mounted) _toast(context, '导入失败：$error');
+      return;
+    }
     if (files.isEmpty || !mounted) return;
     try {
       final file = files.first;
+      if (file.size > 128 * 1024 * 1024) {
+        if (mounted) _toast(context, '导入失败：备份文件过大');
+        return;
+      }
       final bytes = file.path != null
           ? await File(file.path!).readAsBytes()
           : await file.readAsBytes();
@@ -3463,10 +3729,14 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
   }
 
   Future<void> _createSnapshot() async {
-    final file = await store.createSnapshot();
-    if (!mounted) return;
-    setState(() => _snapshotsFuture = store.listSnapshots());
-    _toast(context, file == null ? '快照生成失败' : '已生成快照');
+    try {
+      final file = await store.createSnapshot();
+      if (!mounted) return;
+      setState(() => _snapshotsFuture = _snapshots());
+      _toast(context, file == null ? '快照生成失败' : '已生成快照');
+    } catch (error) {
+      if (mounted) _toast(context, '快照生成失败：$error');
+    }
   }
 
   Future<void> _restoreSnapshot() async {
@@ -3482,7 +3752,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
       if (!mounted) return;
       setState(() {
         _refreshCache();
-        _snapshotsFuture = store.listSnapshots();
+        _snapshotsFuture = _snapshots();
         _ttsRate = store.ttsRate;
         _ttsPitch = store.ttsPitch;
       });
@@ -3504,22 +3774,31 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
   }
 
   Future<void> _importFont() async {
-    final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['ttf', 'otf'],
-    );
+    final List<PlatformFile> files;
+    try {
+      files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['ttf', 'otf'],
+      );
+    } catch (error) {
+      if (mounted) _toast(context, '字体导入失败：$error');
+      return;
+    }
     if (files.isEmpty || !mounted) return;
     var last = '';
     for (final file in files) {
       try {
+        if (file.size > 32 * 1024 * 1024) continue;
+        // 文件名去路径分隔符，防 ../ 写到 fonts 目录外。
+        final safeName = file.name.replaceAll(RegExp(r'[/\\]'), '_');
         if (file.path != null) {
-          last = await store.importFontFile(file.path!, file.name);
+          last = await store.importFontFile(file.path!, safeName);
         } else {
           final fontsDir = store.fontsDir;
           await fontsDir.create(recursive: true);
-          final dest = File('${fontsDir.path}/${file.name}');
+          final dest = File('${fontsDir.path}/$safeName');
           await dest.writeAsBytes(await file.readAsBytes(), flush: true);
-          last = await store.importFontFile(dest.path, file.name);
+          last = await store.importFontFile(dest.path, safeName);
         }
       } catch (_) {}
     }
@@ -3557,6 +3836,10 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
   var _loadingToc = false;
   String? _tocError;
 
+  /// 目录加载代次（换源/重试竞态时旧结果作废）+ 换源防重入。
+  var _tocSeq = 0;
+  var _changingSource = false;
+
   NovelStore get store => widget.store;
   bool get _isLocal => _book.localType.isNotEmpty;
   bool get _onShelf => store.isOnShelf(_book.id);
@@ -3568,6 +3851,7 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
   }
 
   Future<void> _loadDetail() async {
+    if (!mounted) return;
     setState(() {
       _loadingToc = true;
       _tocError = null;
@@ -3611,25 +3895,33 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
         );
       });
       if (_onShelf) store.updateBook(_book);
-    } catch (_) {}
+    } catch (_) {
+      // 此前 catch 后无 mounted 检查直接 _loadToc()，
+      // 用户在 bookInfo 期间退出详情页 -> setState after dispose 闪退。
+      if (!mounted) return;
+    }
+    if (!mounted) return;
     await _loadToc();
   }
 
   Future<void> _loadToc() async {
-    if (_isLocal) return;
+    if (_isLocal || !mounted) return;
+    final seq = ++_tocSeq;
+    final bookId = _book.id;
     setState(() {
       _loadingToc = true;
       _tocError = null;
     });
     try {
       final toc = await _engine.toc(_book);
-      if (!mounted) return;
+      // 换源/重试后旧目录不能覆盖新书的目录。
+      if (!mounted || seq != _tocSeq || bookId != _book.id) return;
       setState(() {
         _toc = toc;
         _loadingToc = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq != _tocSeq || bookId != _book.id) return;
       setState(() {
         _loadingToc = false;
         _tocError = '$error';
@@ -3732,7 +4024,7 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  zhContent(_book.intro),
+                  zhContent(_capText(_book.intro)),
                   style: TextStyle(
                     fontSize: 14,
                     height: 1.6,
@@ -3796,22 +4088,27 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
                         itemCount: _toc.length,
                         separatorBuilder: (context, index) =>
                             const Divider(height: 1, indent: 16),
-                        itemBuilder: (context, i) => ListTile(
-                          dense: true,
-                          title: Text(
-                            zhContent(_toc[i].title),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: i == _book.chapterIndex
-                              ? Icon(
-                                  Icons.bookmark_rounded,
-                                  size: 18,
-                                  color: theme.colorScheme.primary,
-                                )
-                              : null,
-                          onTap: () => _readChapter(i),
-                        ),
+                        itemBuilder: (context, i) {
+                          if (i < 0 || i >= _toc.length) {
+                            return const SizedBox.shrink();
+                          }
+                          return ListTile(
+                            dense: true,
+                            title: Text(
+                              zhContent(_toc[i].title),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: i == _book.chapterIndex
+                                ? Icon(
+                                    Icons.bookmark_rounded,
+                                    size: 18,
+                                    color: theme.colorScheme.primary,
+                                  )
+                                : null,
+                            onTap: () => _readChapter(i),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -3850,6 +4147,7 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
   }
 
   void _startReading() {
+    if (!mounted) return;
     if (!_onShelf) store.addToShelf(_book);
     _openReader(context, store, _book);
   }
@@ -3873,6 +4171,8 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
 
   /// 点目录某章：阅读器只收 book，先把进度写到该章再打开。
   void _readChapter(int index) {
+    // 目录重载缩短后旧 tap 闭包的 index 不能越界。
+    if (!mounted || index < 0 || index >= _toc.length) return;
     if (!_onShelf) store.addToShelf(_book);
     store.updateProgress(_book.id, index, 0, _toc[index].title);
     var updated = store.bookById(_book.id) ?? _book;
@@ -3880,36 +4180,63 @@ class _NovelBookDetailPageState extends State<NovelBookDetailPage> {
       updated = updated.copyWith(hasUpdate: false);
       store.updateBook(updated);
     }
+    if (!mounted) return;
     setState(() => _book = updated);
     _openReader(context, store, updated);
   }
 
   /// 换源：多源搜同书名，点选后替换来源字段，保留阅读进度。
   Future<void> _changeSource() async {
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 16),
-            Text(zh('正在其他书源搜索…')),
-          ],
+    if (!mounted || _changingSource) return;
+    _changingSource = true;
+    // 竞态根源：barrierDismissible 只挡点外部，系统返回键仍能关掉
+    // 这个 loading 弹窗；此前搜索回来无条件 Navigator.pop()，
+    // 弹窗已被关时 pop 掉的是详情页本身（像闪退），随后还在
+    // 已退出的 context 上弹选源表。用 dialogOpen 跟踪弹窗是否
+    // 还在，只关自己那个弹窗。
+    var dialogOpen = true;
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 16),
+              Text(zh('正在其他书源搜索…')),
+            ],
+          ),
         ),
-      ),
+      ).then((_) => dialogOpen = false, onError: (Object _) => dialogOpen = false),
     );
+    void closeDialog() {
+      if (dialogOpen && mounted) {
+        dialogOpen = false;
+        Navigator.of(context).pop();
+      }
+    }
+
     List<NovelBook> results;
     try {
       results = await _engine.searchAll(_book.name);
     } catch (error) {
+      _changingSource = false;
       if (!mounted) return;
-      Navigator.of(context).pop();
+      closeDialog();
       _toast(context, '换源搜索失败：$error');
       return;
     }
-    if (!mounted) return;
-    Navigator.of(context).pop();
+    if (!mounted) {
+      _changingSource = false;
+      return;
+    }
+    final wasOpen = dialogOpen;
+    closeDialog();
+    _changingSource = false;
+    // 用户已用返回键关掉 loading 弹窗 = 取消换源，不再弹选源表，
+    // 更不能 pop 详情页。
+    if (!wasOpen) return;
     final candidates = results
         .where((book) => book.sourceId != _book.sourceId)
         .toList();

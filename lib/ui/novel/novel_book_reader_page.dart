@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -121,16 +123,40 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   Timer? _ttsTimer;
   StreamSubscription<Map<String, dynamic>>? _ttsSub;
 
+  /// 听书会话代次：停/切章/退出即递增，迟到的 speak 回调直接丢弃。
+  int _ttsSession = 0;
+  bool _ttsAdvancing = false;
+
   static final Set<String> _loadedFonts = <String>{};
+
+  /// 进度比例消毒：存档 NaN/Infinity 会让 Slider 断言崩。
+  static double _safeFraction(double value) =>
+      value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 0;
+
+  /// 设置值消毒：字号/行距等存档异常（0/NaN）会让分页除零、TextStyle 断言。
+  static double _safeSetting(double value, double fallback,
+          {double min = 0.1, double max = 200}) =>
+      value.isFinite && value > 0
+          ? value.clamp(min, max).toDouble()
+          : fallback;
+
+  String get _chapterTitleSafe =>
+      _chapterIndex >= 0 && _chapterIndex < _chapters.length
+          ? _chapters[_chapterIndex].title
+          : '';
 
   @override
   void initState() {
     super.initState();
     widget.store.addListener(_onStoreChanged);
     _chapterIndex = _book.chapterIndex < 0 ? 0 : _book.chapterIndex;
-    _fraction = _book.chapterOffset.clamp(0.0, 1.0).toDouble();
+    _fraction = _safeFraction(_book.chapterOffset);
     _loadImportedFonts();
-    _ttsSub = NovelTts.instance.events.listen(_onTtsEvent);
+    _ttsSub = NovelTts.instance.events.listen(
+      _onTtsEvent,
+      // 事件通道异常不冒泡成未捕获异步错误。
+      onError: (Object _) {},
+    );
     HardwareKeyboard.instance.addHandler(_onKeyEvent);
     _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) setState(() => _now = DateTime.now());
@@ -141,6 +167,8 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   @override
   void dispose() {
+    _generation++;
+    _ttsSession++;
     HardwareKeyboard.instance.removeHandler(_onKeyEvent);
     _clockTimer?.cancel();
     _autoTimer?.cancel();
@@ -162,7 +190,16 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   void _onStoreChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // store 可能在 build/layout 阶段 notify，此时 setState 会抛错，延到帧后。
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
   }
 
   /// 导入字体注册：family 名 = importedFonts 里的 name，文件在
@@ -175,9 +212,9 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         continue;
       }
       try {
-        final bytes =
-            await File('${widget.store.rootDir.path}/fonts/$file')
-                .readAsBytes();
+        final fontFile = File('${widget.store.rootDir.path}/fonts/$file');
+        if (await fontFile.length() > 32 * 1024 * 1024) continue;
+        final bytes = await fontFile.readAsBytes();
         final loader = FontLoader(name)
           ..addFont(Future.value(ByteData.sublistView(bytes)));
         await loader.load();
@@ -190,6 +227,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   // ---------------- 目录与正文加载 ----------------
 
   Future<void> _loadToc() async {
+    if (!mounted) return;
     final generation = ++_generation;
     setState(() {
       _loadingToc = true;
@@ -197,15 +235,25 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     });
     try {
       if (_isLocal) {
-        final bytes = await File(_book.localPath).readAsBytes();
+        final localFile = File(_book.localPath);
+        final limit =
+            _book.localType == 'epub' ? maxEpubBytes : maxTxtBytes;
+        if (await localFile.length() > limit) {
+          throw FormatException(
+            '${zh('本地书文件过大，无法打开')}'
+            '（>${limit ~/ (1024 * 1024)}MB）',
+          );
+        }
+        final bytes = await localFile.readAsBytes();
+        // 解析放 isolate：大 TXT/EPUB 同步解析会卡死 UI 甚至被系统杀。
         if (_book.localType == 'epub') {
-          final (title, chapters) = parseEpub(bytes);
+          final (title, chapters) = await compute(parseEpub, bytes);
           _localChapters = chapters;
           if (_book.name.isEmpty && title.isNotEmpty) {
             _book = _book.copyWith(name: title);
           }
         } else {
-          _localChapters = parseTxt(bytes);
+          _localChapters = await compute(parseTxt, bytes);
         }
         _chapters = [
           for (var i = 0; i < _localChapters.length; i++)
@@ -245,6 +293,11 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   Future<String> _fetchContent(int index) async {
     final cached = _contentCache[index];
     if (cached != null) return cached;
+    if (index < 0 ||
+        index >= _chapters.length ||
+        (_isLocal && index >= _localChapters.length)) {
+      throw StateError(zh('章节不存在'));
+    }
     final String text;
     if (_isLocal) {
       text = _localChapters[index].content;
@@ -263,14 +316,14 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   Future<void> _loadChapter(int index, {double restoreFraction = 0}) async {
-    if (_chapters.isEmpty) return;
+    if (!mounted || _chapters.isEmpty) return;
     final target = index.clamp(0, _chapters.length - 1).toInt();
     final generation = ++_generation;
     setState(() {
       _chapterIndex = target;
       _loadingContent = true;
       _error = null;
-      _fraction = restoreFraction.clamp(0.0, 1.0).toDouble();
+      _fraction = _safeFraction(restoreFraction);
       _pages = const [];
       _pagesKey = '';
       _pageIndex = 0;
@@ -298,9 +351,20 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   List<String> _splitParagraphs(String text) {
     final result = <String>[];
-    for (final line in text.replaceAll('\r\n', '\n').split('\n')) {
+    final normalized =
+        text.contains('\r') ? text.replaceAll('\r\n', '\n') : text;
+    for (final line in normalized.split('\n')) {
       final trimmed = line.trim();
-      if (trimmed.isNotEmpty) result.add(trimmed);
+      if (trimmed.isEmpty) continue;
+      // 超长单段（整章无换行）切块：单个 Text 排几十万字会爆内存。
+      if (trimmed.length <= 4000) {
+        result.add(trimmed);
+      } else {
+        for (var i = 0; i < trimmed.length; i += 4000) {
+          final end = i + 4000 > trimmed.length ? trimmed.length : i + 4000;
+          result.add(trimmed.substring(i, end));
+        }
+      }
     }
     return result;
   }
@@ -318,9 +382,12 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
             _pageController.jumpToPage(_pageIndex);
           }
         }
-      } else if (_scrollController.hasClients) {
+      } else if (_scrollController.hasClients &&
+          _scrollController.position.hasContentDimensions) {
         final max = _scrollController.position.maxScrollExtent;
-        _scrollController.jumpTo(_fraction * max);
+        if (max.isFinite && max > 0) {
+          _scrollController.jumpTo(_safeFraction(_fraction) * max);
+        }
       }
       // 再等一帧让 jump 引起的通知过去，避免把恢复位置误存。
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -331,12 +398,18 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   void _saveProgress() {
     if (_chapters.isEmpty) return;
-    widget.store.updateProgress(
-      _book.id,
-      _chapterIndex,
-      _fraction.clamp(0.0, 1.0).toDouble(),
-      _chapters[_chapterIndex].title,
-    );
+    try {
+      final index =
+          _chapterIndex.clamp(0, _chapters.length - 1).toInt();
+      widget.store.updateProgress(
+        _book.id,
+        index,
+        _safeFraction(_fraction),
+        _chapters[index].title,
+      );
+    } catch (_) {
+      // dispose/滚动回调里存进度失败不能拖垮阅读器。
+    }
   }
 
   void _goChapter(int index) {
@@ -358,19 +431,28 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         '$_chapterIndex/${_paragraphs.length}';
     if (key == _pagesKey && _pages.isNotEmpty) return _pages;
     final columns = _columnCount(context);
+    final fontSize = _safeSetting(store.fontSize, 18, min: 8, max: 64);
+    final lineHeight = _safeSetting(store.lineHeight, 1.8, min: 0.8, max: 4);
+    final letterSpacing = store.letterSpacing.isFinite
+        ? store.letterSpacing.clamp(0.0, 10.0).toDouble()
+        : 0.0;
+    final marginH = _safeSetting(store.marginHorizontal, 20, max: 200);
+    final marginV = _safeSetting(store.marginVertical, 20, max: 200);
+    final paragraphSpacing = store.paragraphSpacing.isFinite
+        ? store.paragraphSpacing.clamp(0.0, 100.0).toDouble()
+        : 0.0;
     final usableWidth =
-        (size.width - store.marginHorizontal * 2) / columns -
-            (columns == 2 ? 14 : 0);
-    final charsPerLine =
-        (usableWidth / (store.fontSize + store.letterSpacing))
-            .floor()
-            .clamp(8, 80)
-            .toInt();
-    final linesPerPage = ((size.height - store.marginVertical * 2 - 60) /
-            (store.fontSize * store.lineHeight + store.paragraphSpacing / 3))
+        (size.width - marginH * 2) / columns - (columns == 2 ? 14 : 0);
+    final charsPerLine = (usableWidth / (fontSize + letterSpacing))
         .floor()
-        .clamp(5, 60)
+        .clamp(8, 80)
         .toInt();
+    final linesPerPage =
+        ((size.height - marginV * 2 - 60) /
+                (fontSize * lineHeight + paragraphSpacing / 3))
+            .floor()
+            .clamp(5, 60)
+            .toInt();
     final charsPerPage =
         (charsPerLine * linesPerPage * columns * 0.92).floor();
     final pages = <String>[];
@@ -430,7 +512,8 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   Future<void> _startTts({bool keepTimer = false}) async {
-    if (_paragraphs.isEmpty) return;
+    if (!mounted || _paragraphs.isEmpty) return;
+    _ttsSession++;
     final sentences = <String>[];
     final paras = <int>[];
     for (var i = 0; i < _paragraphs.length; i++) {
@@ -458,18 +541,33 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   Future<void> _speakCurrent() async {
-    if (!_ttsActive || _ttsIndex >= _ttsSentences.length) return;
+    if (!_ttsActive ||
+        _ttsIndex < 0 ||
+        _ttsIndex >= _ttsSentences.length) {
+      return;
+    }
+    final session = _ttsSession;
     try {
-      _ttsSpeakingIndex = await NovelTts.instance.speak(
+      final speakingIndex = await NovelTts.instance.speak(
         _ttsSentences[_ttsIndex],
         rate: widget.store.ttsRate,
         pitch: widget.store.ttsPitch,
-        title:
-            '${_book.name} · ${_chapters[_chapterIndex].title}',
+        title: '${_book.name} · $_chapterTitleSafe',
       );
+      // 等原生返回期间已退出/停听书/切章：迟到回调不许 setState。
+      if (!mounted || session != _ttsSession || !_ttsActive) return;
+      _ttsSpeakingIndex = speakingIndex;
       _followTtsParagraph();
     } on NovelTtsException catch (e) {
+      if (!mounted || session != _ttsSession) return;
       _showMessage(e.message);
+      unawaited(NovelTts.instance.stop().catchError((_) {}));
+      setState(() {
+        _ttsActive = false;
+        _ttsPaused = false;
+      });
+    } catch (_) {
+      if (!mounted || session != _ttsSession) return;
       setState(() {
         _ttsActive = false;
         _ttsPaused = false;
@@ -505,7 +603,20 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   Future<void> _advanceTts() async {
+    // done 事件重复/并发到达时只推进一次，免得跳句或重复切章。
+    if (_ttsAdvancing || !mounted || !_ttsActive) return;
+    _ttsAdvancing = true;
+    _ttsSpeakingIndex = -1;
+    try {
+      await _advanceTtsInner();
+    } finally {
+      _ttsAdvancing = false;
+    }
+  }
+
+  Future<void> _advanceTtsInner() async {
     if (_ttsIndex + 1 < _ttsSentences.length) {
+      if (!mounted) return;
       setState(() => _ttsIndex++);
       await _speakCurrent();
       return;
@@ -539,6 +650,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
   }
 
   Future<void> _toggleTtsPause() async {
+    if (!mounted) return;
     try {
       if (_ttsPaused) {
         setState(() => _ttsPaused = false);
@@ -549,10 +661,14 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       }
     } on NovelTtsException catch (e) {
       _showMessage(e.message);
+    } catch (_) {
+      _showMessage(zh('听书服务未就绪'));
     }
   }
 
   void _stopTts() {
+    _ttsSession++;
+    _ttsSpeakingIndex = -1;
     _ttsTimer?.cancel();
     unawaited(NovelTts.instance.stop().catchError((_) {}));
     if (mounted) {
@@ -573,12 +689,15 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     final para = _ttsParagraph;
     if (para < 0) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final context = _paragraphKeys[para]?.currentContext;
-      if (context != null) {
-        Scrollable.ensureVisible(
-          context,
-          alignment: 0.3,
-          duration: const Duration(milliseconds: 300),
+      if (context != null && context.mounted) {
+        unawaited(
+          Scrollable.ensureVisible(
+            context,
+            alignment: 0.3,
+            duration: const Duration(milliseconds: 300),
+          ).catchError((_) {}),
         );
       }
     });
@@ -622,9 +741,11 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     if (!_autoReading) return;
     _autoTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (!mounted || !_autoReading) return;
+      if (_loadingToc || _loadingContent || _error != null) return;
       if (widget.store.pageMode == 'page') return;
       if (!_scrollController.hasClients) return;
       final position = _scrollController.position;
+      if (!position.hasContentDimensions) return;
       final target = position.pixels + 2.2;
       if (target >= position.maxScrollExtent) {
         if (_chapterIndex + 1 < _chapters.length) {
@@ -640,6 +761,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       _autoTimer?.cancel();
       _autoTimer = Timer.periodic(const Duration(seconds: 8), (_) {
         if (!mounted || !_autoReading) return;
+        if (_loadingToc || _loadingContent || _error != null) return;
         _tapSide(1);
       });
     }
@@ -702,7 +824,8 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         setState(() => _showBars = false);
         return;
       }
-      if (_scrollController.hasClients) {
+      if (_scrollController.hasClients &&
+          _scrollController.position.hasContentDimensions) {
         final position = _scrollController.position;
         final target = (position.pixels +
                 direction * position.viewportDimension * 0.9)
@@ -716,7 +839,10 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       }
       return;
     }
-    final target = _pageIndex + direction;
+    // _pageIndex 可能因改字号后页数变少而过期，先钳制再算目标页，
+    // 免得 animateToPage 跳到不存在的页。
+    final current = _pageIndex.clamp(0, _pages.length).toInt();
+    final target = current + direction;
     if (target < 0) {
       if (_chapterIndex > 0) _goChapter(_chapterIndex - 1);
       return;
@@ -807,9 +933,11 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     final store = widget.store;
     return TextStyle(
       color: theme.foreground,
-      fontSize: store.fontSize,
-      height: store.lineHeight,
-      letterSpacing: store.letterSpacing,
+      fontSize: _safeSetting(store.fontSize, 18, min: 8, max: 64),
+      height: _safeSetting(store.lineHeight, 1.8, min: 0.8, max: 4),
+      letterSpacing: store.letterSpacing.isFinite
+          ? store.letterSpacing.clamp(0.0, 10.0).toDouble()
+          : 0.0,
       fontWeight: switch (store.fontWeightName) {
         '细' => FontWeight.w300,
         '中' => FontWeight.w500,
@@ -882,7 +1010,8 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   int _estimatedPages() {
     final chars = _paragraphs.fold<int>(0, (sum, p) => sum + p.length);
-    final perPage = (widget.store.fontSize * 45).round().clamp(200, 2000);
+    final fontSize = _safeSetting(widget.store.fontSize, 18, min: 8, max: 64);
+    final perPage = (fontSize * 45).round().clamp(200, 2000);
     return (chars / perPage).ceil().clamp(1, 9999);
   }
 
@@ -914,7 +1043,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         // 页眉：书名 · 章名（照 PureRead 小字页眉，不重复大标题）。
         Text(
           '${zhContent(_book.name)} · '
-          '${zhContent(_chapters[_chapterIndex].title)}',
+          '${zhContent(_chapterTitleSafe)}',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -989,15 +1118,24 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       onNotification: (notification) {
         if (_restoring) return false;
         if (notification is ScrollUpdateNotification &&
-            _scrollController.hasClients) {
+            _scrollController.hasClients &&
+            _scrollController.position.hasContentDimensions) {
           final max = _scrollController.position.maxScrollExtent;
-          if (max > 0) {
+          if (max > 0 && max.isFinite) {
             final value =
                 (_scrollController.offset / max).clamp(0.0, 1.0).toDouble();
-            if ((value - _fraction).abs() > 0.01) {
-              setState(() => _fraction = value);
-            } else {
-              _fraction = value;
+            final changed = (value - _fraction).abs() > 0.01;
+            _fraction = value;
+            if (changed && mounted) {
+              // 通知可能在 layout 阶段派发，此时 setState 会抛错。
+              if (WidgetsBinding.instance.schedulerPhase ==
+                  SchedulerPhase.persistentCallbacks) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) setState(() {});
+                });
+              } else {
+                setState(() {});
+              }
             }
           }
         }
@@ -1031,17 +1169,17 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     final size = MediaQuery.sizeOf(context);
     final pages = _buildPages(size);
     final style = _bodyStyle(theme);
-    // 页数变化（切章/改字号）后把控制器对齐到当前比例对应的页。
-    if (!_pageController.hasClients) {
-      _pageIndex =
-          (_fraction * (pages.length - 1)).round().clamp(0, pages.length - 1).toInt();
-      _pageController.dispose();
-      _pageController = PageController(initialPage: _pageIndex);
-    }
-    if (_pageController.hasClients && _pageIndex > pages.length - 1) {
+    // 不在 build 里 dispose/重建 PageController：旧页的
+    // AnimatedBuilder 还订阅着它，build 阶段 dispose 会触发
+    // 「used after dispose / setState during build」。
+    // 切章/改模式的对齐由 _restorePosition 在帧后 jumpToPage 完成；
+    // 这里只兜底页码越界（改字号后页数变少）。
+    if (_pageIndex > pages.length - 1 || _pageIndex < 0) {
+      final target = _pageIndex.clamp(0, pages.length - 1).toInt();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _pageController.hasClients) {
-          _pageController.jumpToPage(pages.length - 1);
+          _pageIndex = target;
+          _pageController.jumpToPage(target);
         }
       });
     }
@@ -1082,7 +1220,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
           children: [
             Text(
               '${zhContent(_book.name)} · '
-              '${zhContent(_chapters[_chapterIndex].title)}',
+              '${zhContent(_chapterTitleSafe)}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1265,7 +1403,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                   ),
                   Expanded(
                     child: Slider(
-                      value: _fraction.clamp(0.0, 1.0).toDouble(),
+                      value: _safeFraction(_fraction),
                       onChanged: (value) =>
                           setState(() => _fraction = value),
                       onChangeEnd: (value) {
@@ -1790,7 +1928,10 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                             onPressed: _chapters.isEmpty
                                 ? null
                                 : () {
-                                    final para = _currentParagraph;
+                                    final para = _paragraphs.isEmpty
+                                        ? 0
+                                        : _currentParagraph.clamp(
+                                            0, _paragraphs.length - 1);
                                     final excerpt = _paragraphs.isEmpty
                                         ? ''
                                         : _paragraphs[para];
@@ -1800,8 +1941,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                                         bookId: _book.id,
                                         bookName: _book.name,
                                         chapterIndex: _chapterIndex,
-                                        chapterTitle:
-                                            _chapters[_chapterIndex].title,
+                                        chapterTitle: _chapterTitleSafe,
                                         offset: _fraction,
                                         note: noteController.text.trim(),
                                         excerpt: excerpt.length > 60
@@ -1873,7 +2013,13 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
           },
         );
       },
-    ).whenComplete(noteController.dispose);
+    ).whenComplete(() {
+      // 等退出动画结束再释放，免得 TextField 还在用已 dispose 的 controller。
+      Future<void>.delayed(
+        const Duration(milliseconds: 400),
+        noteController.dispose,
+      );
+    });
   }
 
   /// 书内搜索：全书逐章查找，结果点选跳转并高亮。
@@ -1903,16 +2049,24 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         ],
       ),
     );
-    controller.dispose();
+    Future<void>.delayed(
+      const Duration(milliseconds: 400),
+      controller.dispose,
+    );
     if (keyword == null || keyword.isEmpty || !mounted) return;
     setState(() => _highlight = keyword);
     final results = <(int, String)>[];
     var cancelled = false;
     if (!mounted) return;
+    // 记住进度弹窗自己的 context：用户按系统返回先关掉弹窗后，
+    // 不能再 Navigator.pop()，那会把阅读器本身关掉。
+    BuildContext? progressContext;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) {
+        progressContext = dialogContext;
+        return AlertDialog(
         content: Row(
           children: [
             const CircularProgressIndicator(),
@@ -1927,9 +2081,12 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
             ),
           ],
         ),
-      ),
+        );
+      },
     );
-    for (var i = 0; i < _chapters.length && !cancelled; i++) {
+    for (var i = 0;
+        i < _chapters.length && !cancelled && mounted;
+        i++) {
       try {
         final text = await _fetchContent(i);
         final at = text.indexOf(keyword);
@@ -1942,7 +2099,11 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       } catch (_) {}
     }
     if (!mounted) return;
-    if (!cancelled) Navigator.of(context).pop();
+    if (!cancelled &&
+        progressContext != null &&
+        progressContext!.mounted) {
+      Navigator.of(progressContext!).pop();
+    }
     if (results.isEmpty) {
       _showMessage(zh('全书没有找到这个词'));
       return;
@@ -1973,7 +2134,9 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
                     final (chapter, excerpt) = results[index];
                     return ListTile(
                       title: Text(
-                        zhContent(_chapters[chapter].title),
+                        zhContent(chapter >= 0 && chapter < _chapters.length
+                            ? _chapters[chapter].title
+                            : ''),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -2005,10 +2168,13 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     _downloading = true;
     _downloadCancel = false;
     final progress = ValueNotifier<int>(0);
+    BuildContext? progressContext;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) {
+        progressContext = dialogContext;
+        return AlertDialog(
         title: Text(zh('下载章节')),
         content: ValueListenableBuilder<int>(
           valueListenable: progress,
@@ -2035,9 +2201,12 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
             child: Text(zh('取消')),
           ),
         ],
-      ),
+        );
+      },
     );
-    for (var i = _chapterIndex; i < end && !_downloadCancel; i++) {
+    for (var i = _chapterIndex;
+        i < end && !_downloadCancel && mounted;
+        i++) {
       try {
         await _fetchContent(i);
         done++;
@@ -2048,11 +2217,22 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
     }
     _downloading = false;
     if (!mounted) {
-      progress.dispose();
+      Future<void>.delayed(
+        const Duration(milliseconds: 400),
+        progress.dispose,
+      );
       return;
     }
-    if (!_downloadCancel) Navigator.of(context).pop();
-    progress.dispose();
+    // 弹窗已被系统返回关掉时不再 pop，免得误关阅读器。
+    if (!_downloadCancel &&
+        progressContext != null &&
+        progressContext!.mounted) {
+      Navigator.of(progressContext!).pop();
+    }
+    Future<void>.delayed(
+      const Duration(milliseconds: 400),
+      progress.dispose,
+    );
     _showMessage(
       '${zh('已下载')} $done ${zh('章')}'
       '${failed > 0 ? '，$failed ${zh('章失败')}' : ''}',
@@ -2061,30 +2241,41 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
 
   /// 换源：多源搜同书名，点选后换来源续读当前章。
   Future<void> _changeSource() async {
+    BuildContext? progressContext;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 16),
-            Text(zh('正在其他书源搜索…')),
-          ],
-        ),
-      ),
+      builder: (dialogContext) {
+        progressContext = dialogContext;
+        return AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 16),
+              Text(zh('正在其他书源搜索…')),
+            ],
+          ),
+        );
+      },
     );
+    void closeProgress() {
+      // 弹窗已被系统返回关掉时不再 pop，免得误关阅读器。
+      if (progressContext != null && progressContext!.mounted) {
+        Navigator.of(progressContext!).pop();
+      }
+    }
+
     List<NovelBook> results;
     try {
       results = await _engine.searchAll(_book.name);
     } catch (error) {
       if (!mounted) return;
-      Navigator.of(context).pop();
+      closeProgress();
       _showMessage('${zh('换源搜索失败')}：$error');
       return;
     }
     if (!mounted) return;
-    Navigator.of(context).pop();
+    closeProgress();
     final candidates =
         results.where((book) => book.sourceId != _book.sourceId).toList();
     if (candidates.isEmpty) {
@@ -2194,7 +2385,7 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
         type: FileType.custom,
         allowedExtensions: ['ttf', 'otf'],
       );
-      if (files.isEmpty) return;
+      if (files.isEmpty || !mounted) return;
       final file = files.first;
       if (file.path == null) {
         _showMessage(zh('无法读取所选字体文件'));
@@ -2202,7 +2393,9 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
       }
       final name =
           await widget.store.importFontFile(file.path!, file.name);
+      if (!mounted) return;
       await _loadImportedFonts();
+      if (!mounted) return;
       if (name.isNotEmpty) {
         widget.store.updateSettings((s) => s.fontName = name);
       }
@@ -2281,7 +2474,12 @@ class _NovelBookReaderPageState extends State<NovelBookReaderPage> {
           },
         );
       },
-    ).whenComplete(scrollController.dispose);
+    ).whenComplete(() {
+      Future<void>.delayed(
+        const Duration(milliseconds: 400),
+        scrollController.dispose,
+      );
+    });
   }
 
   Widget _buildTtsBar(_ReaderTheme theme) {
