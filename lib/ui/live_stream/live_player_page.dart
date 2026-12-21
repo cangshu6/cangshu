@@ -94,11 +94,14 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   /// 正在投屏的 DLNA 设备（null = 未投屏）。
   DlnaDevice? _castingDevice;
 
-  /// 遮挡块 1/2/3：状态在 LiveStore 内存单例里（+store.json 落盘），
-  /// 进房同步恢复、拖动直接改这份状态，返回列表再进任意房间
-  /// 位置/大小/开关都保持。不要再在播放页自己异步读写 masks 文件：
-  /// 真机出现过返回列表再进房回初始位置。
-  List<LiveMask> get _masks => widget.store.masks;
+  /// 遮挡块 1/2/3：只在当前播放页会话内有效（hao 定案）——
+  /// 进房默认全关+默认位置大小，退出返回列表即还原关闭，
+  /// 再进同一个房间也是初始状态。不持久化、不按房间记。
+  final List<LiveMask> _masks = LiveMask.defaults();
+
+  /// 开启遮挡块时的黑色提示条（Overlay 浮层，菜单弹层之上也可见）。
+  OverlayEntry? _maskToastEntry;
+  Timer? _maskToastTimer;
   var _userPaused = false;
   var _controlsVisible = true;
   Timer? _controlsTimer;
@@ -186,6 +189,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _generation++;
     _watchdog?.cancel();
     _controlsTimer?.cancel();
+    _maskToastTimer?.cancel();
+    _maskToastEntry?.remove();
+    _maskToastEntry = null;
     _sleepTimer?.cancel();
     _failureTimer?.cancel();
     for (final sub in _subscriptions) {
@@ -193,9 +199,8 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
     _tabController.dispose();
     _minuteTick.dispose();
-    // 站点请求中吸收的 cookie 与遮挡块位置落盘。
+    // 站点请求中吸收的 cookie 落盘。遮挡块不落盘，退出即还原。
     unawaited(widget.store.persistCookies());
-    unawaited(widget.store.saveMasks());
     unawaited(_player.dispose());
     if (_fullscreen) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -998,27 +1003,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                     _menuItem(
                       icon: Icons.visibility_off_rounded,
                       title: '遮挡块 ${i + 1}',
-                      trailingWidget: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            zh(_masks[i].enabled ? '已开启' : '已关闭'),
-                            style: TextStyle(
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                              fontSize: 13,
-                            ),
-                          ),
-                          Switch(
-                            value: _masks[i].enabled,
-                            onChanged: (_) {
-                              _toggleMask(i);
-                              setSheetState(() {});
-                            },
-                          ),
-                        ],
-                      ),
+                      // 照 Focus Live 菜单：右侧只有「已开启/已关闭」
+                      // 文字，点整行开关，没有 Switch。
+                      trailing: _masks[i].enabled ? '已开启' : '已关闭',
                       onTap: () {
                         _toggleMask(i);
                         setSheetState(() {});
@@ -1293,19 +1280,68 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   // ------------------------------------------------------------ 遮挡块
 
   void _toggleMask(int index) {
-    setState(() => _masks[index].enabled = !_masks[index].enabled);
-    unawaited(widget.store.saveMasks());
+    final enabling = !_masks[index].enabled;
+    setState(() {
+      _masks[index].enabled = enabling;
+      if (enabling) _controlsVisible = true;
+    });
+    if (enabling) {
+      _armControlsTimer();
+      _showMaskToast();
+    }
   }
 
-  /// 单个遮挡块（照 Focus Live 样式借鉴）：半透明毛玻璃圆角矩形。
-  /// 移动/缩放按钮与播放器控制条同显同隐：控制条显示时块中央有
-  /// 深色胶囊拖动按钮（六点图标，按住拖整块）、右下角有圆形缩放
-  /// 手柄（斜箭头）；控制条隐藏时只剩毛玻璃块本身，无按钮无描边
-  /// 无标签。块身点按/双击与视频区一致（切控制条/播放暂停）。
-  /// 位置/大小归一化持久化，钳制在视频区内，横竖屏通用。
+  /// 开启遮挡块时底部黑色提示条（照 Focus Live 实录文案与样式）：
+  /// 菜单弹层还开着也要看得见，所以走 Overlay 浮在最上层，
+  /// 约 3.5 秒自动消失，重复开启只留最新一条。
+  void _showMaskToast() {
+    _maskToastTimer?.cancel();
+    _maskToastEntry?.remove();
+    final overlay = Overlay.of(context);
+    final entry = OverlayEntry(
+      builder: (context) => Positioned(
+        left: 16,
+        right: 16,
+        bottom: MediaQuery.paddingOf(context).bottom + 24,
+        child: IgnorePointer(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.88),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(
+                zh(
+                  '已添加遮挡块：拖动顶部手柄移动，拖动右下角手柄缩放；'
+                  '在右上角菜单里可再关掉（退出直播间自动关闭，最多3个）',
+                ),
+                style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.45),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _maskToastEntry = entry;
+    overlay.insert(entry);
+    _maskToastTimer = Timer(const Duration(milliseconds: 3500), () {
+      entry.remove();
+      if (_maskToastEntry == entry) _maskToastEntry = null;
+    });
+  }
+
+  /// 单个遮挡块（照 Focus Live 实录效果借鉴）：半透明毛玻璃
+  /// 圆角矩形。手柄与播放器控制条同显同隐：拖动手柄在块顶部
+  /// 中央（深色胶囊六点，半探出块上沿，按住拖整块），缩放手柄
+  /// 在右下角外侧（圆形斜箭头，探出块外）；控制条隐藏时只剩
+  /// 毛玻璃块本身，无手柄无描边无标签。块身点按/双击与视频区
+  /// 一致（切控制条/播放暂停）。位置/大小归一化、仅本次会话有效，
+  /// 钳制在视频区内，横竖屏（含竖屏全屏）都能拖动缩放。
   Widget _maskWidget(int index, double areaWidth, double areaHeight) {
     final mask = _masks[index];
-    final radius = BorderRadius.circular(14);
+    final radius = BorderRadius.circular(16);
     return Positioned(
       left: mask.x * areaWidth,
       top: mask.y * areaHeight,
@@ -1322,10 +1358,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               child: ClipRRect(
                 borderRadius: radius,
                 child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.20),
+                      color: Colors.white.withValues(alpha: 0.18),
                       borderRadius: radius,
                     ),
                   ),
@@ -1334,9 +1370,13 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             ),
           ),
           if (_controlsVisible) ...[
-            // 中央胶囊拖动按钮：按住拖动整块。
-            Center(
-              child: GestureDetector(
+            // 顶部中央胶囊拖动手柄：半探出块上沿，按住拖动整块。
+            Positioned(
+              top: -14,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (_) => _controlsTimer?.cancel(),
                 onPanUpdate: (details) {
@@ -1353,13 +1393,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                   });
                 },
                 onPanEnd: (_) {
-                  unawaited(widget.store.saveMasks());
                   _armControlsTimer();
                 },
                 onPanCancel: () {
-                  // 取消也要存：拖动中位置已改内存状态，
-                  // 只存 end 会出现返回列表后位置丢失。
-                  unawaited(widget.store.saveMasks());
+                  // 拖动取消：位置已在本次会话状态里，
+                  // 退出直播间即还原，无需落盘。
                   _armControlsTimer();
                 },
                 child: Container(
@@ -1372,14 +1410,15 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                       color: Colors.white.withValues(alpha: 0.35),
                     ),
                   ),
-                  child: Center(child: _maskDragDots()),
+                    child: Center(child: _maskDragDots()),
+                  ),
                 ),
               ),
             ),
-            // 右下角圆形缩放手柄：拖动改大小，半探出块外。
+            // 右下角外侧圆形缩放手柄：探出块外，拖动改大小。
             Positioned(
-              right: -12,
-              bottom: -12,
+              right: -16,
+              bottom: -16,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (_) => _controlsTimer?.cancel(),
@@ -1397,13 +1436,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                   });
                 },
                 onPanEnd: (_) {
-                  unawaited(widget.store.saveMasks());
                   _armControlsTimer();
                 },
                 onPanCancel: () {
-                  // 取消也要存：拖动中位置已改内存状态，
-                  // 只存 end 会出现返回列表后位置丢失。
-                  unawaited(widget.store.saveMasks());
+                  // 拖动取消：位置已在本次会话状态里，
+                  // 退出直播间即还原，无需落盘。
                   _armControlsTimer();
                 },
                 child: Container(
@@ -1863,6 +1900,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
           final areaWidth = constraints.maxWidth;
           final areaHeight = constraints.maxHeight;
           return Stack(
+            // 遮挡块手柄探出块外（顶部/右下角），贴视频区边缘时
+            // 也不能被裁掉。
+            clipBehavior: Clip.none,
             fit: expand ? StackFit.expand : StackFit.loose,
             children: [
               Positioned.fill(
