@@ -15,8 +15,6 @@ dependencies:
   ffi: ^2.2.0
   archive: ^4.0.0
   xml: ^6.0.0
-  html: ^0.15.6
-  fast_gbk: ^1.0.0
   media_kit: 1.2.6
   media_kit_video: 2.0.1
   media_kit_libs_video: ^1.0.7
@@ -44,8 +42,11 @@ dependencies:
   audio_service: ^0.18.18
   encrypt: ^5.0.3
   share_plus: ^13.3.1
+  html: ^0.15.6
+  fast_gbk: ^1.0.0
   pointycastle: ^3.9.1
   desktop_drop: ^0.8.4
+  sqflite: ^2.4.2
 
 dev_dependencies:
   flutter_test:
