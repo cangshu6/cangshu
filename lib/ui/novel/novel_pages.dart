@@ -1254,7 +1254,7 @@ class _NovelSearchPageState extends State<NovelSearchPage> {
         context,
         icon: Icons.cloud_off_outlined,
         title: '搜索失败',
-        message: _shortError(_error!),
+        message: _NovelDiscoverPageState._shortError(_error!),
         actions: [
           FilledButton.tonal(
             onPressed: _search,
