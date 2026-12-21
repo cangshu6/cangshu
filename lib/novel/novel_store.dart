@@ -22,16 +22,37 @@ class NovelStore extends ChangeNotifier {
   final Directory rootDir;
 
   static NovelStore? _instance;
-  static Future<NovelStore> instance() async {
-    if (_instance != null) return _instance!;
-    final support = await getApplicationSupportDirectory();
-    final root = Directory(path.join(support.path, 'novel'));
-    for (final sub in ['sources', 'books', 'cache', 'fonts']) {
-      await Directory(path.join(root.path, sub)).create(recursive: true);
+  static Future<NovelStore>? _instanceFuture;
+
+  /// 单例入口：并发调用共享同一个 Future，避免建出两份 store
+  /// 各自写盘互相覆盖（书架/书源随机回滚）。
+  static Future<NovelStore> instance() {
+    final existing = _instance;
+    if (existing != null) return Future.value(existing);
+    return _instanceFuture ??= _create();
+  }
+
+  static Future<NovelStore> _create() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final root = Directory(path.join(support.path, 'novel'));
+      for (final sub in ['sources', 'books', 'cache', 'fonts']) {
+        try {
+          await Directory(path.join(root.path, sub))
+              .create(recursive: true);
+        } catch (_) {
+          // 目录建不出来（权限/磁盘满）不挡启动：读不到按空状态，
+          // 写盘失败在 _writeOnce 里吞掉，下轮变更再试。
+        }
+      }
+      final store = NovelStore._(root);
+      await store._load();
+      return _instance = store;
+    } catch (_) {
+      // 创建失败清掉 Future，下次进入小说时重试而不是永久失败。
+      _instanceFuture = null;
+      rethrow;
     }
-    final store = NovelStore._(root);
-    await store._load();
-    return _instance = store;
   }
 
   Directory get sourcesDir => Directory(path.join(rootDir.path, 'sources'));
@@ -142,70 +163,155 @@ class NovelStore extends ChangeNotifier {
 
   // ---------- 持久化 ----------
 
+  /// store.json 体积上限：正常书源/书架在 MB 级，超过说明文件已
+  /// 损坏或被塞入异常内容，整段读入 jsonDecode 只会 OOM 闪退。
+  static const int _maxStoreBytes = 96 * 1024 * 1024;
+
   Future<void> _load() async {
     try {
       if (!await _storeFile.exists()) return;
-      final json = jsonDecode(await _storeFile.readAsString());
-      if (json is! Map) return;
-      _applyData(json.cast<String, dynamic>());
+      if (await _storeFile.length() > _maxStoreBytes) {
+        await _preserveCorruptStore();
+        return;
+      }
+      final text = await _storeFile.readAsString();
+      if (jsonNestingTooDeep(text)) {
+        await _preserveCorruptStore();
+        return;
+      }
+      final json = jsonDecode(text);
+      if (json is! Map) {
+        await _preserveCorruptStore();
+        return;
+      }
+      _applyData({for (final e in json.entries) '${e.key}': e.value});
     } catch (_) {
-      // 存储损坏时以空状态启动，不挡使用。
+      // 存储损坏时以空状态启动，不挡使用；但先把坏文件改名保留，
+      // 否则下一次 save 会直接覆盖，用户书源/书架永久丢失且无从恢复。
+      await _preserveCorruptStore();
     }
   }
 
+  /// 损坏的 store.json 改名留存（store.json.corrupt-<时间戳>），
+  /// 只保留最近一份，避免反复损坏堆积。
+  Future<void> _preserveCorruptStore() async {
+    try {
+      if (!await _storeFile.exists()) return;
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      await _storeFile.rename('${_storeFile.path}.corrupt-$stamp');
+      // 只保留最近一份损坏留存，避免反复损坏堆积占空间。
+      final olds = <File>[];
+      await for (final entity in rootDir.list()) {
+        if (entity is File &&
+            path.basename(entity.path).startsWith('store.json.corrupt-')) {
+          olds.add(entity);
+        }
+      }
+      olds.sort((a, b) => b.path.compareTo(a.path));
+      for (final old in olds.skip(1)) {
+        try {
+          await old.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  /// 应用一份 store/备份数据。所有字段安全强转 + 逐段逐项隔离：
+  /// 旧写法 `(settings['fontSize'] as num?)` 在字段类型不对
+  /// （手改/旧版本/备份损坏）时抛错，被 _load 整体吞掉后以空
+  /// 状态启动并覆盖写盘——一个坏字段丢全部书源书架。现在坏
+  /// 字段只回退默认值，坏条目只跳过该条，其余照常加载。
   void _applyData(Map<String, dynamic> json) {
+    double numOf(Object? v, double fallback, double min, double max) {
+      final n = v is num
+          ? v.toDouble()
+          : double.tryParse('${v ?? ''}'.trim()) ?? fallback;
+      if (!n.isFinite) return fallback;
+      if (n < min) return min;
+      if (n > max) return max;
+      return n;
+    }
+
+    bool boolOf(Object? v, bool fallback) {
+      if (v is bool) return v;
+      if (v is num) return v != 0;
+      final text = '${v ?? ''}'.trim().toLowerCase();
+      if (text == 'true' || text == '1') return true;
+      if (text == 'false' || text == '0') return false;
+      return fallback;
+    }
+
     List<T> parseList<T>(
       String key,
       T Function(Map<String, dynamic>) fromJson,
-    ) => [
-          for (final item in (json[key] as List? ?? const []))
-            if (item is Map) fromJson(item.cast<String, dynamic>()),
-        ];
+      int cap,
+    ) {
+      final raw = json[key];
+      if (raw is! List) return <T>[];
+      final out = <T>[];
+      for (final item in raw) {
+        if (out.length >= cap) break;
+        if (item is! Map) continue;
+        try {
+          out.add(fromJson({for (final e in item.entries) '${e.key}': e.value}));
+        } catch (_) {
+          // 单条损坏只跳过该条，不拖垮整表。
+        }
+      }
+      return out;
+    }
+
     if (json['sources'] is List) {
-      sources = parseList('sources', BookSource.fromJson);
+      sources = parseList('sources', BookSource.fromJson, 10000);
     }
     if (json['shelf'] is List) {
-      shelf = parseList('shelf', NovelBook.fromJson);
+      shelf = parseList('shelf', NovelBook.fromJson, 10000);
     }
     if (json['purifyRules'] is List) {
-      purifyRules = parseList('purifyRules', PurifyRule.fromJson);
+      purifyRules = parseList('purifyRules', PurifyRule.fromJson, 5000);
     }
     if (json['bookmarks'] is List) {
-      bookmarks = parseList('bookmarks', NovelBookmark.fromJson);
+      bookmarks = parseList('bookmarks', NovelBookmark.fromJson, 50000);
     }
+    Map<String, String> stringMapOf(Object? raw) {
+      if (raw is! Map) return <String, String>{};
+      final out = <String, String>{};
+      for (final entry in raw.entries) {
+        if (out.length >= 10000) break;
+        final value = '${entry.value ?? ''}';
+        // 单值封顶 1MB：源变量/Cookie 正常在 KB 级，超大值只会
+        // 让每次写盘与 JS shim 注入都背上巨型字符串。
+        if (value.length > 1024 * 1024) continue;
+        out['${entry.key}'] = value;
+      }
+      return out;
+    }
+
     if (json['sourceVars'] is Map) {
-      sourceVars = {
-        for (final entry in (json['sourceVars'] as Map).entries)
-          '${entry.key}': '${entry.value ?? ''}',
-      };
+      sourceVars = stringMapOf(json['sourceVars']);
     }
     if (json['sourceCookies'] is Map) {
-      sourceCookies = {
-        for (final entry in (json['sourceCookies'] as Map).entries)
-          '${entry.key}': '${entry.value ?? ''}',
-      };
+      sourceCookies = stringMapOf(json['sourceCookies']);
     }
     final settings = json['settings'];
     if (settings is Map) {
-      fontSize = (settings['fontSize'] as num?)?.toDouble() ?? fontSize;
-      lineHeight = (settings['lineHeight'] as num?)?.toDouble() ?? lineHeight;
+      fontSize = numOf(settings['fontSize'], fontSize, 8, 72);
+      lineHeight = numOf(settings['lineHeight'], lineHeight, 0.5, 4);
       final theme = '${settings['themeName'] ?? ''}';
       if (themeNames.contains(theme)) themeName = theme;
       fontName = '${settings['fontName'] ?? ''}';
+      if (fontName.length > 256) fontName = '';
       final mode = '${settings['pageMode'] ?? ''}';
       if (mode == 'scroll' || mode == 'page') pageMode = mode;
-      ttsRate = (settings['ttsRate'] as num?)?.toDouble() ?? ttsRate;
-      ttsPitch = (settings['ttsPitch'] as num?)?.toDouble() ?? ttsPitch;
+      ttsRate = numOf(settings['ttsRate'], ttsRate, 0.1, 4);
+      ttsPitch = numOf(settings['ttsPitch'], ttsPitch, 0.1, 4);
       paragraphSpacing =
-          (settings['paragraphSpacing'] as num?)?.toDouble() ??
-              paragraphSpacing;
-      letterSpacing =
-          (settings['letterSpacing'] as num?)?.toDouble() ?? letterSpacing;
+          numOf(settings['paragraphSpacing'], paragraphSpacing, 0, 200);
+      letterSpacing = numOf(settings['letterSpacing'], letterSpacing, -10, 50);
       marginHorizontal =
-          (settings['marginHorizontal'] as num?)?.toDouble() ??
-              marginHorizontal;
+          numOf(settings['marginHorizontal'], marginHorizontal, 0, 500);
       marginVertical =
-          (settings['marginVertical'] as num?)?.toDouble() ?? marginVertical;
+          numOf(settings['marginVertical'], marginVertical, 0, 500);
       final weight = '${settings['fontWeightName'] ?? ''}';
       if (const {'细', '标准', '中', '粗'}.contains(weight)) {
         fontWeightName = weight;
@@ -222,24 +328,30 @@ class NovelStore extends ChangeNotifier {
       } else {
         pageTurnMode = pageMode == 'page' ? 'slide' : 'scroll';
       }
-      customBg = (settings['customBg'] as num?)?.toInt() ?? customBg;
-      customFg = (settings['customFg'] as num?)?.toInt() ?? customFg;
-      firstLineIndent = settings['firstLineIndent'] as bool? ?? firstLineIndent;
-      punctuationRules =
-          settings['punctuationRules'] as bool? ?? punctuationRules;
-      mixedSpacing = settings['mixedSpacing'] as bool? ?? mixedSpacing;
-      volumeKeyTurn = settings['volumeKeyTurn'] as bool? ?? volumeKeyTurn;
-      keepScreenOn = settings['keepScreenOn'] as bool? ?? keepScreenOn;
-      safeAreaPadding = settings['safeAreaPadding'] as bool? ?? safeAreaPadding;
-      immersiveMode = settings['immersiveMode'] as bool? ?? immersiveMode;
+      // ARGB 钳到 32 位：超范围整数进 Color 构造会截断/异常。
+      customBg = numOf(settings['customBg'], customBg.toDouble(), 0, 4294967295)
+          .toInt();
+      customFg = numOf(settings['customFg'], customFg.toDouble(), 0, 4294967295)
+          .toInt();
+      firstLineIndent = boolOf(settings['firstLineIndent'], firstLineIndent);
+      punctuationRules = boolOf(settings['punctuationRules'], punctuationRules);
+      mixedSpacing = boolOf(settings['mixedSpacing'], mixedSpacing);
+      volumeKeyTurn = boolOf(settings['volumeKeyTurn'], volumeKeyTurn);
+      keepScreenOn = boolOf(settings['keepScreenOn'], keepScreenOn);
+      safeAreaPadding = boolOf(settings['safeAreaPadding'], safeAreaPadding);
+      immersiveMode = boolOf(settings['immersiveMode'], immersiveMode);
       final fonts = settings['importedFonts'];
       if (fonts is List) {
         importedFonts = [
-          for (final item in fonts)
-            if (item is Map)
+          for (final item in fonts.take(100))
+            if (item is Map &&
+                '${item['name'] ?? ''}'.isNotEmpty &&
+                path.basename('${item['file'] ?? ''}').isNotEmpty)
               {
-                'name': '${item['name'] ?? ''}',
-                'file': '${item['file'] ?? ''}',
+                'name': '${item['name']}',
+                // 只留文件名：备份/store 里 file 带 ../ 时，
+                // 后续读/删字体会越出 novel/fonts/ 目录。
+                'file': path.basename('${item['file']}'),
               },
         ];
       }
@@ -282,25 +394,41 @@ class NovelStore extends ChangeNotifier {
       };
 
   Timer? _saveTimer;
-  bool _writing = false;
-  bool _writeAgain = false;
 
-  Future<void> _write() async {
-    if (_writing) {
-      _writeAgain = true;
-      return;
-    }
-    _writing = true;
+  /// 写盘串行队列：并发 save/_changed 排队执行，每次都写最新
+  /// 状态；save() 的 Future 要等自己这一轮真正落盘才完成。
+  Future<void> _writeQueue = Future<void>.value();
+
+  Future<void> _write() {
+    final run = _writeQueue.then((_) => _writeOnce());
+    // 队列本身吞错保持链条不断；run 的错误仍传给等待者。
+    _writeQueue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _writeOnce() async {
+    final tmp = File('${_storeFile.path}.tmp');
     try {
-      await _storeFile.writeAsString(jsonEncode(_toData()));
-    } catch (_) {
-      // 写失败不抛，下一轮变更会再写。
-    } finally {
-      _writing = false;
-      if (_writeAgain) {
-        _writeAgain = false;
-        unawaited(_write());
+      await rootDir.create(recursive: true);
+      await tmp.writeAsString(jsonEncode(_toData()), flush: true);
+      try {
+        await tmp.rename(_storeFile.path);
+      } catch (_) {
+        // 个别平台 rename 不能覆盖已有文件：删旧再改名，
+        // 还不行就退回直写（至少保证数据落盘）。
+        try {
+          if (await _storeFile.exists()) await _storeFile.delete();
+          await tmp.rename(_storeFile.path);
+        } catch (_) {
+          await _storeFile.writeAsString(await tmp.readAsString(),
+              flush: true);
+        }
       }
+    } catch (_) {
+      // 写失败不抛，下一轮变更会再写；清掉残留 tmp。
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
     }
   }
 
@@ -339,34 +467,46 @@ class NovelStore extends ChangeNotifier {
     String text, {
     String origin = '文件导入',
   }) async {
+    if (text.length > 32 * 1024 * 1024) {
+      throw const FormatException('书源文件过大（超过 32MB）');
+    }
     final decoded = _extractJson(text);
     final items = <Map<String, dynamic>>[];
-    void collect(Object? value) {
+    // 递归收集带深度/数量上限：深嵌套 JSON 递归爆栈、超大数组
+    // 全量建 BookSource 都会闪退/卡死。
+    void collect(Object? value, int depth) {
+      if (depth > 8 || items.length >= 5000) return;
       if (value is Map) {
-        final map = value.cast<String, dynamic>();
+        final map = {for (final e in value.entries) '${e.key}': e.value};
         if ('${map['bookSourceUrl'] ?? ''}'.trim().isNotEmpty) {
           items.add(map);
           return;
         }
         // 包裹层：{"bookSources": [...]} 之类，找第一个对象数组。
         for (final inner in map.values) {
-          if (inner is List) collect(inner);
+          if (inner is List) collect(inner, depth + 1);
         }
       } else if (value is List) {
         for (final item in value) {
-          collect(item);
+          collect(item, depth + 1);
+          if (items.length >= 5000) return;
         }
       }
     }
 
-    collect(decoded);
+    collect(decoded, 0);
     if (items.isEmpty) {
       throw const FormatException('没有解析到书源（缺少 bookSourceUrl）');
     }
     final byUrl = {for (final source in sources) source.url: source};
     var count = 0;
     for (final item in items) {
-      final incoming = BookSource.fromLegado(item, origin: origin);
+      final BookSource incoming;
+      try {
+        incoming = BookSource.fromLegado(item, origin: origin);
+      } catch (_) {
+        continue; // 单条书源损坏只跳过该条。
+      }
       if (incoming.url.isEmpty) continue;
       final existing = byUrl[incoming.url];
       if (existing != null) {
@@ -488,6 +628,22 @@ class NovelStore extends ChangeNotifier {
     _changed();
   }
 
+  /// 批量写回书架变更，只通知/写盘一次（书架更新检查逐本
+  /// updateBook 会连环 notify，五页+底栏反复重建切页拖影）。
+  void updateBooks(Iterable<NovelBook> books) {
+    final next = [...shelf];
+    var any = false;
+    for (final book in books) {
+      final index = next.indexWhere((item) => item.id == book.id);
+      if (index < 0) continue;
+      next[index] = book;
+      any = true;
+    }
+    if (!any) return;
+    shelf = next;
+    _changed();
+  }
+
   /// 更新阅读进度（防抖写盘）。
   void updateProgress(
     String bookId,
@@ -499,8 +655,9 @@ class NovelStore extends ChangeNotifier {
     if (index < 0) return;
     shelf = [...shelf]
       ..[index] = shelf[index].copyWith(
-        chapterIndex: chapterIndex,
-        chapterOffset: offset.clamp(0.0, 1.0).toDouble(),
+        chapterIndex: chapterIndex < 0 ? 0 : chapterIndex,
+        chapterOffset:
+            offset.isFinite ? offset.clamp(0.0, 1.0).toDouble() : 0,
         lastReadTitle: title,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       );
@@ -515,21 +672,42 @@ class NovelStore extends ChangeNotifier {
     return File(path.join(cacheDir.path, '$digest.txt'));
   }
 
+  /// 单章缓存上限：正常章节在百 KB 级，超大说明正文规则取到了
+  /// 整页/整站内容，不进缓存也不整段读回。
+  static const int _maxCacheChapterBytes = 8 * 1024 * 1024;
+
   Future<void> cacheChapter(
     String bookId,
     String chapterUrl,
     String content,
   ) async {
+    if (content.length > _maxCacheChapterBytes) return;
+    final target = _cacheFile(bookId, chapterUrl);
+    // tmp 名带微秒戳：同一章并发缓存（预加载+打开）各写各的，
+    // rename 原子替换，读方永远看到完整一章而不是截断残章。
+    final tmp = File(
+        '${target.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
     try {
       await cacheDir.create(recursive: true);
-      await _cacheFile(bookId, chapterUrl).writeAsString(content);
-    } catch (_) {}
+      await tmp.writeAsString(content, flush: true);
+      try {
+        await tmp.rename(target.path);
+      } catch (_) {
+        if (await target.exists()) await target.delete();
+        await tmp.rename(target.path);
+      }
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
   }
 
   Future<String?> getCachedChapter(String bookId, String chapterUrl) async {
     try {
       final file = _cacheFile(bookId, chapterUrl);
       if (!await file.exists()) return null;
+      if (await file.length() > _maxCacheChapterBytes) return null;
       final text = await file.readAsString();
       return text.isEmpty ? null : text;
     } catch (_) {
@@ -539,8 +717,10 @@ class NovelStore extends ChangeNotifier {
 
   Future<int> cacheSize() async {
     var total = 0;
+    var seen = 0;
     try {
       await for (final entity in cacheDir.list(recursive: true)) {
+        if (++seen > 100000) break;
         if (entity is File) total += await entity.length();
       }
     } catch (_) {}
@@ -552,6 +732,7 @@ class NovelStore extends ChangeNotifier {
     try {
       await for (final entity in cacheDir.list(recursive: true)) {
         if (entity is File) count++;
+        if (count > 100000) break;
       }
     } catch (_) {}
     return count;
@@ -560,6 +741,8 @@ class NovelStore extends ChangeNotifier {
   Future<void> clearCache() async {
     try {
       await cacheDir.delete(recursive: true);
+    } catch (_) {}
+    try {
       await cacheDir.create(recursive: true);
     } catch (_) {}
   }
@@ -575,14 +758,21 @@ class NovelStore extends ChangeNotifier {
     data['exportedAt'] = DateTime.now().millisecondsSinceEpoch;
     if (includeFonts && importedFonts.isNotEmpty) {
       final fonts = <Map<String, String>>[];
-      for (final font in importedFonts) {
-        final file = File(path.join(fontsDir.path, font['file'] ?? ''));
-        if (await file.exists()) {
+      for (final font in importedFonts.take(100)) {
+        // basename：file 字段被污染成 ../ 时不能把任意文件读进备份。
+        final fileName = path.basename(font['file'] ?? '');
+        if (fileName.isEmpty) continue;
+        final file = File(path.join(fontsDir.path, fileName));
+        try {
+          if (!await file.exists()) continue;
+          if (await file.length() > 32 * 1024 * 1024) continue;
           fonts.add({
             'name': font['name'] ?? '',
-            'file': font['file'] ?? '',
+            'file': fileName,
             'base64': base64Encode(await file.readAsBytes()),
           });
+        } catch (_) {
+          // 单个字体读失败跳过，不拖垮整份备份导出。
         }
       }
       if (fonts.isNotEmpty) data['fontsBase64'] = fonts;
@@ -611,21 +801,39 @@ class NovelStore extends ChangeNotifier {
 
   /// 导入备份（覆盖现有书架/书源/规则/设置）；恢复前自动快照。
   Future<void> importBackup(String text) async {
+    if (text.length > _maxStoreBytes) {
+      throw const FormatException('备份文件过大');
+    }
     final decoded = _extractJson(text);
     if (decoded is! Map) {
       throw const FormatException('备份格式不对');
     }
     await createSnapshot();
-    final data = decoded.cast<String, dynamic>();
+    final data = {for (final e in decoded.entries) '${e.key}': e.value};
     _applyData(data);
     final fonts = data['fontsBase64'];
     if (fonts is List) {
-      await fontsDir.create(recursive: true);
-      for (final font in fonts) {
+      try {
+        await fontsDir.create(recursive: true);
+      } catch (_) {}
+      for (final font in fonts.take(100)) {
         if (font is! Map) continue;
         final fileName = path.basename('${font['file'] ?? ''}');
         final encoded = '${font['base64'] ?? ''}';
-        if (fileName.isEmpty || encoded.isEmpty) continue;
+        if (fileName.isEmpty ||
+            fileName == '.' ||
+            fileName == '..' ||
+            encoded.isEmpty ||
+            encoded.length > 48 * 1024 * 1024) {
+          continue;
+        }
+        // 只接受字体扩展名：备份文件不可信，不能往 fonts/ 里
+        // 写任意类型文件。
+        final ext = path.extension(fileName).toLowerCase();
+        if (!const {'.ttf', '.otf', '.ttc', '.woff', '.woff2'}
+            .contains(ext)) {
+          continue;
+        }
         try {
           await File(path.join(fontsDir.path, fileName))
               .writeAsBytes(base64Decode(encoded), flush: true);
@@ -641,9 +849,11 @@ class NovelStore extends ChangeNotifier {
   Future<File?> createSnapshot() async {
     try {
       await snapshotsDir.create(recursive: true);
-      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final stamp = DateTime.now().microsecondsSinceEpoch;
       final file = File(path.join(snapshotsDir.path, 'snapshot-$stamp.json'));
-      await file.writeAsString(await exportBackup(), flush: true);
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(await exportBackup(), flush: true);
+      await tmp.rename(file.path);
       final snapshots = await listSnapshots();
       for (final old in snapshots.skip(3)) {
         try {
@@ -673,24 +883,57 @@ class NovelStore extends ChangeNotifier {
   /// 恢复最近一份快照；没有快照返回 false。
   Future<bool> restoreLatestSnapshot() async {
     final snapshots = await listSnapshots();
-    if (snapshots.isEmpty) return false;
-    final text = await snapshots.first.readAsString();
-    final decoded = _extractJson(text);
-    if (decoded is! Map) return false;
-    _applyData(decoded.cast<String, dynamic>());
-    _changed();
-    return true;
+    // 最新一份损坏（写一半被杀）时回退更早的，而不是抛错/放弃：
+    // 快照本就是恢复手段，不能自己成为闪退点。
+    for (final snapshot in snapshots) {
+      try {
+        if (await snapshot.length() > _maxStoreBytes) continue;
+        final text = await snapshot.readAsString();
+        final decoded = _extractJson(text);
+        if (decoded is! Map) continue;
+        _applyData({for (final e in decoded.entries) '${e.key}': e.value});
+        _changed();
+        return true;
+      } catch (_) {
+        continue;
+      }
+    }
+    return false;
   }
 
   // ---------- 字体 ----------
 
   /// 复制字体文件到 novel/fonts/ 并登记，返回 family 名（文件名去扩展名）。
   Future<String> importFontFile(String sourcePath, String name) async {
-    await fontsDir.create(recursive: true);
-    final family = path.basenameWithoutExtension(name);
     final ext = path.extension(name).toLowerCase();
+    if (!const {'.ttf', '.otf', '.ttc', '.woff', '.woff2'}.contains(ext)) {
+      throw const FormatException('只支持 ttf/otf/ttc/woff/woff2 字体文件');
+    }
+    final source = File(sourcePath);
+    if (await source.length() > 32 * 1024 * 1024) {
+      throw const FormatException('字体文件过大（超过 32MB）');
+    }
+    await fontsDir.create(recursive: true);
+    // family 清洗：去掉路径分隔符与首部点，避免 destName 越出
+    // fonts/ 或变成隐藏文件；中文名保留。
+    var family = path
+        .basenameWithoutExtension(name)
+        .replaceAll(RegExp(r'[/\\]'), '_')
+        .replaceFirst(RegExp(r'^\.+'), '')
+        .trim();
+    if (family.isEmpty) family = 'font';
+    if (family.length > 128) family = family.substring(0, 128);
     final destName = '$family$ext';
-    await File(sourcePath).copy(path.join(fontsDir.path, destName));
+    final dest = File(path.join(fontsDir.path, destName));
+    final tmp = File(
+        '${dest.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    await source.copy(tmp.path);
+    try {
+      await tmp.rename(dest.path);
+    } catch (_) {
+      if (await dest.exists()) await dest.delete();
+      await tmp.rename(dest.path);
+    }
     importedFonts = [
       ...importedFonts.where((font) => font['name'] != family),
       {'name': family, 'file': destName},
@@ -708,7 +951,10 @@ class NovelStore extends ChangeNotifier {
     _changed();
     if (target != null) {
       try {
-        await File(path.join(fontsDir.path, target['file'] ?? '')).delete();
+        final fileName = path.basename(target['file'] ?? '');
+        if (fileName.isNotEmpty && fileName != '.' && fileName != '..') {
+          await File(path.join(fontsDir.path, fileName)).delete();
+        }
       } catch (_) {}
     }
   }
@@ -719,6 +965,11 @@ class NovelStore extends ChangeNotifier {
       sourceVars['$sourceId|$key'] ?? '';
 
   void setSourceVar(String sourceId, String key, String value) {
+    if (key.length > 1024 || value.length > 1024 * 1024) return;
+    if (sourceVars.length >= 10000 &&
+        !sourceVars.containsKey('$sourceId|$key')) {
+      return;
+    }
     sourceVars['$sourceId|$key'] = value;
     _changedDebounced();
   }
@@ -736,6 +987,7 @@ class NovelStore extends ChangeNotifier {
   String getCookie(String sourceId) => sourceCookies[sourceId] ?? '';
 
   void setCookie(String sourceId, String cookie) {
+    if (cookie.length > 256 * 1024) return;
     if (cookie.isEmpty) {
       sourceCookies.remove(sourceId);
     } else {
@@ -748,27 +1000,14 @@ class NovelStore extends ChangeNotifier {
 
   /// 按启用的净化规则对正文做正则替换；坏正则跳过。
   String applyPurify(String content, NovelBook book) {
-    var result = content;
-    for (final rule in purifyRules) {
-      if (!rule.enabled || rule.pattern.isEmpty) continue;
-      final inScope = switch (rule.scopeType) {
+    return _purifyWith(content, (rule) {
+      return switch (rule.scopeType) {
         'source' =>
           rule.scopeValue == book.sourceId || rule.scopeValue == book.sourceName,
         'book' => rule.scopeValue == book.id || rule.scopeValue == book.name,
         _ => true,
       };
-      if (!inScope) continue;
-      RegExp regex;
-      try {
-        regex = RegExp(rule.pattern, multiLine: true);
-      } catch (_) {
-        continue;
-      }
-      result = result.replaceAllMapped(regex, (match) {
-        return _expandReplacement(rule.replacement, match);
-      });
-    }
-    return result;
+    });
   }
 
   /// 净化预览：按模拟的书源/书籍作用域应用启用规则。
@@ -778,16 +1017,27 @@ class NovelStore extends ChangeNotifier {
     String sourceName = '',
     String bookName = '',
   }) {
-    var result = content;
-    for (final rule in purifyRules) {
-      if (!rule.enabled || rule.pattern.isEmpty) continue;
-      final inScope = switch (rule.scopeType) {
+    return _purifyWith(content, (rule) {
+      return switch (rule.scopeType) {
         'source' =>
           sourceName.isNotEmpty && rule.scopeValue == sourceName,
         'book' => bookName.isNotEmpty && rule.scopeValue == bookName,
         _ => true,
       };
-      if (!inScope) continue;
+    });
+  }
+
+  String _purifyWith(String content, bool Function(PurifyRule) inScope) {
+    var result = content;
+    // 正文异常巨大时不跑净化正则：回溯型正则在 MB 级文本上
+    // 足以把主线程钉死（ANR 后被系统杀 = 闪退）。
+    if (result.length > 2 * 1024 * 1024) return result;
+    for (final rule in purifyRules) {
+      if (!rule.enabled || rule.pattern.isEmpty) continue;
+      if (!inScope(rule)) continue;
+      if (rule.pattern.length > 4000 || isRiskyRegex(rule.pattern)) {
+        continue;
+      }
       RegExp regex;
       try {
         regex = RegExp(rule.pattern, multiLine: true);
@@ -797,8 +1047,182 @@ class NovelStore extends ChangeNotifier {
       result = result.replaceAllMapped(regex, (match) {
         return _expandReplacement(rule.replacement, match);
       });
+      if (result.length > 4 * 1024 * 1024) break;
     }
     return result;
+  }
+
+  /// 灾难性回溯正则的保守识别（引擎与净化共用）。
+  /// Dart RegExp 是回溯引擎且同步执行、无超时：`(a+)+$` 这类
+  /// 嵌套量词在长文本上是指数级，跑起来只能等系统杀进程。
+  /// 识别三类高危形态，命中则调用方跳过该规则（宁可少替换
+  /// 一条，也不能整章卡死）：
+  /// 1. 量词修饰的分组，组内又含量词（`(\s*)+`、`(a+)*`）；
+  /// 2. 量词修饰的分组，组内交替分支首原子相同（`(a|aa)+`）；
+  /// 3. 三个以上贪婪 `.*`/`.+` 串联（多项式回溯）。
+  /// 扫描跳过转义与字符类，避免误判 `[(+)]+` 之类字面量。
+  static bool isRiskyRegex(String pattern) {
+    var greedyDots = 0;
+    var prevWasGreedyDot = false;
+    // 分组栈：每层记录组内是否出现量词、交替分支首原子集合、
+    // 交替首原子是否重复（重复只在组被量词修饰时才爆炸，
+    // 如 (a|aa)+；(foo|bar|baz) 无量词是安全的）。
+    final groupHasQuantifier = <bool>[];
+    final groupAltHeads = <Set<String>>[];
+    final groupAltDup = <bool>[];
+    var i = 0;
+    String? lastAtomHead;
+    while (i < pattern.length) {
+      final char = pattern[i];
+      if (char == r'\') {
+        lastAtomHead = pattern.substring(i, i + 2 > pattern.length ? pattern.length : i + 2);
+        prevWasGreedyDot = false;
+        i += 2;
+        continue;
+      }
+      if (char == '[') {
+        // 字符类整体是一个原子，跳到闭合 ]（处理 []...] 与 [^]...]）。
+        var j = i + 1;
+        if (j < pattern.length && pattern[j] == '^') j++;
+        if (j < pattern.length && pattern[j] == ']') j++;
+        while (j < pattern.length && pattern[j] != ']') {
+          if (pattern[j] == r'\') j++;
+          j++;
+        }
+        lastAtomHead = '[';
+        prevWasGreedyDot = false;
+        i = j + 1;
+        continue;
+      }
+      if (char == '(') {
+        groupHasQuantifier.add(false);
+        groupAltHeads.add(<String>{});
+        groupAltDup.add(false);
+        lastAtomHead = null;
+        i++;
+        // (?: (?= (?! (?<= (?<! (?<name> 前缀不算组内容；
+        // (?i) 内联标志是自闭合的，要把刚压栈的组弹掉。
+        if (i < pattern.length && pattern[i] == '?') {
+          var j = i + 1;
+          while (j < pattern.length &&
+              RegExp(r'[a-zA-Z-]').hasMatch(pattern[j])) {
+            j++;
+          }
+          if (j < pattern.length && pattern[j] == ')') {
+            groupHasQuantifier.removeLast();
+            groupAltHeads.removeLast();
+            groupAltDup.removeLast();
+            i = j + 1;
+            continue;
+          }
+          i++;
+          while (i < pattern.length &&
+              !':=!<'.contains(pattern[i]) &&
+              pattern[i] != '>') {
+            i++;
+          }
+          if (i < pattern.length) i++;
+        }
+        continue;
+      }
+      if (char == ')') {
+        final hadQuantifier =
+            groupHasQuantifier.isEmpty ? false : groupHasQuantifier.removeLast();
+        if (groupAltHeads.isNotEmpty) groupAltHeads.removeLast();
+        final altDup =
+            groupAltDup.isEmpty ? false : groupAltDup.removeLast();
+        // 组后紧跟量词？
+        var j = i + 1;
+        var quantified = false;
+        if (j < pattern.length &&
+            (pattern[j] == '+' || pattern[j] == '*' || pattern[j] == '?')) {
+          quantified = pattern[j] != '?';
+          j++;
+        } else if (j < pattern.length && pattern[j] == '{') {
+          final close = pattern.indexOf('}', j);
+          if (close > j &&
+              RegExp(r'^\{\d+(,\d*)?\}$')
+                  .hasMatch(pattern.substring(j, close + 1))) {
+            quantified = true;
+            j = close + 1;
+          }
+        }
+        if (quantified && hadQuantifier) return true;
+        if (quantified && altDup) return true;
+        if (quantified && groupHasQuantifier.isNotEmpty) {
+          groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+        }
+        lastAtomHead = '(';
+        i++;
+        continue;
+      }
+      if (char == '|' && groupAltHeads.isNotEmpty) {
+        // 记录本分支首原子：分支首原子在 '|' 前无法回看，改在
+        // 分支开始时记录（见下方 lastAtomHead 为 null 的处理）。
+        i++;
+        lastAtomHead = null;
+        continue;
+      }
+      if (char == '+' || char == '*' || char == '{') {
+        if (groupHasQuantifier.isNotEmpty) {
+          groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+        }
+        final isGreedyDot = (char == '+' || char == '*') &&
+            lastAtomHead == '.' &&
+            (i + 1 >= pattern.length || pattern[i + 1] != '?');
+        if (isGreedyDot) {
+          // 只计相邻串联的 .*.*.*：中间隔着字面量锚点的
+          // .*第(.*)章.* 是常见合法写法，不算高危。
+          greedyDots = prevWasGreedyDot ? greedyDots + 1 : 1;
+          if (greedyDots >= 3) return true;
+          prevWasGreedyDot = true;
+        } else if (char != '{') {
+          prevWasGreedyDot = false;
+        }
+        i++;
+        continue;
+      }
+      if (char != '.' ) prevWasGreedyDot = false;
+      if (lastAtomHead == null && groupAltHeads.isNotEmpty) {
+        final heads = groupAltHeads[groupAltHeads.length - 1];
+        if (heads.contains(char)) {
+          groupAltDup[groupAltDup.length - 1] = true;
+        } else {
+          heads.add(char);
+        }
+      }
+      lastAtomHead = char;
+      i++;
+    }
+    return false;
+  }
+
+  /// JSON 文本嵌套深度是否超限（字符串内的括号不计）。
+  /// jsonDecode 对深嵌套（[[[[...]]]]）递归解析会爆栈闪退，
+  /// 解码前先扫一遍深度，超限按坏数据处理。
+  static bool jsonNestingTooDeep(String text, [int maxDepth = 256]) {
+    var depth = 0;
+    var inString = false;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (inString) {
+        if (char == r'\') {
+          i++;
+        } else if (char == '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (char == '"') {
+        inString = true;
+      } else if (char == '{' || char == '[') {
+        depth++;
+        if (depth > maxDepth) return true;
+      } else if (char == '}' || char == ']') {
+        if (depth > 0) depth--;
+      }
+    }
+    return false;
   }
 
   static String _expandReplacement(String replacement, Match match) {
@@ -843,6 +1267,12 @@ class NovelStore extends ChangeNotifier {
 
   /// 容忍前后杂质地提取 JSON：先整段解，失败再截取首个 {/[ 到末个 }/]。
   static Object? _extractJson(String text) {
+    if (text.length > _maxStoreBytes) {
+      throw const FormatException('JSON 文本过大');
+    }
+    if (jsonNestingTooDeep(text)) {
+      throw const FormatException('JSON 嵌套过深');
+    }
     final trimmed = text.trim();
     try {
       return jsonDecode(trimmed);

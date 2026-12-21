@@ -27,8 +27,12 @@ String decodeTxtBytes(List<int> bytes) {
   try {
     return utf8.decode(bytes);
   } catch (_) {}
-  // 容错 GBK：坏字节只丢一字，不整本降级 latin1 乱码。
-  return GbkCodec(allowMalformed: true).decode(bytes);
+  try {
+    // 容错 GBK：坏字节只丢一字，不整本降级 latin1 乱码。
+    return GbkCodec(allowMalformed: true).decode(bytes);
+  } catch (_) {
+    return latin1.decode(bytes, allowInvalid: true);
+  }
 }
 
 String _decodeUtf16(List<int> bytes, {required bool littleEndian}) {
@@ -51,11 +55,22 @@ final RegExp _chapterTitle = RegExp(
   caseSensitive: false,
 );
 
+/// 本地书体积上限：超限直接报可读错误，避免整本读入+多次拷贝 OOM 闪退。
+const int maxTxtBytes = 48 * 1024 * 1024;
+const int maxEpubBytes = 128 * 1024 * 1024;
+
+/// 单章正文上限（字）：超长章再切分，免得阅读器整章建控件/排版爆内存。
+const int _maxChapterChars = 60000;
+
 /// 解析 TXT 为章节列表。识别不到章节标题时按长度切分（约每 8000 字一章）。
 List<NovelLocalChapter> parseTxt(List<int> bytes) {
-  final text = decodeTxtBytes(bytes)
-      .replaceAll('\r\n', '\n')
-      .replaceAll('\r', '\n');
+  if (bytes.length > maxTxtBytes) {
+    throw const FormatException('TXT 文件过大（超过 48MB），无法打开');
+  }
+  var text = decodeTxtBytes(bytes);
+  if (text.contains('\r')) {
+    text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  }
   final lines = text.split('\n');
   final chapters = <NovelLocalChapter>[];
   var title = '';
@@ -85,7 +100,7 @@ List<NovelLocalChapter> parseTxt(List<int> bytes) {
 
   final meaningful =
       chapters.where((chapter) => chapter.content.isNotEmpty).toList();
-  if (meaningful.length >= 2) return meaningful;
+  if (meaningful.length >= 2) return _splitOversized(meaningful);
 
   // 无章节结构：按段落累积长度切分。
   final whole = text.trim();
@@ -121,6 +136,9 @@ List<NovelLocalChapter> parseTxt(List<int> bytes) {
 /// 解析 EPUB：复用现有 EpubBook.parse，段落拼成正文。
 /// 返回 (书名, 章节列表)。
 (String, List<NovelLocalChapter>) parseEpub(List<int> bytes) {
+  if (bytes.length > maxEpubBytes) {
+    throw const FormatException('EPUB 文件过大（超过 128MB），无法打开');
+  }
   final book = EpubBook.parse(bytes);
   final chapters = [
     for (final chapter in book.chapters)
@@ -130,4 +148,38 @@ List<NovelLocalChapter> parseTxt(List<int> bytes) {
       ),
   ];
   return (book.title, chapters);
+}
+
+/// 把超长章节按段落边界切成多章（标题加「（续N）」），
+/// 避免单章几十万字让阅读器整章排版/听书分句爆内存。
+List<NovelLocalChapter> _splitOversized(List<NovelLocalChapter> chapters) {
+  if (chapters.every((c) => c.content.length <= _maxChapterChars)) {
+    return chapters;
+  }
+  final result = <NovelLocalChapter>[];
+  for (final chapter in chapters) {
+    final content = chapter.content;
+    if (content.length <= _maxChapterChars) {
+      result.add(chapter);
+      continue;
+    }
+    var start = 0;
+    var part = 1;
+    while (start < content.length) {
+      var end = start + _maxChapterChars;
+      if (end >= content.length) {
+        end = content.length;
+      } else {
+        final boundary = content.lastIndexOf('\n', end);
+        if (boundary > start + _maxChapterChars ~/ 2) end = boundary;
+      }
+      result.add(NovelLocalChapter(
+        title: part == 1 ? chapter.title : '${chapter.title}（续$part）',
+        content: content.substring(start, end).trim(),
+      ));
+      start = end;
+      part++;
+    }
+  }
+  return result;
 }

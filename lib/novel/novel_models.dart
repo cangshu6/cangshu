@@ -6,13 +6,40 @@ import 'dart:convert';
 String _s(Object? v) => v == null ? '' : '$v';
 
 int _i(Object? v, [int fallback = 0]) {
-  if (v is num) return v.toInt();
+  if (v is num) {
+    if (v is double && !v.isFinite) return fallback;
+    // 超出安全整数范围的值钳制，避免平台差异（JS 编译会溢出）。
+    final n = v.toDouble();
+    if (n > 9007199254740991) return 9007199254740991;
+    if (n < -9007199254740991) return -9007199254740991;
+    return v.toInt();
+  }
   return int.tryParse('${v ?? ''}'.trim()) ?? fallback;
 }
 
 double _d(Object? v, [double fallback = 0]) {
-  if (v is num) return v.toDouble();
-  return double.tryParse('${v ?? ''}'.trim()) ?? fallback;
+  if (v is num) {
+    final n = v.toDouble();
+    return n.isFinite ? n : fallback;
+  }
+  final parsed = double.tryParse('${v ?? ''}'.trim());
+  return parsed != null && parsed.isFinite ? parsed : fallback;
+}
+
+/// 章节下标钳制：损坏数据里的负数/天文数字不能进阅读器下标运算。
+int _chapterIndex(Object? v) {
+  final n = _i(v);
+  if (n < 0) return 0;
+  if (n > 1000000) return 1000000;
+  return n;
+}
+
+/// 章内偏移钳制到 0~1，非有限数回 0。
+double _offset(Object? v) {
+  final n = _d(v);
+  if (n < 0) return 0;
+  if (n > 1) return 1;
+  return n;
 }
 
 bool _b(Object? v, [bool fallback = false]) {
@@ -35,20 +62,49 @@ Map<String, String> _ruleMap(Object? v) {
     final out = <String, String>{};
     v.forEach((key, value) {
       if (value == null) return;
-      out['$key'] = value is String ? value : jsonEncode(value);
+      if (value is String) {
+        out['$key'] = value;
+        return;
+      }
+      try {
+        out['$key'] = jsonEncode(value);
+      } catch (_) {
+        // 深嵌套/不可编码值：丢弃该键，不让一条坏规则拖垮整源导入。
+      }
     });
     return out;
   }
-  return {'_raw': jsonEncode(v)};
+  try {
+    return {'_raw': jsonEncode(v)};
+  } catch (_) {
+    return <String, String>{};
+  }
 }
 
 Map<String, String> _stringMap(Object? v) {
   if (v is! Map) return <String, String>{};
   final out = <String, String>{};
   v.forEach((key, value) {
-    if (value != null) out['$key'] = '$value';
+    if (value == null) return;
+    if (value is String) {
+      out['$key'] = value;
+    } else if (value is Map || value is List) {
+      try {
+        out['$key'] = jsonEncode(value);
+      } catch (_) {}
+    } else {
+      out['$key'] = '$value';
+    }
   });
   return out;
+}
+
+/// raw 原始 JSON 安全拷贝：键强制转 String。
+/// 旧写法 `(map).cast<String, dynamic>()` 是惰性强转，键非字符串时
+/// 要到导出/写盘 jsonEncode 才抛错，且离出错点很远。
+Map<String, dynamic> _rawMap(Object? v) {
+  if (v is! Map) return <String, dynamic>{};
+  return {for (final entry in v.entries) '${entry.key}': entry.value};
 }
 
 /// 由书源 url 生成稳定 id（FNV-1a 64 位十六进制）。
@@ -154,7 +210,7 @@ class BookSource {
       ruleBookInfo: _ruleMap(json['ruleBookInfo']),
       ruleToc: _ruleMap(json['ruleToc']),
       ruleContent: _ruleMap(json['ruleContent']),
-      raw: Map<String, dynamic>.from(json),
+      raw: _rawMap(json),
       origin: origin,
       importedAt: now,
       updatedAt: now,
@@ -207,9 +263,7 @@ class BookSource {
       ruleBookInfo: _stringMap(json['ruleBookInfo']),
       ruleToc: _stringMap(json['ruleToc']),
       ruleContent: _stringMap(json['ruleContent']),
-      raw: json['raw'] is Map
-          ? (json['raw'] as Map).cast<String, dynamic>()
-          : <String, dynamic>{},
+      raw: _rawMap(json['raw']),
       origin: _s(json['origin']).isEmpty ? '文件导入' : _s(json['origin']),
       importedAt: _i(json['importedAt']),
       updatedAt: _i(json['updatedAt']),
@@ -457,10 +511,10 @@ class NovelBook {
       group: group.isEmpty ? '未分组' : group,
       localPath: localPath,
       localType: _s(json['localType']),
-      chapterIndex: _i(json['chapterIndex']),
-      chapterOffset: _d(json['chapterOffset']).clamp(0.0, 1.0).toDouble(),
+      chapterIndex: _chapterIndex(json['chapterIndex']),
+      chapterOffset: _offset(json['chapterOffset']),
       lastReadTitle: _s(json['lastReadTitle']),
-      knownChapterCount: _i(json['knownChapterCount']),
+      knownChapterCount: _chapterIndex(json['knownChapterCount']),
       hasUpdate: _b(json['hasUpdate']),
       addedAt: _i(json['addedAt']),
       updatedAt: _i(json['updatedAt']),
@@ -503,8 +557,11 @@ class NovelBook {
       group: group ?? this.group,
       localPath: localPath,
       localType: localType,
-      chapterIndex: chapterIndex ?? this.chapterIndex,
-      chapterOffset: chapterOffset ?? this.chapterOffset,
+      chapterIndex: chapterIndex == null
+          ? this.chapterIndex
+          : _chapterIndex(chapterIndex),
+      chapterOffset:
+          chapterOffset == null ? this.chapterOffset : _offset(chapterOffset),
       lastReadTitle: lastReadTitle ?? this.lastReadTitle,
       knownChapterCount: knownChapterCount ?? this.knownChapterCount,
       hasUpdate: hasUpdate ?? this.hasUpdate,
@@ -650,9 +707,9 @@ class NovelBookmark {
         id: _s(json['id']),
         bookId: _s(json['bookId']),
         bookName: _s(json['bookName']),
-        chapterIndex: _i(json['chapterIndex']),
+        chapterIndex: _chapterIndex(json['chapterIndex']),
         chapterTitle: _s(json['chapterTitle']),
-        offset: _d(json['offset']).clamp(0.0, 1.0).toDouble(),
+        offset: _offset(json['offset']),
         note: _s(json['note']),
         excerpt: _s(json['excerpt']),
         createdAt: _i(json['createdAt']),

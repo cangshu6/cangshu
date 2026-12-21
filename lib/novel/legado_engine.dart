@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:fast_gbk/fast_gbk.dart';
@@ -75,6 +76,11 @@ class _Ctx {
   /// java.getString 的求值对象（当前内容）。
   dynamic currentContent;
 
+  /// 规则求值递归深度：{{模板}} 替换结果再求值、##后缀 @规则、
+  /// @put 值规则等都会递归进 _evalItems，恶意/损坏规则可让
+  /// 结果自引用无限递归爆栈，深度封顶后抛可读错误。
+  int evalDepth = 0;
+
   _Ctx fork({String? baseUrl, Map<String, String>? vars}) {
     final next = _Ctx(
       source: source,
@@ -91,6 +97,7 @@ class _Ctx {
     next.getStringCache.addAll(getStringCache);
     next.pendingPuts.addAll(pendingPuts);
     next.currentContent = currentContent;
+    next.evalDepth = evalDepth;
     return next;
   }
 
@@ -115,6 +122,7 @@ class LegadoEngine {
     if (existing != null) return existing;
     final client = HttpClient(context: appSecurityContext);
     client.connectionTimeout = const Duration(seconds: 20);
+    client.idleTimeout = const Duration(seconds: 30);
     client.autoUncompress = true;
     client.userAgent = _defaultUa;
     return _client = client;
@@ -133,6 +141,9 @@ class LegadoEngine {
   }) async {
     var text = spec.trim();
     if (text.isEmpty) throw const FormatException('URL 为空');
+    if (text.length > 4 * 1024 * 1024) {
+      throw const FormatException('URL 规格过长');
+    }
     if (text.startsWith('@js:') || text.startsWith('<js>')) {
       final ctx = _Ctx(
         source: source,
@@ -209,12 +220,16 @@ class LegadoEngine {
     _removeHeader(merged, 'cookie');
     if (cookie.isNotEmpty) merged['Cookie'] = cookie;
 
+    if (body.length > 16 * 1024 * 1024) {
+      throw const FormatException('请求体过大');
+    }
     final request = method == 'POST'
         ? await _http.postUrl(uri).timeout(const Duration(seconds: 20))
         : await _http.getUrl(uri).timeout(const Duration(seconds: 20));
     request.followRedirects = true;
     request.maxRedirects = 5;
     merged.forEach((name, value) {
+      if (name.length > 256 || value.length > 16384) return;
       try {
         request.headers.set(name, value);
       } catch (_) {}
@@ -240,16 +255,50 @@ class LegadoEngine {
       request.contentLength = bytes.length;
       request.add(bytes);
     }
-    final response = await request.close().timeout(
-          const Duration(seconds: 20),
-        );
-    final chunks = <int>[];
+    final HttpClientResponse response;
+    try {
+      response = await request.close().timeout(
+            const Duration(seconds: 20),
+          );
+    } catch (_) {
+      // 超时/失败后 abort，释放连接而不是留着占连接池。
+      try {
+        request.abort();
+      } catch (_) {}
+      rethrow;
+    }
+    // 声明长度就远超上限的响应（误抓视频/压缩包）直接拒，
+    // 不把 20MB 读满再截断解析。
+    if (response.contentLength > 64 * 1024 * 1024) {
+      try {
+        request.abort();
+      } catch (_) {}
+      throw const FormatException('响应过大（超过 64MB）');
+    }
+    // BytesBuilder 存字节：旧写法 List<int>.addAll 存 20MB
+    // 响应约占 160MB 内存，是大目录/大正文页 OOM 闪退主因。
+    final builder = BytesBuilder(copy: false);
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
     await for (final chunk in response.timeout(
       const Duration(seconds: 20),
     )) {
-      chunks.addAll(chunk);
-      if (chunks.length > 20 * 1024 * 1024) break;
+      builder.add(chunk);
+      if (builder.length > 20 * 1024 * 1024) {
+        try {
+          request.abort();
+        } catch (_) {}
+        break;
+      }
+      // 慢滴漏防护：每块都在 20s 内到达但永不结束时，
+      // 总时长到顶即截断用已读部分，不无限挂住。
+      if (DateTime.now().isAfter(deadline)) {
+        try {
+          request.abort();
+        } catch (_) {}
+        break;
+      }
     }
+    final chunks = builder.takeBytes();
     _saveResponseCookies(source, response);
     var finalUrl = url;
     if (response.redirects.isNotEmpty) {
@@ -269,7 +318,7 @@ class LegadoEngine {
 
   Future<Map<String, String>> _sourceHeaders(BookSource source) async {
     final header = source.header.trim();
-    if (header.isEmpty) return const {};
+    if (header.isEmpty || header.length > 256 * 1024) return const {};
     final cacheKey = '${source.id}|${source.updatedAt}';
     final cached = _headerCache[cacheKey];
     if (cached != null) return cached;
@@ -286,6 +335,7 @@ class LegadoEngine {
     if (parsed is Map) {
       parsed.forEach((k, v) => out['$k'] = '$v');
     }
+    if (_headerCache.length >= 128) _headerCache.clear();
     _headerCache[cacheKey] = out;
     return out;
   }
@@ -510,8 +560,12 @@ class LegadoEngine {
       encoded = lower.indexOf(',%7b', encoded + 1);
     }
     candidates.sort();
-    // 从最后一个候选往前试，options 在末尾的概率最高。
-    for (final candidate in candidates.reversed) {
+    // 从最后一个候选往前试，options 在末尾的概率最高；
+    // 最多试 16 个，避免恶意 spec 里塞大量 ,{ 造成 O(n^2) 解析。
+    final tried = candidates.length > 16
+        ? candidates.sublist(candidates.length - 16)
+        : candidates;
+    for (final candidate in tried.reversed) {
       var tail = spec.substring(candidate + 1).trim();
       if (tail.toLowerCase().startsWith('%7b')) {
         try {
@@ -520,6 +574,7 @@ class LegadoEngine {
           continue;
         }
       }
+      if (tail.length > 256 * 1024) continue;
       if (!tail.startsWith('{') || !tail.endsWith('}')) continue;
       final parsed = _looseJson(tail);
       if (parsed is Map &&
@@ -542,6 +597,7 @@ class LegadoEngine {
     bool forUrl = true,
     String charset = '',
   }) {
+    if (text.length > 2 * 1024 * 1024) return text;
     var result = text.replaceAllMapped(
       RegExp(r'<([^<>]+,[^<>]+)>'),
       (match) {
@@ -580,6 +636,7 @@ class LegadoEngine {
 
   /// 简单整数四则表达式（只含 page 与数字、+-*/()），调度场算法。
   static int? _evalPageExpr(String expr, int page) {
+    if (expr.length > 200) return null;
     final substituted = expr.replaceAll('page', '$page');
     if (!RegExp(r'^[\d\s+\-*/()]+$').hasMatch(substituted)) return null;
     // 分词：一元负号转成 0-x。
@@ -739,6 +796,7 @@ class LegadoEngine {
             (trimmed.startsWith('"') && trimmed.endsWith('"')))) {
       trimmed = trimmed.substring(1, trimmed.length - 1).trim();
     }
+    if (trimmed.length > 262144) return '';
     // 多行结果（模板字符串带换行等）逐行试，取首个合法行。
     if (trimmed.contains('\n')) {
       for (final line in trimmed.split('\n')) {
@@ -803,12 +861,20 @@ class LegadoEngine {
 
   /// 宽松 JSON：容忍单引号字符串、无引号键、尾逗号。
   static Object? _looseJson(String text) {
+    // 体量/嵌套深度封顶：jsonDecode 深嵌套递归爆栈、超大文本
+    // 整段解析 OOM，都按非 JSON 处理而不是闪退。
+    if (text.length > 24 * 1024 * 1024) return null;
+    if (NovelStore.jsonNestingTooDeep(text)) return null;
     var trimmed = text.trim();
     if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return null;
     // JSONP 包裹：callback({...}); / callback([...])，目录/搜索 API 常见。
-    final jsonp = RegExp(r'^[\w$.]+\s*\(([\s\S]*)\)\s*;?$')
-        .firstMatch(trimmed);
+    // 只在开头 128 字内出现 '(' 时才跑贪婪正则，避免大文本回溯。
+    final parenAt = trimmed.indexOf('(');
+    final jsonp = parenAt > 0 && parenAt < 128
+        ? RegExp(r'^[\w$.]+\s*\(([\s\S]*)\)\s*;?$')
+            .firstMatch(trimmed)
+        : null;
     if (jsonp != null &&
         (trimmed.contains('{') || trimmed.contains('['))) {
       trimmed = jsonp.group(1)!.trim();
@@ -822,6 +888,9 @@ class LegadoEngine {
       return null;
     }
   }
+
+  static final RegExp _identStartRe = RegExp(r'[A-Za-z_$]');
+  static final RegExp _identCharRe = RegExp(r'[\w$]');
 
   static String _loosenJson(String text) {
     final buffer = StringBuffer();
@@ -873,9 +942,9 @@ class LegadoEngine {
           buffer.write('"');
           i++;
         }
-      } else if (RegExp(r'[A-Za-z_$]').hasMatch(char)) {
+      } else if (_identStartRe.hasMatch(char)) {
         final start = i;
-        while (i < text.length && RegExp(r'[\w$]').hasMatch(text[i])) {
+        while (i < text.length && _identCharRe.hasMatch(text[i])) {
           i++;
         }
         final word = text.substring(start, i);
@@ -1020,6 +1089,9 @@ class LegadoEngine {
   static List<dynamic> _flattenListItems(List<dynamic> items) {
     final out = <dynamic>[];
     void add(dynamic item, int depth) {
+      // 广度封顶：目录/书单结果异常巨大时逐项跑字段规则会卡死，
+      // 5 万项已远超真实章节数。
+      if (out.length >= 50000) return;
       if (depth > 4) {
         out.add(item);
         return;
@@ -1074,6 +1146,14 @@ class LegadoEngine {
   }
 
   Future<void> _fulfill(_JsNeed need, _Ctx ctx) async {
+    if (need.payload.length > 1024 * 1024) {
+      throw const FormatException('JS 异步数据请求过大');
+    }
+    // 缓存条数封顶：每轮重跑 JS 都把全部缓存注入 shim，
+    // 无上限增长会让脚本体积与内存一起爆。
+    if (ctx.ajaxCache.length > 64) ctx.ajaxCache.clear();
+    if (ctx.getStringCache.length > 256) ctx.getStringCache.clear();
+    if (ctx.md5Cache.length > 256) ctx.md5Cache.clear();
     switch (need.kind) {
       case 'AJAX':
         final fetched = await _fetchSpec(
@@ -1236,13 +1316,35 @@ class LegadoEngine {
       return item.text;
     }
     if (item is dom.Document) return item.documentElement?.outerHtml ?? '';
-    if (item is Map || item is List) return jsonEncode(item);
+    if (item is Map || item is List) {
+      try {
+        return jsonEncode(item);
+      } catch (_) {
+        return '';
+      }
+    }
     return '$item';
   }
 
   // ================= 规则引擎（同步核心） =================
 
   List<dynamic> _evalItems(String rule, dynamic content, _Ctx ctx) {
+    if (rule.length > 2 * 1024 * 1024) {
+      throw const FormatException('规则过长');
+    }
+    if (ctx.evalDepth >= 48) {
+      throw const FormatException('规则嵌套过深（模板/后缀自引用？）');
+    }
+    ctx.evalDepth++;
+    try {
+      final items = _evalItemsInner(rule, content, ctx);
+      return items.length > 50000 ? items.sublist(0, 50000) : items;
+    } finally {
+      ctx.evalDepth--;
+    }
+  }
+
+  List<dynamic> _evalItemsInner(String rule, dynamic content, _Ctx ctx) {
     var text = rule.trim();
     if (text.isEmpty) return const [];
     ctx.currentContent = content;
@@ -1298,7 +1400,9 @@ class LegadoEngine {
 
   String _extractPut(String rule, dynamic content, _Ctx ctx) {
     var text = rule;
+    var guard = 0;
     while (true) {
+      if (++guard > 64) return text;
       final start = text.indexOf('@put:');
       if (start < 0) return text;
       final braceStart = text.indexOf('{', start);
@@ -1409,7 +1513,7 @@ class LegadoEngine {
             ? ''
             : values.length == 1
                 ? _jsInput(values.first, ctx)
-                : [for (final v in values) _itemToString(v, ctx)];
+                : [for (final v in values.take(10000)) _itemToString(v, ctx)];
       }
       final output = _runJs(jsSegment.$3, input, ctx);
       if (after.isEmpty) {
@@ -1496,10 +1600,14 @@ class LegadoEngine {
       // JSON 内容上的裸字段路径，如 data.chapters[*] / name。
       // 内容是 JSON 字符串（详情/目录接口原文）时同样适用，
       // 不然会误走 CSS 选择器匹配 0 项。
-      final isJsonContent = content is Map ||
-          content is List ||
-          (content is String && _looseJson(content) is Map) ||
-          (content is String && _looseJson(content) is List);
+      var isJsonContent = content is Map || content is List;
+      if (!isJsonContent && content is String) {
+        final head = content.trimLeft();
+        if (head.startsWith('{') || head.startsWith('[')) {
+          final parsed = _looseJson(content);
+          isJsonContent = parsed is Map || parsed is List;
+        }
+      }
       if (isJsonContent) {
         final values = _evalJsonPath('\$.$text', content);
         if (values.isNotEmpty) return values;
@@ -1520,7 +1628,12 @@ class LegadoEngine {
   String _replaceJsTemplates(String text, dynamic input, _Ctx ctx) {
     final buffer = StringBuffer();
     var i = 0;
+    var templates = 0;
     while (i < text.length) {
+      if (++templates > 200) {
+        buffer.write(text.substring(i));
+        break;
+      }
       final start = text.indexOf('{{', i);
       if (start < 0) {
         buffer.write(text.substring(i));
@@ -1670,6 +1783,7 @@ class LegadoEngine {
     _Ctx ctx,
   ) {
     var text = suffix.trim();
+    if (values.length > 50000) values = values.sublist(0, 50000);
     if (text.startsWith('@')) {
       // 如 JS 之后跟 @text 之类，按规则对字符串内容再求值。
       return [
@@ -1688,6 +1802,10 @@ class LegadoEngine {
       final pattern = parts[i];
       final replacement = parts[i + 1];
       if (pattern.isEmpty) continue;
+      // 灾难性回溯/超长模式跳过该组替换，不让一条规则卡死整章。
+      if (pattern.length > 4000 || NovelStore.isRiskyRegex(pattern)) {
+        continue;
+      }
       RegExp regex;
       try {
         regex = RegExp(pattern, multiLine: true, dotAll: true);
@@ -1696,7 +1814,10 @@ class LegadoEngine {
       }
       final isLastPair = i + 3 >= parts.length;
       result = [
-        for (final value in result)
+        for (final value in result.take(50000))
+          if (value.length > 8 * 1024 * 1024)
+            value
+          else
           if (replaceFirstOnly && isLastPair)
             value.replaceFirstMapped(
               regex,
@@ -1738,6 +1859,9 @@ class LegadoEngine {
   /// :正则 规则：每个匹配返回 {'$0':整段,'$1':组1,...}，
   /// 字段规则用 $1/$2 取组；单组时也可直接当字符串列表用。
   List<dynamic> _evalRegexRule(String pattern, dynamic content, _Ctx ctx) {
+    if (pattern.length > 4000 || NovelStore.isRiskyRegex(pattern)) {
+      throw const FormatException('正则规则过于复杂，已拒绝执行');
+    }
     final text = _itemToString(content, ctx);
     RegExp regex;
     try {
@@ -1762,8 +1886,33 @@ class LegadoEngine {
     if (content is String || content is num || content is bool) {
       return content;
     }
-    if (content is Map || content is List) return content;
+    if (content is Map || content is List) {
+      return _jsSafeValue(content, ctx, 0);
+    }
     return _itemToString(content, ctx);
+  }
+
+  /// JS 入参净化：元素转 HTML 字符串、Map 键转字符串，
+  /// 深度/广度封顶。init 选出元素表、JSONPath 结果混排时
+  /// 直接 jsonEncode 会抛 JsonUnsupportedObjectError。
+  dynamic _jsSafeValue(dynamic value, _Ctx ctx, int depth) {
+    if (value == null || value is String || value is bool) return value;
+    if (value is num) return value.isFinite ? value : 0;
+    if (depth > 32) return '';
+    if (value is List) {
+      return [
+        for (final item in value.take(10000))
+          _jsSafeValue(item, ctx, depth + 1),
+      ];
+    }
+    if (value is Map) {
+      final out = <String, dynamic>{};
+      for (final entry in value.entries.take(10000)) {
+        out['${entry.key}'] = _jsSafeValue(entry.value, ctx, depth + 1);
+      }
+      return out;
+    }
+    return _itemToString(value, ctx);
   }
 
   // ================= CSS / JSoup 链式规则 =================
@@ -1782,12 +1931,13 @@ class LegadoEngine {
       else
         content,
     ];
-    for (final segment in segments) {
+    for (final segment in segments.take(64)) {
       final next = <dynamic>[];
       for (final item in current) {
         next.addAll(_applySegment(segment, item, ctx));
+        if (next.length >= 50000) break;
       }
-      current = next;
+      current = next.length > 50000 ? next.sublist(0, 50000) : next;
       if (current.isEmpty) break;
     }
     return current;
@@ -1838,7 +1988,7 @@ class LegadoEngine {
     // 索引后缀 [0] [!0] [0:3] [-1] [0,2]（可连写）。
     var selector = segment;
     final indexSpecs = <String>[];
-    while (selector.endsWith(']')) {
+    while (selector.endsWith(']') && indexSpecs.length < 16) {
       final open = selector.lastIndexOf('[');
       if (open < 0) break;
       final inner = selector.substring(open + 1, selector.length - 1);
@@ -1887,7 +2037,7 @@ class LegadoEngine {
     int normalize(int index) => index < 0 ? list.length + index : index;
     if (spec.startsWith('!')) {
       final excluded = <int>{};
-      for (final part in spec.substring(1).split(',')) {
+      for (final part in spec.substring(1).split(',').take(1000)) {
         final value = int.tryParse(part.trim());
         if (value != null) excluded.add(normalize(value));
       }
@@ -1912,13 +2062,14 @@ class LegadoEngine {
           for (var i = start; i < end; i += step) list[i],
         ];
       }
-      final from = bounds[0].trim().isEmpty ? list.length - 1 : start;
+      var from = bounds[0].trim().isEmpty ? list.length - 1 : start;
+      if (from > list.length - 1) from = list.length - 1;
       return [
         for (var i = from; i >= end && i >= 0; i += step) list[i],
       ];
     }
     final out = <dynamic>[];
-    for (final part in spec.split(',')) {
+    for (final part in spec.split(',').take(1000)) {
       final value = int.tryParse(part.trim());
       if (value == null) continue;
       final index = normalize(value);
@@ -1938,8 +2089,10 @@ class LegadoEngine {
             selector.startsWith('tag.') ||
             selector.startsWith('.') ||
             selector.startsWith('#'))) {
-      trailingIndex = int.parse(indexMatch.group(1)!);
-      selector = selector.substring(0, indexMatch.start);
+      trailingIndex = int.tryParse(indexMatch.group(1)!);
+      if (trailingIndex != null) {
+        selector = selector.substring(0, indexMatch.start);
+      }
     }
 
     List<dom.Element> found;
@@ -1949,12 +2102,21 @@ class LegadoEngine {
           .where((element) => _ownText(element).contains(needle))
           .toList();
       // 只留最深层匹配，避免祖先元素一并命中。
+      // 旧写法两两比对是 O(n^2)：大页面 text. 命中上万元素时
+      // 直接卡死。改为标记所有命中元素的祖先，O(n*depth)。
+      final foundSet = found.toSet();
+      final hasMatchedDescendant = <dom.Element>{};
+      for (final element in found) {
+        var parent = element.parent;
+        while (parent != null) {
+          if (foundSet.contains(parent)) {
+            hasMatchedDescendant.add(parent);
+          }
+          parent = parent.parent;
+        }
+      }
       found = found
-          .where((element) => !found.any(
-                (other) =>
-                    !identical(other, element) &&
-                    _isDescendant(other, element),
-              ))
+          .where((element) => !hasMatchedDescendant.contains(element))
           .toList();
     } else {
       final css = _toCss(selector);
@@ -1998,10 +2160,14 @@ class LegadoEngine {
   /// html 包不支持 JSoup 的 :has/:not/:contains 等伪类，手动拆解：
   /// 先用去掉伪类的基础选择器查，再按伪类条件过滤。
   /// 支持 .book_last dd:has(a[href^="/"]) 这类写法（可连写多个伪类）。
-  List<dom.Element> _queryCssInner(dom.Node root, String css) {
+  List<dom.Element> _queryCssInner(dom.Node root, String css,
+      [int depth = 0]) {
+    if (depth > 16 || css.length > 4000) {
+      throw FormatException('选择器不支持：$css');
+    }
     final pseudos = <(String, String)>[];
     var base = css;
-    while (true) {
+    while (pseudos.length < 32) {
       final match = RegExp(r':(has|not|containsOwn|contains|matches)\(')
           .firstMatch(base);
       if (match == null) break;
@@ -2017,9 +2183,10 @@ class LegadoEngine {
     if (pseudos.isEmpty && _topLevelComma(css) >= 0) {
       final seen = <dom.Element>{};
       final out = <dom.Element>[];
-      for (final part in _splitSelectorGroups(css)) {
-        for (final element in _queryCssInner(root, part)) {
+      for (final part in _splitSelectorGroups(css).take(64)) {
+        for (final element in _queryCssInner(root, part, depth + 1)) {
           if (seen.add(element)) out.add(element);
+          if (out.length >= 50000) return out;
         }
       }
       return out;
@@ -2031,10 +2198,10 @@ class LegadoEngine {
     ];
     for (final (name, arg) in pseudos) {
       results = results
-          .where((element) => _matchesPseudo(element, name, arg))
+          .where((element) => _matchesPseudo(element, name, arg, depth))
           .toList();
     }
-    return results;
+    return results.length > 50000 ? results.sublist(0, 50000) : results;
   }
 
   static int _matchingParen(String text, int open) {
@@ -2106,17 +2273,18 @@ class LegadoEngine {
     return parts.where((part) => part.isNotEmpty).toList();
   }
 
-  bool _matchesPseudo(dom.Element element, String name, String arg) {
+  bool _matchesPseudo(dom.Element element, String name, String arg,
+      [int depth = 0]) {
     switch (name) {
       case 'has':
-        return _hasDescendant(element, arg);
+        return _hasDescendant(element, arg, depth);
       case 'not':
         // :not(简单选择器)：自身不匹配；含组合符时按后代不存在处理。
         if (RegExp(r'[\s>+~]').hasMatch(arg.trim())) {
-          return !_hasDescendant(element, arg);
+          return !_hasDescendant(element, arg, depth);
         }
         return !_selfMatches(element, arg.trim()) &&
-            _queryCssInner(element, arg.trim())
+            _queryCssInner(element, arg.trim(), depth + 1)
                 .where((found) => identical(found, element))
                 .isEmpty;
       case 'contains':
@@ -2124,8 +2292,14 @@ class LegadoEngine {
       case 'containsOwn':
         return _ownText(element).contains(_unquote(arg));
       case 'matches':
+        final pattern = _unquote(arg);
+        if (pattern.length > 4000 || NovelStore.isRiskyRegex(pattern)) {
+          return false;
+        }
         try {
-          return RegExp(_unquote(arg)).hasMatch(element.text);
+          final text = element.text;
+          return RegExp(pattern)
+              .hasMatch(text.length > 262144 ? text.substring(0, 262144) : text);
         } catch (_) {
           return false;
         }
@@ -2135,7 +2309,7 @@ class LegadoEngine {
   }
 
   /// :has(相对选择器)：> 子元素 / + 相邻兄弟 / ~ 后续兄弟 / 默认后代。
-  bool _hasDescendant(dom.Element element, String arg) {
+  bool _hasDescendant(dom.Element element, String arg, [int depth = 0]) {
     var selector = arg.trim();
     if (selector.isEmpty) return false;
     if (selector.startsWith('>')) {
@@ -2143,7 +2317,7 @@ class LegadoEngine {
       return element.children.any(
         (child) =>
             _selfMatches(child, selector) ||
-            _queryCssInner(child, selector)
+            _queryCssInner(child, selector, depth + 1)
                 .any((found) => identical(found, child)),
       );
     }
@@ -2160,7 +2334,7 @@ class LegadoEngine {
           : siblings.skip(index + 1);
       return candidates.any((sibling) => _selfMatches(sibling, selector));
     }
-    return _queryCssInner(element, selector)
+    return _queryCssInner(element, selector, depth + 1)
         .any((found) => !identical(found, element));
   }
 
@@ -2238,15 +2412,6 @@ class LegadoEngine {
     };
   }
 
-  static bool _isDescendant(dom.Element node, dom.Element ancestor) {
-    var current = node.parent;
-    while (current != null) {
-      if (identical(current, ancestor)) return true;
-      current = current.parent;
-    }
-    return false;
-  }
-
   List<dom.Element> _allElements(dynamic item) {
     final root = _asNode(item);
     if (root == null) return const [];
@@ -2254,9 +2419,88 @@ class LegadoEngine {
   }
 
   static List<dom.Element> _queryAll(dom.Node root, String css) {
-    if (root is dom.Element) return root.querySelectorAll(css);
-    if (root is dom.Document) return root.querySelectorAll(css);
-    return const [];
+    final List<dom.Element> all;
+    if (root is dom.Element) {
+      all = root.querySelectorAll(css);
+    } else if (root is dom.Document) {
+      all = root.querySelectorAll(css);
+    } else {
+      return const [];
+    }
+    return all.length > 50000 ? all.sublist(0, 50000) : all;
+  }
+
+  /// HTML 标签嵌套深度粗估（跳过注释/脚本样式粗略处理）：
+  /// 数万层嵌套 div 的页面，html 包的 text/outerHtml 递归
+  /// 序列化会爆栈；深度异常直接按无内容处理而不是闪退。
+  static bool _htmlTooDeep(String html) {
+    const voidTags = {
+      'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+      'link', 'meta', 'param', 'source', 'track', 'wbr',
+    };
+    // HTML 隐含关闭：<p>段1<p>段2、<li>项1<li>项2 不写闭合标签
+    // 是小说站常态，只数开标签会把长章节误判成深嵌套。
+    // 用标签栈模拟自动关闭再量深度。
+    const autoClose = <String, Set<String>>{
+      'li': {'li', 'p'},
+      'dt': {'dt', 'dd', 'p'},
+      'dd': {'dt', 'dd', 'p'},
+      'tr': {'tr', 'td', 'th'},
+      'td': {'td', 'th'},
+      'th': {'td', 'th'},
+      'option': {'option'},
+      'p': {'p'},
+    };
+    const blockTags = {
+      'address', 'article', 'aside', 'blockquote', 'div', 'dl',
+      'fieldset', 'figure', 'footer', 'form', 'h1', 'h2', 'h3',
+      'h4', 'h5', 'h6', 'header', 'hr', 'main', 'nav', 'ol',
+      'pre', 'section', 'table', 'ul',
+    };
+    final stack = <String>[];
+    var i = 0;
+    while (i < html.length) {
+      final lt = html.indexOf('<', i);
+      if (lt < 0) break;
+      final gt = html.indexOf('>', lt + 1);
+      if (gt < 0) break;
+      // 单个标签超长（巨型属性）跳过计数，避免把文本里的 < 当标签。
+      if (gt - lt > 8192) {
+        i = lt + 1;
+        continue;
+      }
+      final inside = html.substring(lt + 1, gt).trim();
+      i = gt + 1;
+      if (inside.isEmpty || inside.startsWith('!') || inside.startsWith('?')) {
+        continue;
+      }
+      if (inside.startsWith('/')) {
+        final name =
+            inside.substring(1).trim().split(RegExp(r'\s')).first.toLowerCase();
+        // 只在栈顶附近找闭合对应，避免深栈下逐标签 O(depth) 扫描。
+        var at = -1;
+        final floor = stack.length > 128 ? stack.length - 128 : 0;
+        for (var k = stack.length - 1; k >= floor; k--) {
+          if (stack[k] == name) {
+            at = k;
+            break;
+          }
+        }
+        if (at >= 0) stack.length = at;
+        continue;
+      }
+      if (inside.endsWith('/')) continue;
+      final name = inside.split(RegExp(r'\s')).first.toLowerCase();
+      if (voidTags.contains(name)) continue;
+      final closes = autoClose[name] ??
+          (blockTags.contains(name) ? const {'p'} : const <String>{});
+      while (stack.isNotEmpty && closes.contains(stack.last)) {
+        stack.removeLast();
+      }
+      stack.add(name);
+      if (stack.length > 3000) return true;
+    }
+    return false;
   }
 
   /// 内容归一为 DOM 节点：Element/Document 原样，
@@ -2265,7 +2509,10 @@ class LegadoEngine {
     if (item is dom.Document) return item;
     if (item is dom.Element) return item;
     if (item is String) {
-      if (item.trim().isEmpty) return null;
+      if (item.trim().isEmpty || item.length > 24 * 1024 * 1024) {
+        return null;
+      }
+      if (_htmlTooDeep(item)) return null;
       return html_parser.parse(item);
     }
     return null;
@@ -2275,6 +2522,9 @@ class LegadoEngine {
     if (item is dom.Element) return item;
     if (item is dom.Document) return item.body ?? item.documentElement;
     if (item is String && item.contains('<')) {
+      if (item.length > 24 * 1024 * 1024 || _htmlTooDeep(item)) {
+        return null;
+      }
       final doc = html_parser.parse(item);
       return doc.body;
     }
@@ -2332,18 +2582,28 @@ class LegadoEngine {
   /// 都能穿过去）；length 对数组/字符串取长度。值是
   /// false/0/空数组也保留，只有缺失/null 才算没取到。
   static List<dynamic> _jsonFieldValues(dynamic node, String name) {
-    if (name == 'length' && node is List) return [node.length];
-    if (name == 'length' && node is String) return [node.length];
-    if (node is Map) {
-      final value = node[name];
-      return value == null ? const [] : [value];
+    // 显式栈迭代代替递归：JSON 嵌套数组深度由站点数据决定，
+    // 递归版在深嵌套时爆栈。保持深度优先的原有顺序。
+    final out = <dynamic>[];
+    final stack = <dynamic>[node];
+    var visited = 0;
+    while (stack.isNotEmpty) {
+      if (out.length >= 50000 || ++visited > 200000) break;
+      final current = stack.removeLast();
+      if (name == 'length' && current is List) {
+        out.add(current.length);
+      } else if (name == 'length' && current is String) {
+        out.add(current.length);
+      } else if (current is Map) {
+        final value = current[name];
+        if (value != null) out.add(value);
+      } else if (current is List) {
+        for (var i = current.length - 1; i >= 0; i--) {
+          stack.add(current[i]);
+        }
+      }
     }
-    if (node is List) {
-      return [
-        for (final element in node) ..._jsonFieldValues(element, name),
-      ];
-    }
-    return const [];
+    return out;
   }
 
   /// $.a.b[0].c / $..name / [*] / ['key'] / [-1] /
@@ -2368,8 +2628,10 @@ class LegadoEngine {
     void note(String label) =>
         segments.add('$label→${_jsonNodeSummary(current)}');
     var i = 1;
+    var steps = 0;
     while (i < text.length) {
-      if (current.isEmpty) break;
+      if (current.isEmpty || ++steps > 256) break;
+      if (current.length > 50000) current = current.sublist(0, 50000);
       if (text.startsWith('..', i)) {
         i += 2;
         if (i < text.length && text[i] == '*') {
@@ -2478,7 +2740,7 @@ class LegadoEngine {
     if (inner.startsWith("'") || inner.startsWith('"')) {
       final names = [
         for (final match
-            in RegExp(r'''["']([^"']*)["']''').allMatches(inner))
+            in RegExp(r'''["']([^"']*)["']''').allMatches(inner).take(64))
           match.group(1)!,
       ];
       return [
@@ -2521,20 +2783,22 @@ class LegadoEngine {
         // 本身也参与，谓词对不上自然落选），深度封顶防爆。
         final expanded = <dynamic>[];
         final seen = <dynamic>{};
-        void collect(dynamic value, int depth) {
-          if (depth > 4) return;
+        // 迭代收集（深度<=4 与原语义一致），广度封顶防整表展开 OOM。
+        final stack = <(dynamic, int)>[(node, 0)];
+        while (stack.isNotEmpty && expanded.length < 50000) {
+          final (value, depth) = stack.removeLast();
+          if (depth > 4) continue;
           final children = value is Map
-              ? value.values
+              ? value.values.toList()
               : value is List
                   ? value
                   : const <dynamic>[];
-          for (final child in children) {
+          for (var i = children.length - 1; i >= 0; i--) {
+            final child = children[i];
             if (seen.add(child)) expanded.add(child);
-            collect(child, depth + 1);
+            stack.add((child, depth + 1));
           }
         }
-
-        collect(node, 0);
         out.addAll([
           for (final candidate in expanded)
             if (_jsonFilterMatches(condition, candidate)) candidate,
@@ -2558,11 +2822,13 @@ class LegadoEngine {
   /// @ 本身，== != > >= < <= =~ !~ contains in nin，
   /// 字面量可为引号串/数字/true/false/null/[列表]，裸
   /// @.field 表示存在且非空。Jayway 常用子集。
-  static bool _jsonFilterMatches(String condition, dynamic candidate) {
-    for (final orPart in _splitFilterTop(condition, '||')) {
+  static bool _jsonFilterMatches(String condition, dynamic candidate,
+      [int depth = 0]) {
+    if (depth > 32 || condition.length > 4000) return false;
+    for (final orPart in _splitFilterTop(condition, '||').take(64)) {
       var ok = true;
-      for (final term in _splitFilterTop(orPart, '&&')) {
-        if (!_jsonFilterTerm(term.trim(), candidate)) {
+      for (final term in _splitFilterTop(orPart, '&&').take(64)) {
+        if (!_jsonFilterTerm(term.trim(), candidate, depth)) {
           ok = false;
           break;
         }
@@ -2600,12 +2866,14 @@ class LegadoEngine {
     return parts;
   }
 
-  static bool _jsonFilterTerm(String term, dynamic candidate) {
+  static bool _jsonFilterTerm(String term, dynamic candidate,
+      [int depth = 0]) {
     var text = term.trim();
     if (text.startsWith('(') && text.endsWith(')')) {
       return _jsonFilterMatches(
         text.substring(1, text.length - 1),
         candidate,
+        depth + 1,
       );
     }
     var negate = false;
@@ -2777,48 +3045,65 @@ class LegadoEngine {
     } else {
       pattern = '${_jsonLiteral(pattern)}';
     }
+    if (pattern.length > 4000 || NovelStore.isRiskyRegex(pattern)) {
+      return false;
+    }
     try {
-      return RegExp(pattern).hasMatch('$actual');
+      final text = '$actual';
+      return RegExp(pattern)
+          .hasMatch(text.length > 262144 ? text.substring(0, 262144) : text);
     } catch (_) {
       return false;
     }
   }
 
   static List<dynamic> _childValues(dynamic node) {
-    if (node is Map) return node.values.toList();
-    if (node is List) return List<dynamic>.from(node);
+    if (node is Map) return node.values.take(50000).toList();
+    if (node is List) {
+      return node.length > 50000 ? node.sublist(0, 50000) : List.of(node);
+    }
     return const [];
   }
 
+  /// 后代节点迭代展开（递归版深嵌套 JSON 爆栈），保持原顺序。
   static List<dynamic> _descendantValues(dynamic node) {
     final out = <dynamic>[];
-    void walk(dynamic value) {
-      for (final child in _childValues(value)) {
-        out.add(child);
-        walk(child);
+    final stack = <dynamic>[
+      for (final child in _childValues(node).reversed) child,
+    ];
+    var visited = 0;
+    while (stack.isNotEmpty) {
+      if (out.length >= 50000 || ++visited > 200000) break;
+      final current = stack.removeLast();
+      out.add(current);
+      final children = _childValues(current);
+      for (var i = children.length - 1; i >= 0; i--) {
+        stack.add(children[i]);
       }
     }
-
-    walk(node);
     return out;
   }
 
+  /// 递归查找字段迭代版，保持深度优先原顺序。
   static List<dynamic> _recursiveFind(dynamic node, String name) {
     final out = <dynamic>[];
-    void walk(dynamic value) {
-      if (value is Map) {
-        if (value[name] != null) out.add(value[name]);
-        for (final child in value.values) {
-          walk(child);
+    final stack = <dynamic>[node];
+    var visited = 0;
+    while (stack.isNotEmpty) {
+      if (out.length >= 50000 || ++visited > 200000) break;
+      final current = stack.removeLast();
+      if (current is Map) {
+        if (current[name] != null) out.add(current[name]);
+        final values = current.values.toList();
+        for (var i = values.length - 1; i >= 0; i--) {
+          stack.add(values[i]);
         }
-      } else if (value is List) {
-        for (final child in value) {
-          walk(child);
+      } else if (current is List) {
+        for (var i = current.length - 1; i >= 0; i--) {
+          stack.add(current[i]);
         }
       }
     }
-
-    walk(node);
     return out;
   }
 
@@ -2827,10 +3112,22 @@ class LegadoEngine {
   /// //tag[@attr='v']/text()、//tag[contains(@class,'x')]、
   /// /html/body/div[1]/a/@href、.//tag、//tag[contains(text(),'x')]。
   List<dynamic> _evalXPath(String path, dynamic content, _Ctx ctx) {
+    if (path.length > 4000) return const [];
     if (content is List) {
-      return [
-        for (final element in content) ..._evalXPath(path, element, ctx),
-      ];
+      // 迭代展开嵌套列表（递归版深嵌套爆栈），结果封顶。
+      final out = <dynamic>[];
+      final stack = <dynamic>[...content.reversed];
+      var visited = 0;
+      while (stack.isNotEmpty && out.length < 50000) {
+        if (++visited > 100000) break;
+        final item = stack.removeLast();
+        if (item is List) {
+          stack.addAll(item.reversed);
+        } else {
+          out.addAll(_evalXPath(path, item, ctx));
+        }
+      }
+      return out.length > 50000 ? out.sublist(0, 50000) : out;
     }
     final root = _asNode(content);
     if (root == null) return const [];
@@ -2854,7 +3151,7 @@ class LegadoEngine {
         root.documentElement!,
     ];
     var descendant = descendantFirst;
-    for (var s = 0; s < steps.length; s++) {
+    for (var s = 0; s < steps.length && s < 64; s++) {
       final step = steps[s];
       if (step.isEmpty) {
         descendant = true;
@@ -2899,10 +3196,10 @@ class LegadoEngine {
           if (!matched.contains(element)) matched.insert(0, element);
         }
       }
-      for (final predicate in predicates) {
+      for (final predicate in predicates.take(16)) {
         matched = _applyXPathPredicate(matched, predicate);
       }
-      current = matched;
+      current = matched.length > 50000 ? matched.sublist(0, 50000) : matched;
       descendant = false;
       if (current.isEmpty) break;
     }
@@ -2939,6 +3236,7 @@ class LegadoEngine {
     List<dom.Element> elements,
     String predicate,
   ) {
+    if (predicate.length > 2000) return elements;
     final attrEquals = RegExp(
       r'''^@([\w-]+)\s*=\s*["']([^"']*)["']$''',
     ).firstMatch(predicate);
@@ -3012,6 +3310,17 @@ class LegadoEngine {
   /// 函数体形式。两种形式都失败时报与脚本形态相符的那个错误，
   /// 不拿表达式形式的 'var' 语法错掩盖真实错误。
   dynamic _runJs(String code, dynamic input, _Ctx ctx) {
+    // 脚本体量封顶：超大脚本 QuickJS 解析即 OOM/卡死。
+    // flutter_js 无中断/超时 API，同步 evaluate 死循环无法
+    // 从 Dart 侧打断，只能靠体积封顶 + 明显死循环静态拦截
+    // 缩小爆炸面（彻底解法是换带 interrupt 的 JS 引擎或
+    // 把 JS 放 isolate 超时杀，见审计报告）。
+    if (code.length > 2 * 1024 * 1024) {
+      throw const FormatException('JS 脚本过大');
+    }
+    if (_hasObviousInfiniteLoop(code)) {
+      throw const FormatException('JS 脚本含明显死循环，已拒绝执行');
+    }
     var trimmed = code.trim();
     if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return input;
@@ -3041,6 +3350,103 @@ class LegadoEngine {
         ? '${firstLine.substring(0, 60)}…'
         : firstLine;
     throw FormatException('JS 执行失败：$firstError（脚本首行：$hint）');
+  }
+
+  /// 明显死循环静态拦截：`while(true){}` / `while(1);` /
+  /// `for(;;){}` 这类条件恒真、循环体里没有 break/return/
+  /// throw、也没有函数调用（调用可能抛错退出）的写法，
+  /// 执行必然永不返回。保守判定：循环体含调用或跳转一律放行，
+  /// 只拦确定性死循环。扫描跳过字符串/注释。
+  static bool _hasObviousInfiniteLoop(String code) {
+    final stripped = _stripJsStringsAndComments(code);
+    final loopRe = RegExp(r'\b(?:while\s*\(\s*(?:true|1)\s*\)|for\s*\(\s*;\s*;\s*\))');
+    for (final match in loopRe.allMatches(stripped)) {
+      var i = match.end;
+      while (i < stripped.length && stripped[i].trim().isEmpty) {
+        i++;
+      }
+      if (i >= stripped.length) continue;
+      String body;
+      if (stripped[i] == ';') {
+        return true; // while(true); 空循环体
+      } else if (stripped[i] == '{') {
+        var depth = 0;
+        var end = -1;
+        for (var j = i; j < stripped.length; j++) {
+          if (stripped[j] == '{') depth++;
+          if (stripped[j] == '}') {
+            depth--;
+            if (depth == 0) {
+              end = j;
+              break;
+            }
+          }
+        }
+        if (end < 0) continue;
+        body = stripped.substring(i + 1, end);
+      } else {
+        // 无花括号单语句循环体：取到分号为止。
+        final semi = stripped.indexOf(';', i);
+        if (semi < 0) continue;
+        body = stripped.substring(i, semi);
+      }
+      final hasExit = RegExp(r'\b(?:break|return|throw)\b').hasMatch(body);
+      final hasCall = body.contains('(');
+      if (!hasExit && !hasCall) return true;
+    }
+    return false;
+  }
+
+  /// 把 JS 字符串/模板串/注释内容抹成空格（保留长度与结构），
+  /// 供静态扫描用，避免字符串里的 while(true) 误判。
+  static String _stripJsStringsAndComments(String code) {
+    final buffer = StringBuffer();
+    var i = 0;
+    while (i < code.length) {
+      final char = code[i];
+      if (char == '/' && i + 1 < code.length && code[i + 1] == '/') {
+        while (i < code.length && code[i] != '\n') {
+          buffer.write(' ');
+          i++;
+        }
+        continue;
+      }
+      if (char == '/' && i + 1 < code.length && code[i + 1] == '*') {
+        buffer.write('  ');
+        i += 2;
+        while (i < code.length &&
+            !(code[i] == '*' && i + 1 < code.length && code[i + 1] == '/')) {
+          buffer.write(code[i] == '\n' ? '\n' : ' ');
+          i++;
+        }
+        if (i < code.length) {
+          buffer.write('  ');
+          i += 2;
+        }
+        continue;
+      }
+      if (char == "'" || char == '"' || char == '`') {
+        buffer.write(' ');
+        i++;
+        while (i < code.length && code[i] != char) {
+          if (code[i] == r'\' && i + 1 < code.length) {
+            buffer.write('  ');
+            i += 2;
+            continue;
+          }
+          buffer.write(code[i] == '\n' ? '\n' : ' ');
+          i++;
+        }
+        if (i < code.length) {
+          buffer.write(' ');
+          i++;
+        }
+        continue;
+      }
+      buffer.write(char);
+      i++;
+    }
+    return buffer.toString();
   }
 
   /// 脚本里是否有**顶层** return（不在任何嵌套函数体内）。
@@ -3206,6 +3612,9 @@ class LegadoEngine {
       // function 声明与规则同作用域（分开 evaluate 时词法声明
       // 不跨脚本，规则引用 jsLib 函数会 ReferenceError）。
       final jsLib = ctx.source.jsLib.trim();
+      if (jsLib.length > 4 * 1024 * 1024) {
+        throw const FormatException('书源 jsLib 过大');
+      }
       final wrapped = form == 'eval'
           ? 'var __completion = eval(${jsonEncode(code)});\n'
               'var __out = __completion === undefined ? result : __completion;\n'
@@ -3217,6 +3626,9 @@ class LegadoEngine {
           '$wrapped'
           'JSON.stringify({out: __out === undefined ? null : __out, '
           'puts: __puts, need: __needInfo});';
+      if (script.length > 24 * 1024 * 1024) {
+        throw const FormatException('JS 执行上下文过大');
+      }
       final result = runtime.evaluate(script);
       _pumpJs(runtime);
       if (result.isError) {
@@ -3224,11 +3636,17 @@ class LegadoEngine {
         if (need != null) throw need;
         throw FormatException('${result.stringResult}');
       }
+      if (result.stringResult.length > 16 * 1024 * 1024) {
+        throw const FormatException('JS 返回结果过大');
+      }
       final decoded = _looseJson(result.stringResult);
       if (decoded is! Map) return result.stringResult;
       final puts = decoded['puts'];
       if (puts is Map) {
+        var putCount = 0;
         puts.forEach((key, value) {
+          if (++putCount > 256) return;
+          if ('${value ?? ''}'.length > 1024 * 1024) return;
           if (key == '__setContent') {
             // java.setContent：改后续规则的作用域，不落盘。
             final text = '${value ?? ''}';
@@ -3255,6 +3673,7 @@ class LegadoEngine {
   _JsNeed? _readJsNeed(JavascriptRuntime runtime) {
     try {
       final result = runtime.evaluate('JSON.stringify(__needInfo)');
+      if (result.stringResult.length > 1024 * 1024) return null;
       final decoded = _looseJson(result.stringResult);
       if (decoded is Map) {
         return _JsNeed('${decoded['kind']}', '${decoded['payload']}');
@@ -4019,7 +4438,9 @@ function __hParseFragment(html) {
       continue;
     }
     var gt = -1, quote = null;
-    for (var j = lt + 1; j < n; j++) {
+    // 标签扫描窗口封顶：文本里大量 '<' 又无 '>' 时逐个扫到尾是 O(n^2)。
+    var gtLimit = Math.min(n, lt + 8192);
+    for (var j = lt + 1; j < gtLimit; j++) {
       var ch = s.charAt(j);
       if (quote) { if (ch === quote) quote = null; }
       else if (ch === '"' || ch === "'") quote = ch;
@@ -4031,7 +4452,8 @@ function __hParseFragment(html) {
     if (inside.charAt(0) === '!' || inside.charAt(0) === '?') continue;
     if (inside.charAt(0) === '/') {
       var endTag = inside.substring(1).trim().split(/\s+/)[0].toLowerCase();
-      for (var k = stack.length - 1; k >= 1; k--) {
+      var kFloor = Math.max(1, stack.length - 128);
+      for (var k = stack.length - 1; k >= kFloor; k--) {
         if (stack[k].tag === endTag) { stack.length = k; break; }
       }
       continue;
@@ -4068,7 +4490,7 @@ function __hParseFragment(html) {
       i = cm ? i + cm.index + cm[0].length : n;
       continue;
     }
-    stack.push(el);
+    if (stack.length < 1000) stack.push(el);
   }
   return root.children;
 }
@@ -4498,9 +4920,10 @@ function __hSelectNodes(root, selector) {
   if (!selector) return [];
   var candidates = __hDescendants(root, true);
   var matched = [];
+  var matchedSet = new Set();
   __hSplitTop(selector, ',').forEach(function (groupText) {
     var seq = __hParseSelectorGroup(groupText.trim());
-    if (!seq.length) return;
+    if (!seq.length || seq.length > 32) return;
     var last = seq[seq.length - 1].compound;
     var positionals = last.pseudos.filter(function (p) {
       return __hPositional[p.name];
@@ -4524,11 +4947,11 @@ function __hSelectNodes(root, selector) {
       });
     });
     groupMatched.forEach(function (node) {
-      if (matched.indexOf(node) < 0) matched.push(node);
+      if (!matchedSet.has(node)) { matchedSet.add(node); matched.push(node); }
     });
   });
-  // 按文档顺序输出。
-  return candidates.filter(function (node) { return matched.indexOf(node) >= 0; });
+  // 按文档顺序输出（Set 判定，避免大 DOM 上 indexOf 的 O(n^2)）。
+  return candidates.filter(function (node) { return matchedSet.has(node); });
 }
 function __hBaseUriOf(node) {
   var cur = node;
@@ -5262,6 +5685,8 @@ __JString.prototype.isEmpty = function () { return this._s.length === 0; };
 __JString.prototype.isBlank = function () { return this._s.trim() === ''; };
 __JString.prototype.concat = function (s) { return this._s + __jStrValue(s); };
 __JString.prototype.repeat = function (n) {
+  if (!this._s || !(n > 0)) return '';
+  if (this._s.length * n > 16777216) throw new Error('repeat 结果过大');
   var out = '';
   for (var i = 0; i < n; i++) out += this._s;
   return out;
@@ -5328,6 +5753,7 @@ __JStringBuilder.prototype.reverse = function () {
 };
 __JStringBuilder.prototype.length = function () { return this._s.length; };
 __JStringBuilder.prototype.setLength = function (n) {
+  if (!(n >= 0) || n > 16777216) throw new Error('setLength 过大');
   this._s = n <= this._s.length ? this._s.substring(0, n)
     : this._s + new Array(n - this._s.length + 1).join('\0');
 };
@@ -5682,6 +6108,7 @@ var __JArrays = {
     });
   },
   copyOf: function (arr, len) {
+    if (!(len >= 0) || len > 16777216) throw new Error('copyOf 长度过大');
     var a = (Array.isArray(arr) ? arr : arr._a).slice(0, len);
     while (a.length < len) a.push(0);
     return a;
@@ -5815,6 +6242,7 @@ function __JMatcher(p, s, flags) {
 }
 __JMatcher.prototype.find = function () {
   this._m = this._re.exec(this._s);
+  if (this._m && this._m[0] === '') this._re.lastIndex++;
   return this._m !== null;
 };
 __JMatcher.prototype.group = function (i) {
@@ -6521,17 +6949,24 @@ org.apache = {
         trim: function (s) { return s == null ? null : String(s).trim(); },
         leftPad: function (s, size, pad) {
           s = String(s); pad = String(pad === undefined ? ' ' : pad);
+          if (!pad || !(size > s.length)) return s;
+          if (size > 1048576) throw new Error('pad 结果过大');
           while (s.length < size) s = pad + s;
           return s;
         },
         rightPad: function (s, size, pad) {
           s = String(s); pad = String(pad === undefined ? ' ' : pad);
+          if (!pad || !(size > s.length)) return s;
+          if (size > 1048576) throw new Error('pad 结果过大');
           while (s.length < size) s += pad;
           return s;
         },
         repeat: function (s, n) {
+          s = String(s);
+          if (!s || !(n > 0)) return '';
+          if (s.length * n > 16777216) throw new Error('repeat 结果过大');
           var out = '';
-          for (var i = 0; i < n; i++) out += String(s);
+          for (var i = 0; i < n; i++) out += s;
           return out;
         },
         contains: function (s, sub) {
@@ -6951,7 +7386,7 @@ var Jsoup = __JsoupClass;
       final parsed = _looseJson(trimmedText);
       if (parsed is List) {
         return [
-          for (final item in parsed)
+          for (final item in parsed.take(500))
             if (item is Map && '${item['url'] ?? ''}'.isNotEmpty)
               (
                 '${item['title'] ?? item['name'] ?? '发现'}',
@@ -6966,7 +7401,7 @@ var Jsoup = __JsoupClass;
       RegExp(r'\r?\n|&&(?=[^&\s]{1,40}::)'),
     );
     final categories = <(String, String)>[];
-    for (final segment in segments) {
+    for (final segment in segments.take(500)) {
       final trimmed = segment.trim();
       if (trimmed.isEmpty) continue;
       final separator = trimmed.indexOf('::');
@@ -7222,11 +7657,13 @@ var Jsoup = __JsoupClass;
         value.trim().isEmpty ? fallback : value;
     // 缓存详情页 body：tocUrl 为空/不合法/等于详情页时，
     // toc() 直接在这份内容上解析目录（Legado 语义）。
-    _lastDetail = (
-      bookUrl: book.bookUrl,
-      fetched: fetched,
-      at: DateTime.now().millisecondsSinceEpoch,
-    );
+    if (fetched.text.length <= 8 * 1024 * 1024) {
+      _lastDetail = (
+        bookUrl: book.bookUrl,
+        fetched: fetched,
+        at: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
     // tocUrl 规则结果校验：@js: 返回 result、JSONPath 取到对象
     // 时结果是整段详情 JSON，不是 URL，按「无独立目录地址」
     // 处理；等于详情页地址同理。旧书架里已存的坏 tocUrl
@@ -7540,7 +7977,8 @@ var Jsoup = __JsoupClass;
       }
       matchedItems += items.length;
       if (reverse) items = items.reversed.toList();
-      for (final item in items) {
+      for (final item in items.take(30000)) {
+        if (chapters.length >= 30000) break;
         final itemCtx = ctx.fork();
         var title = '';
         var url = '';
@@ -7786,7 +8224,15 @@ var Jsoup = __JsoupClass;
       }
       currentIsSynth = false;
       synthQueue = <String>[];
-      if (text.trim().isNotEmpty) paragraphs.add(text.trim());
+      if (text.trim().isNotEmpty) {
+        paragraphs.add(text.trim());
+        final totalChars =
+            paragraphs.fold<int>(0, (sum, part) => sum + part.length);
+        if (totalChars > 6 * 1024 * 1024) {
+          debugLines.add('正文累计超过 6MB，停止跟页');
+          break;
+        }
+      }
       incomplete = _looksIncomplete(fetched.text);
       // 正文分页：站点常把一章拆成多页（第(1/3)页、本章未完请翻页），
       // 必须跟完所有子页，只取第一页正文就截在半句上。
@@ -7796,7 +8242,8 @@ var Jsoup = __JsoupClass;
       //    路径长得像子页——/123/2.html、目录式章节等写法太多）；
       // 3) 页面明说未完却无链接时合成子页地址逐个试。
       final candidates = <String>[];
-      void addCandidate(String value) {
+      void addCandidate(String value, [int depth = 0]) {
+        if (depth > 8 || candidates.length >= 500) return;
         final trimmed = value.trim();
         if (trimmed.isEmpty) return;
         if (trimmed.contains('<')) {
@@ -7816,8 +8263,8 @@ var Jsoup = __JsoupClass;
         if (trimmed.startsWith('[')) {
           final parsed = _looseJson(trimmed);
           if (parsed is List) {
-            for (final item in parsed) {
-              addCandidate('$item');
+            for (final item in parsed.take(500)) {
+              addCandidate('$item', depth + 1);
             }
             return;
           }
@@ -8109,7 +8556,8 @@ var Jsoup = __JsoupClass;
     String baseUrl, {
     Set<String> excludeKeys = const {},
   }) {
-    if (!html.contains('<')) return '';
+    if (!html.contains('<') || html.length > 8 * 1024 * 1024) return '';
+    if (_htmlTooDeep(html)) return '';
     final document = html_parser.parse(html);
     final baseUri = _safeUri(_parseUrlSpec(baseUrl).url);
     if (baseUri == null) return '';
@@ -8352,6 +8800,13 @@ var Jsoup = __JsoupClass;
     var seenBody = false;
     for (final rawLine in text.replaceAll('\r\n', '\n').split('\n')) {
       var line = rawLine.replaceAll('　', ' ').trim();
+      // 超长行必是正文：跳过导航/广告/标题的逐行正则扫描
+      // （整章无换行时对 MB 级单行反复 replaceAll 会卡死）。
+      if (line.length > 2000) {
+        seenBody = true;
+        if (out.isEmpty || out.last != line) out.add(line);
+        continue;
+      }
       line = line.replaceAll(RegExp(r'[ \t]+'), ' ');
       if (line.isEmpty) continue;
       final norm = _normLine(line);
@@ -8413,13 +8868,13 @@ var Jsoup = __JsoupClass;
   }
 
   static String _cleanField(String value) {
-    var text = value;
+    var text = value.length > 262144 ? value.substring(0, 262144) : value;
     if (text.contains('<')) text = htmlToText(text);
     return text.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
   static String _cleanIntro(String value) {
-    var text = value;
+    var text = value.length > 262144 ? value.substring(0, 262144) : value;
     if (text.contains('<')) text = htmlToText(text);
     return text
         .replaceAll(RegExp(r'[ \t]+'), ' ')
@@ -8435,22 +8890,40 @@ var Jsoup = __JsoupClass;
           .replaceAll(RegExp(r'\r\n?'), '\n')
           .trim();
     }
+    if (input.length > 24 * 1024 * 1024 || _htmlTooDeep(input)) {
+      return _decodeEntities(
+        input.replaceAll(RegExp(r'<[^>]*>'), '\n'),
+      ).trim();
+    }
     final document = html_parser.parse(input);
     final root = document.body ?? document.documentElement;
     if (root == null) return '';
     final buffer = StringBuffer();
-    void walk(dom.Node node) {
+    // 显式栈迭代代替递归 walk：深嵌套 DOM 递归爆栈。
+    // 栈元素 (节点, 是否为块级收尾标记, 深度)。
+    final stack = <(dom.Node?, bool, int)>[(root, false, 0)];
+    var visited = 0;
+    while (stack.isNotEmpty) {
+      if (++visited > 500000) break;
+      final (node, isClose, depth) = stack.removeLast();
+      if (isClose) {
+        buffer.write('\n');
+        continue;
+      }
+      if (node == null || depth > 3000) continue;
       if (node is dom.Text) {
         buffer.write(node.data);
-        return;
+        continue;
       }
-      if (node is! dom.Element) return;
+      if (node is! dom.Element) continue;
       final tag = (node.localName ?? '').toLowerCase();
-      if (tag == 'script' || tag == 'style' || tag == 'noscript') return;
-      if (tag == 'a' && _isNavText(node.text.trim())) return;
+      if (tag == 'script' || tag == 'style' || tag == 'noscript') {
+        continue;
+      }
+      if (tag == 'a' && _isNavText(node.text.trim())) continue;
       if (tag == 'br') {
         buffer.write('\n');
-        return;
+        continue;
       }
       if (tag == 'img') {
         final src = node.attributes['src'] ??
@@ -8461,20 +8934,19 @@ var Jsoup = __JsoupClass;
             '\n[图片：${_resolveUrl(baseUrl, src, stripOptions: true)}]\n',
           );
         }
-        return;
+        continue;
       }
       final block = const {
         'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
         'tr', 'blockquote', 'section', 'article', 'pre',
       }.contains(tag);
       if (block) buffer.write('\n');
-      for (final child in node.nodes) {
-        walk(child);
+      if (block) stack.add((null, true, depth));
+      final children = node.nodes;
+      for (var i = children.length - 1; i >= 0; i--) {
+        stack.add((children[i], false, depth + 1));
       }
-      if (block) buffer.write('\n');
     }
-
-    walk(root);
     final lines = buffer
         .toString()
         .split('\n')
@@ -8505,13 +8977,22 @@ var Jsoup = __JsoupClass;
         .replaceAll('&quot;', '"')
         .replaceAll('&apos;', "'")
         .replaceAll('&amp;', '&');
+    // &#99999999999999999999; 之类实体 int.parse 直接抛错、
+    // 超 0x10FFFF 的 fromCharCode 抛 RangeError，都是正文里
+    // 一个坏实体整章崩溃。解析失败/越界保留原文。
+    String entityChar(String digits, int radix, String raw) {
+      final code = int.tryParse(digits, radix: radix);
+      if (code == null || code <= 0 || code > 0x10FFFF) return raw;
+      return String.fromCharCode(code);
+    }
+
     decoded = decoded.replaceAllMapped(
       RegExp(r'&#(\d+);'),
-      (match) => String.fromCharCode(int.parse(match.group(1)!)),
+      (match) => entityChar(match.group(1)!, 10, match.group(0)!),
     );
     decoded = decoded.replaceAllMapped(
       RegExp(r'&#x([0-9a-fA-F]+);'),
-      (match) => String.fromCharCode(int.parse(match.group(1)!, radix: 16)),
+      (match) => entityChar(match.group(1)!, 16, match.group(0)!),
     );
     return decoded;
   }

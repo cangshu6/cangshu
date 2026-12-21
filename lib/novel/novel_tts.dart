@@ -55,20 +55,30 @@ List<String> splitSentences(String text) {
       pieces.add(sentence);
       continue;
     }
-    var rest = sentence;
-    while (rest.length > 180) {
+    var start = 0;
+    while (sentence.length - start > 180) {
       var cut = -1;
-      for (var i = 120; i >= 40; i--) {
-        if ('，、：,'.contains(rest[i])) {
+      for (var i = start + 120; i >= start + 40; i--) {
+        if ('，、：,'.contains(sentence[i])) {
           cut = i + 1;
           break;
         }
       }
-      if (cut < 0) cut = 120;
-      pieces.add(rest.substring(0, cut).trim());
-      rest = rest.substring(cut).trim();
+      if (cut < 0) cut = start + 120;
+      // 不切开代理对，免得孤立代理字符送进原生通道编码失败。
+      if (cut < sentence.length) {
+        final unit = sentence.codeUnitAt(cut - 1);
+        if (unit >= 0xD800 && unit <= 0xDBFF) cut++;
+      }
+      final piece = sentence.substring(start, cut).trim();
+      if (piece.isNotEmpty) pieces.add(piece);
+      start = cut;
+      while (start < sentence.length && sentence[start] == ' ') {
+        start++;
+      }
     }
-    if (rest.isNotEmpty) pieces.add(rest);
+    final tailPiece = sentence.substring(start).trim();
+    if (tailPiece.isNotEmpty) pieces.add(tailPiece);
   }
 
   // 合并短句到约 120 字。
@@ -125,14 +135,29 @@ class NovelTts {
 
   /// 原生事件流（广播，可多处订阅）。
   Stream<Map<String, dynamic>> get events {
-    _events ??= _eventChannel.receiveBroadcastStream().map((event) {
-      if (event is Map) {
-        return event.map(
-          (key, value) => MapEntry('$key', value),
+    _events ??= _eventChannel
+        .receiveBroadcastStream()
+        .map((event) {
+          if (event is Map) {
+            return event.map(
+              (key, value) => MapEntry('$key', value),
+            );
+          }
+          return <String, dynamic>{'type': 'error', 'message': '$event'};
+        })
+        .transform(
+          StreamTransformer<Map<String, dynamic>,
+              Map<String, dynamic>>.fromHandlers(
+            handleError: (error, stackTrace, sink) {
+              // 原生通道报错只当一条听书错误事件，不冒泡成未捕获异常。
+              sink.add(<String, dynamic>{
+                'type': 'error',
+                'index': _lastIndex,
+                'message': '$error',
+              });
+            },
+          ),
         );
-      }
-      return <String, dynamic>{'type': 'error', 'message': '$event'};
-    });
     return _events!;
   }
 
@@ -149,14 +174,14 @@ class NovelTts {
     String? title,
   }) async {
     final index = _nextIndex++;
-    _lastText = text;
-    if (rate != null) _lastRate = rate;
-    if (pitch != null) _lastPitch = pitch;
+    _lastText = text.length > 1000 ? text.substring(0, 1000) : text;
+    if (rate != null) _lastRate = _sanitize(rate);
+    if (pitch != null) _lastPitch = _sanitize(pitch);
     if (title != null) _lastTitle = title;
     _lastIndex = index;
     _paused = false;
     await _invoke('speak', <String, dynamic>{
-      'text': text,
+      'text': _lastText,
       'rate': _lastRate,
       'pitch': _lastPitch,
       'title': _lastTitle,
@@ -167,14 +192,13 @@ class NovelTts {
 
   /// 暂停：原生 stop 当前句，记住位置供 [resume] 重读。
   Future<void> pause() async {
-    _paused = true;
     await _invoke('pause');
+    _paused = true;
   }
 
   /// 继续：重读暂停时那一句（原生无 pause，只能从句首重读）。
   Future<void> resume() async {
     if (_lastText.isEmpty) return;
-    _paused = false;
     await _invoke('speak', <String, dynamic>{
       'text': _lastText,
       'rate': _lastRate,
@@ -182,6 +206,7 @@ class NovelTts {
       'title': _lastTitle,
       'index': _lastIndex,
     });
+    _paused = false;
   }
 
   /// 停止朗读并撤掉前台服务/通知。
@@ -191,21 +216,27 @@ class NovelTts {
     await _invoke('stop');
   }
 
+  static double _sanitize(double value) =>
+      value.isFinite ? value.clamp(0.5, 2.0).toDouble() : 1.0;
+
   /// 调语速（0.5~2.0 左右），下一句生效；正在读的这句不变。
   Future<void> setRate(double rate) async {
-    _lastRate = rate;
-    await _invoke('setRate', <String, dynamic>{'rate': rate});
+    _lastRate = _sanitize(rate);
+    await _invoke('setRate', <String, dynamic>{'rate': _lastRate});
   }
 
   /// 调音调（0.5~2.0 左右），下一句生效。
   Future<void> setPitch(double pitch) async {
-    _lastPitch = pitch;
-    await _invoke('setPitch', <String, dynamic>{'pitch': pitch});
+    _lastPitch = _sanitize(pitch);
+    await _invoke('setPitch', <String, dynamic>{'pitch': _lastPitch});
   }
 
   Future<void> _invoke(String method, [Map<String, dynamic>? args]) async {
     try {
-      await _channel.invokeMethod<void>(method, args);
+      // 原生引擎初始化卡住时不无限等：超时按听书不可用处理。
+      await _channel
+          .invokeMethod<void>(method, args)
+          .timeout(const Duration(seconds: 20));
     } on MissingPluginException {
       throw NovelTtsException(zh('听书服务未就绪'));
     } on PlatformException catch (e) {
@@ -213,6 +244,12 @@ class NovelTts {
       throw NovelTtsException(
         message.isEmpty ? zh('听书服务未就绪') : message,
       );
+    } on NovelTtsException {
+      rethrow;
+    } catch (_) {
+      // TimeoutException / 通道关闭 / 参数编码失败等一律转可读错误，
+      // 不让原生通道异常冒泡成未捕获异常。
+      throw NovelTtsException(zh('听书服务未就绪'));
     }
   }
 }
