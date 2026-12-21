@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../../live_stream/live_models.dart';
 import '../../live_stream/live_store.dart';
@@ -245,7 +246,10 @@ class LiveRoomCard extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              room.title.isEmpty ? zh('直播间') : room.title,
+              // 旧关注记录标题可能是占位，补全前先用主播名顶上。
+              LiveStore.isPlaceholderTitle(room)
+                  ? (room.nick.isNotEmpty ? room.nick : zh('直播间'))
+                  : room.title,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium?.copyWith(
@@ -1264,59 +1268,100 @@ class LiveFollowPage extends StatefulWidget {
 class _LiveFollowPageState extends State<LiveFollowPage> {
   var _tab = 0; // 0 关注 / 1 历史
   var _refreshing = false;
-  var _refreshedOnce = false;
+  var _refreshQueued = false;
+
+  /// 已见过的关注 key：页面保活期间新关注的房间（可能只有占位
+  /// 字段）要自动补一轮详情，不能只在首次进页刷新。
+  final _knownFavoriteKeys = <String>{};
 
   @override
   void initState() {
     super.initState();
-    // 首次进关注页自动刷一轮开播状态（light 详情，请求砍半）。
+    _knownFavoriteKeys.addAll(widget.store.favorites.map((e) => e.key));
+    widget.store.addListener(_onStoreChanged);
+    // 首次进关注页自动刷一轮：开播状态 + 补全旧记录缺的字段。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_refreshedOnce) {
-        _refreshedOnce = true;
-        _refreshStatus();
-      }
+      if (mounted) _refreshStatus();
     });
   }
 
-  /// 并发池刷新关注开播状态：并发 6、单房 8 秒超时，
-  /// 失败保留旧状态不误判下播；开播的排前面。
-  Future<void> _refreshStatus() async {
-    if (_refreshing) return;
-    final favorites = List<LiveRoom>.of(widget.store.favorites);
-    if (favorites.isEmpty) return;
-    setState(() => _refreshing = true);
-    final updated = <String, LiveRoom>{};
-    var cursor = 0;
-    Future<void> worker() async {
-      while (cursor < favorites.length) {
-        final room = favorites[cursor++];
-        final site = widget.sites[room.platform];
-        if (site == null) continue;
-        try {
-          final detail = await site
-              .roomDetail(room.roomId, light: true)
-              .timeout(const Duration(seconds: 8));
-          updated[room.key] = detail.room;
-        } catch (_) {
-          // 保留旧状态。
-        }
-      }
-    }
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
 
-    await Future.wait([for (var i = 0; i < 6; i++) worker()]);
-    if (!mounted) return;
-    final store = widget.store;
-    for (var i = 0; i < store.favorites.length; i++) {
-      final fresh = updated[store.favorites[i].key];
-      if (fresh != null) store.favorites[i] = fresh;
+  void _onStoreChanged() {
+    final keys = widget.store.favorites.map((e) => e.key).toSet();
+    final hasNew = keys.difference(_knownFavoriteKeys).isNotEmpty;
+    _knownFavoriteKeys
+      ..clear()
+      ..addAll(keys);
+    if (!hasNew || !mounted) return;
+    if (_refreshing) {
+      _refreshQueued = true;
+    } else {
+      // 等当前帧的关注切换落定再刷，避免与播放页返回动画抢帧。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshStatus();
+      });
     }
-    store.favorites.sort((a, b) {
-      if (a.isLive != b.isLive) return a.isLive ? -1 : 1;
-      return b.online.compareTo(a.online);
-    });
-    // 写回本地（persistCookies 即整表保存；关注/历史/cookie 同文件）。
-    unawaited(store.persistCookies());
-    setState(() => _refreshing = false);
+  }
+
+  /// 并发池刷新关注：并发 6。先 light 详情拿开播状态/人气，
+  /// 合并后仍缺封面/标题/主播名/分区（旧占位记录或 light 返回
+  /// 稀疏）再补一轮完整详情。合并走 LiveStore.mergeRoom，
+  /// 空字段绝不覆盖已有字段；失败保留旧记录不误判下播。
+  Future<void> _refreshStatus() async {
+    if (_refreshing) {
+      _refreshQueued = true;
+      return;
+    }
+    if (widget.store.favorites.isEmpty) return;
+    setState(() => _refreshing = true);
+    try {
+      do {
+        _refreshQueued = false;
+        final favorites = List<LiveRoom>.of(widget.store.favorites);
+        final updated = <String, LiveRoom>{};
+        var cursor = 0;
+        Future<void> worker() async {
+          while (cursor < favorites.length) {
+            final room = favorites[cursor++];
+            final site = widget.sites[room.platform];
+            if (site == null) continue;
+            var merged = room;
+            try {
+              final detail = await site
+                  .roomDetail(room.roomId, light: true)
+                  .timeout(const Duration(seconds: 8));
+              merged = LiveStore.mergeRoom(merged, detail.room);
+            } catch (_) {
+              // light 失败也继续尝试完整详情补字段。
+            }
+            if (LiveStore.roomNeedsDetail(merged)) {
+              try {
+                final detail = await site
+                    .roomDetail(room.roomId)
+                    .timeout(const Duration(seconds: 12));
+                merged = LiveStore.mergeRoom(merged, detail.room);
+              } catch (_) {
+                // 保留已合并结果，下次进页/下拉再补。
+              }
+            }
+            if (!identical(merged, room)) updated[room.key] = merged;
+          }
+        }
+
+        await Future.wait([for (var i = 0; i < 6; i++) worker()]);
+        if (!mounted) return;
+        // 合并回写 + 开播置顶 + 落盘（store 内完成）。
+        await widget.store.applyFavoriteUpdates(updated);
+        if (!mounted) return;
+      } while (_refreshQueued);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   Future<void> _clearHistory() async {
@@ -1434,13 +1479,292 @@ class _LiveFollowPageState extends State<LiveFollowPage> {
 
 // ---------------------------------------------------------------- 我的
 
+/// 三方认证平台配置：官方登录页 + 回读 cookie 的域名。
+/// 结构借鉴 Focus Live 的三方认证页，代码为仓鼠自有实现。
+class _LiveAuthConfig {
+  const _LiveAuthConfig({
+    required this.platform,
+    required this.name,
+    required this.loginUrl,
+    required this.cookieUrls,
+    required this.hint,
+  });
+
+  final LivePlatform platform;
+
+  /// 认证页显示名（B站用全称哔哩哔哩）。
+  final String name;
+  final String loginUrl;
+
+  /// 登录完成后逐个域名回读 cookie（登录态常跨子域，如斗鱼
+  /// acf_* 在 www、LTP0 在 passport，两个都要读）。
+  final List<String> cookieUrls;
+  final String hint;
+}
+
+/// 顺序照 Focus Live 三方认证页：哔哩哔哩/虎牙/抖音/快手/斗鱼。
+const _liveAuthConfigs = <_LiveAuthConfig>[
+  _LiveAuthConfig(
+    platform: LivePlatform.bilibili,
+    name: '哔哩哔哩',
+    loginUrl: 'https://passport.bilibili.com/login',
+    cookieUrls: [
+      'https://www.bilibili.com/',
+      'https://live.bilibili.com/',
+      'https://passport.bilibili.com/',
+    ],
+    hint: '在哔哩哔哩官方页面扫码或输入账号登录，完成后点右上角「完成」。',
+  ),
+  _LiveAuthConfig(
+    platform: LivePlatform.huya,
+    name: '虎牙',
+    loginUrl: 'https://www.huya.com/',
+    cookieUrls: [
+      'https://www.huya.com/',
+      'https://m.huya.com/',
+      'https://udblgn.huya.com/',
+    ],
+    hint: '打开虎牙官网后点右上角「登录」，用短信或二维码登录，完成后点右上角「完成」。',
+  ),
+  _LiveAuthConfig(
+    platform: LivePlatform.douyin,
+    name: '抖音',
+    loginUrl: 'https://www.douyin.com/',
+    cookieUrls: ['https://www.douyin.com/', 'https://live.douyin.com/'],
+    hint: '打开抖音网页版后点「登录」，扫码或验证码登录，完成后点右上角「完成」。',
+  ),
+  _LiveAuthConfig(
+    platform: LivePlatform.kuaishou,
+    name: '快手',
+    loginUrl: 'https://live.kuaishou.com/',
+    cookieUrls: ['https://live.kuaishou.com/', 'https://www.kuaishou.com/'],
+    hint: '打开快手直播网页后点「登录」，扫码或验证码登录，完成后点右上角「完成」。',
+  ),
+  _LiveAuthConfig(
+    platform: LivePlatform.douyu,
+    name: '斗鱼',
+    loginUrl: 'https://www.douyu.com/',
+    cookieUrls: ['https://www.douyu.com/', 'https://passport.douyu.com/'],
+    hint: '打开斗鱼官网后点右上角「登录」，完成后点右上角「完成」。',
+  ),
+];
+
 class LiveMinePage extends StatelessWidget {
   const LiveMinePage({super.key, required this.store, required this.sites});
 
   final LiveStore store;
   final Map<LivePlatform, LiveSite> sites;
 
-  Future<void> _editCookie(BuildContext context, LivePlatform platform) async {
+  Future<void> _clearHistory(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(zh('清空观看历史？')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(zh('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(zh('清空')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await store.clearHistory();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final loggedIn = _liveAuthConfigs
+            .where((c) => store.isLoggedIn(c.platform))
+            .toList();
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 110),
+          children: [
+            GlassCard(
+              child: ListTile(
+                leading: const Icon(Icons.verified_user_outlined),
+                title: Text(zh('三方认证')),
+                subtitle: Text(
+                  loggedIn.isEmpty
+                      ? zh('未登录任何平台，登录后解锁原画/高清档')
+                      : zh(
+                          '已登录 ${loggedIn.map((c) => c.name).join('、')}'
+                          '（${loggedIn.length}/${_liveAuthConfigs.length}）',
+                        ),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => _LiveAuthPage(store: store),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            GlassCard(
+              child: ListTile(
+                leading: const Icon(Icons.delete_sweep_outlined),
+                title: Text(zh('清空观看历史')),
+                subtitle: Text(zh('只清历史，不影响关注与登录状态')),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: store.history.isEmpty
+                    ? null
+                    : () => _clearHistory(context),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 三方认证页：五平台列表 + 未登录/已登录状态，点平台选登录方式。
+class _LiveAuthPage extends StatelessWidget {
+  const _LiveAuthPage({required this.store});
+
+  final LiveStore store;
+
+  Future<void> _onPlatformTap(
+    BuildContext context,
+    _LiveAuthConfig config,
+  ) async {
+    final loggedIn = store.isLoggedIn(config.platform);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(
+                  zh('选择登录方式'),
+                  style: Theme.of(sheetContext).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  zh(
+                    loggedIn
+                        ? '${config.name}已登录，可重新登录刷新状态'
+                        : '${config.name}未登录，游客可看大部分房间',
+                  ),
+                  style: Theme.of(sheetContext).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(
+                      sheetContext,
+                    ).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (config.platform == LivePlatform.huya) ...[
+                // 虎牙照 Focus Live 先分短信/二维码；两者都进虎牙
+                // 官方网页登录（页面内对应入口），完成后回读 cookie，
+                // 不做自研短信接口，避免死按钮。
+                ListTile(
+                  leading: const Icon(Icons.sms_outlined),
+                  title: Text(zh('短信登录')),
+                  subtitle: Text(zh('在虎牙官方网页用短信验证码登录')),
+                  onTap: () => Navigator.of(sheetContext).pop('sms'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.qr_code_2_rounded),
+                  title: Text(zh('二维码登录')),
+                  subtitle: Text(zh('在虎牙官方网页扫码登录')),
+                  onTap: () => Navigator.of(sheetContext).pop('qr'),
+                ),
+              ] else
+                ListTile(
+                  leading: const Icon(Icons.public_rounded),
+                  title: Text(zh('网页登录')),
+                  subtitle: Text(
+                    zh('打开${config.name}官方登录页，登录后自动获取 Cookie'),
+                  ),
+                  onTap: () => Navigator.of(sheetContext).pop('web'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text(zh('手动输入')),
+                subtitle: Text(zh('设置 Cookie（粘贴 k=v; k2=v2）')),
+                onTap: () => Navigator.of(sheetContext).pop('manual'),
+              ),
+              if (loggedIn)
+                ListTile(
+                  leading: Icon(
+                    Icons.logout_rounded,
+                    color: Theme.of(sheetContext).colorScheme.error,
+                  ),
+                  title: Text(
+                    zh('退出登录'),
+                    style: TextStyle(
+                      color: Theme.of(sheetContext).colorScheme.error,
+                    ),
+                  ),
+                  subtitle: Text(zh('清除本机保存的 Cookie')),
+                  onTap: () => Navigator.of(sheetContext).pop('logout'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!context.mounted || action == null) return;
+    switch (action) {
+      case 'web':
+        await _webLogin(context, config, config.hint);
+      case 'sms':
+        await _webLogin(
+          context,
+          config,
+          '打开虎牙官网后点右上角「登录」，选择短信验证码登录，完成后点右上角「完成」。',
+        );
+      case 'qr':
+        await _webLogin(
+          context,
+          config,
+          '打开虎牙官网后点右上角「登录」，选择二维码扫码登录，完成后点右上角「完成」。',
+        );
+      case 'manual':
+        await _editCookie(context, config);
+      case 'logout':
+        await _logout(context, config);
+    }
+  }
+
+  Future<void> _webLogin(
+    BuildContext context,
+    _LiveAuthConfig config,
+    String hint,
+  ) async {
+    final ok = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) =>
+            _LiveWebLoginPage(store: store, config: config, hint: hint),
+      ),
+    );
+    if (ok == true && context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(zh('${config.name}已登录'))));
+    }
+  }
+
+  Future<void> _editCookie(
+    BuildContext context,
+    _LiveAuthConfig config,
+  ) async {
+    final platform = config.platform;
     final current = store
         .cookiesFor(platform)
         .entries
@@ -1450,7 +1774,7 @@ class LiveMinePage extends StatelessWidget {
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(zh('${platform.label} Cookie')),
+        title: Text(zh('手动输入 · ${config.name} Cookie')),
         content: SizedBox(
           width: double.maxFinite,
           child: Column(
@@ -1460,9 +1784,9 @@ class LiveMinePage extends StatelessWidget {
             children: [
               Text(
                 zh(
-                  '在浏览器登录${platform.label}后，从开发者工具复制完整 Cookie '
-                  '（k=v; k2=v2 格式）粘贴到这里。填了才能看原画/高清档，'
-                  '保存后立即生效，只存本机 live 目录。',
+                  '在浏览器登录${config.name}后，从开发者工具复制完整 Cookie '
+                  '（k=v; k2=v2 格式）粘贴到这里。保存后立即生效，'
+                  '只存本机 live 目录。',
                 ),
                 style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(
                   color: Theme.of(
@@ -1499,19 +1823,27 @@ class LiveMinePage extends StatelessWidget {
       await store.setCookieString(platform, controller.text.trim());
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(zh('${platform.label} Cookie 已保存'))),
+          SnackBar(
+            content: Text(
+              zh(
+                store.isLoggedIn(platform)
+                    ? '${config.name} Cookie 已保存，已检测到登录状态'
+                    : '${config.name} Cookie 已保存，但未检测到登录状态',
+              ),
+            ),
+          ),
         );
       }
     }
     controller.dispose();
   }
 
-  Future<void> _clearCookie(BuildContext context, LivePlatform platform) async {
+  Future<void> _logout(BuildContext context, _LiveAuthConfig config) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(zh('清除${platform.label} Cookie？')),
-        content: Text(zh('清除后该平台回到游客档位（可能限清晰度）。')),
+        title: Text(zh('退出${config.name}登录？')),
+        content: Text(zh('将清除本机保存的 Cookie 与网页登录状态，该平台回到游客档位。')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -1519,163 +1851,397 @@ class LiveMinePage extends StatelessWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(zh('清除')),
+            child: Text(zh('退出登录')),
           ),
         ],
       ),
     );
-    if (ok == true) await store.setCookieString(platform, '');
-  }
-
-  Future<void> _clearHistory(BuildContext context) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(zh('清空观看历史？')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(zh('取消')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(zh('清空')),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) await store.clearHistory();
+    if (ok != true) return;
+    await store.clearCookies(config.platform);
+    // 连 WebView 里的登录态一起清，下次网页登录不会自动带上旧账号。
+    for (final url in config.cookieUrls) {
+      try {
+        await CookieManager.instance().deleteCookies(url: WebUri(url));
+      } catch (_) {}
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(zh('${config.name}已退出登录'))));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 110),
-          children: [
-            Row(
-              spacing: 12,
-              children: [
-                Expanded(
-                  child: _statCard(
-                    context,
-                    Icons.favorite_rounded,
-                    '${store.favorites.length}',
-                    '关注房间',
-                  ),
-                ),
-                Expanded(
-                  child: _statCard(
-                    context,
-                    Icons.history_rounded,
-                    '${store.history.length}',
-                    '观看历史',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Text(
-              zh('平台账号 Cookie'),
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              zh('游客可看大部分房间；填登录 Cookie 解锁原画/高清档。'),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 10),
-            for (final p in LivePlatform.values) ...[
-              GlassCard(
-                child: ListTile(
-                  leading: Container(
-                    width: 12,
-                    height: 12,
-                    decoration: BoxDecoration(
-                      color: livePlatformColor(p),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  title: Text(zh(p.label)),
-                  subtitle: Text(
-                    store.cookiesFor(p).isEmpty
-                        ? zh('未填写（游客档位）')
-                        : zh('已填写 ${store.cookiesFor(p).length} 项'),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (store.cookiesFor(p).isNotEmpty)
-                        IconButton(
-                          tooltip: zh('清除'),
-                          icon: const Icon(Icons.delete_outline_rounded),
-                          onPressed: () => _clearCookie(context, p),
-                        ),
-                      FilledButton.tonal(
-                        onPressed: () => _editCookie(context, p),
-                        child: Text(
-                          zh(store.cookiesFor(p).isEmpty ? '填入' : '编辑'),
+    return Scaffold(
+      appBar: AppBar(title: Text(zh('三方认证'))),
+      body: ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+            children: [
+              for (final config in _liveAuthConfigs) ...[
+                GlassCard(
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      radius: 20,
+                      backgroundColor: livePlatformColor(config.platform),
+                      child: Text(
+                        config.name[0],
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                    ],
+                    ),
+                    title: Text(zh(config.name)),
+                    subtitle: Text(
+                      zh(_statusText(config)),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 4,
+                      children: [
+                        _statusPill(context, config),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                    onTap: () => _onPlatformTap(context, config),
                   ),
                 ),
+                const SizedBox(height: 10),
+              ],
+              const SizedBox(height: 2),
+              Text(
+                zh(
+                  '游客可看大部分房间，登录主要解锁原画/高清档。'
+                  '登录 Cookie 只保存在本机 live 目录，不会上传；'
+                  '退出登录会同时清除网页登录状态。',
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.5,
+                ),
               ),
-              const SizedBox(height: 10),
             ],
-            const SizedBox(height: 6),
-            GlassCard(
-              child: ListTile(
-                leading: const Icon(Icons.delete_sweep_outlined),
-                title: Text(zh('清空观看历史')),
-                subtitle: Text(zh('只清历史，不影响关注与 Cookie')),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: store.history.isEmpty
-                    ? null
-                    : () => _clearHistory(context),
-              ),
-            ),
-          ],
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
-  Widget _statCard(
-    BuildContext context,
-    IconData icon,
-    String value,
-    String label,
-  ) {
-    final theme = Theme.of(context);
-    return GlassCard(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Column(
-          spacing: 4,
-          children: [
-            Icon(icon, color: theme.colorScheme.primary),
-            Text(
-              value,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
+  String _statusText(_LiveAuthConfig config) {
+    final count = store.cookiesFor(config.platform).length;
+    if (store.isLoggedIn(config.platform)) return '已登录 · 已保存 $count 项 Cookie';
+    if (count > 0) return '未登录 · 已保存 $count 项 Cookie';
+    return '未登录（游客档位）';
+  }
+
+  Widget _statusPill(BuildContext context, _LiveAuthConfig config) {
+    final loggedIn = store.isLoggedIn(config.platform);
+    final scheme = Theme.of(context).colorScheme;
+    final color = loggedIn ? Colors.green : scheme.onSurfaceVariant;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        zh(loggedIn ? '已登录' : '未登录'),
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.2,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    );
+  }
+}
+
+/// 网页登录：WebView 打开平台官方登录页，顶部标题 + 「完成」，
+/// 完成后回读各域名 cookie 存入 live_store 对应平台（只存本机）。
+class _LiveWebLoginPage extends StatefulWidget {
+  const _LiveWebLoginPage({
+    required this.store,
+    required this.config,
+    required this.hint,
+  });
+
+  final LiveStore store;
+  final _LiveAuthConfig config;
+  final String hint;
+
+  @override
+  State<_LiveWebLoginPage> createState() => _LiveWebLoginPageState();
+}
+
+class _LiveWebLoginPageState extends State<_LiveWebLoginPage> {
+  InAppWebViewController? _controller;
+  Timer? _poll;
+  var _progress = 0.0;
+  var _busy = false;
+  var _detected = false;
+  DateTime? _lastBlockedAt;
+
+  @override
+  void initState() {
+    super.initState();
+    // 轮询检测登录标志 cookie，检测到只提示点「完成」保存，
+    // 不自动关页，避免登录流程中途被打断。
+    _poll = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _checkDetected(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<Map<String, String>> _collectCookies() async {
+    final urls = <String>{...widget.config.cookieUrls};
+    try {
+      final current = await _controller?.getUrl();
+      if (current != null && current.scheme.startsWith('http')) {
+        urls.add(current.toString());
+      }
+    } catch (_) {}
+    final result = <String, String>{};
+    for (final url in urls) {
+      try {
+        final cookies = await CookieManager.instance().getCookies(
+          url: WebUri(url),
+        );
+        for (final cookie in cookies) {
+          final name = cookie.name.trim();
+          final value = '${cookie.value}';
+          if (name.isNotEmpty && value.isNotEmpty) result[name] = value;
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
+
+  Future<void> _checkDetected() async {
+    if (_detected || _busy || _controller == null) return;
+    final cookies = await _collectCookies();
+    if (!mounted || _detected) return;
+    if (LiveStore.hasLoginCookie(widget.config.platform, cookies)) {
+      setState(() => _detected = true);
+    }
+  }
+
+  Future<void> _finish() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final cookies = await _collectCookies();
+      if (!mounted) return;
+      if (cookies.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(zh('未读取到 Cookie，请先在页面内完成登录'))),
+        );
+        return;
+      }
+      if (!LiveStore.hasLoginCookie(widget.config.platform, cookies)) {
+        final saveAnyway = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(zh('未检测到登录状态')),
+            content: Text(
+              zh(
+                '可能还没登录完成。继续登录，或仍然保存当前 '
+                '${cookies.length} 项 Cookie（可能只是游客状态）。',
               ),
             ),
-            Text(
-              zh(label),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text(zh('继续登录')),
               ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: Text(zh('仍然保存')),
+              ),
+            ],
+          ),
+        );
+        if (saveAnyway != true || !mounted) return;
+      }
+      await widget.store.mergeCookies(widget.config.platform, cookies);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(zh('保存登录状态失败：$e'))));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _onBack() async {
+    final controller = _controller;
+    if (controller != null && await controller.canGoBack()) {
+      await controller.goBack();
+    } else if (mounted) {
+      Navigator.of(context).pop(false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: zh('关闭'),
+            icon: const Icon(Icons.close_rounded),
+            onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+          ),
+          title: Text(zh('${widget.config.name}登录')),
+          actions: [
+            IconButton(
+              tooltip: zh('刷新'),
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: _busy ? null : () => _controller?.reload(),
+            ),
+            TextButton(
+              onPressed: _busy ? null : _finish,
+              child: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(
+                      zh('完成'),
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
             ),
           ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              if (_progress < 1)
+                LinearProgressIndicator(value: _progress, minHeight: 2),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                color: (_detected ? Colors.green : scheme.primary)
+                    .withValues(alpha: 0.1),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    Icon(
+                      _detected
+                          ? Icons.check_circle_rounded
+                          : Icons.info_outline_rounded,
+                      size: 18,
+                      color: _detected ? Colors.green : scheme.primary,
+                    ),
+                    Expanded(
+                      child: Text(
+                        zh(
+                          _detected
+                              ? '已检测到登录状态，点右上角「完成」保存（只存本机）'
+                              : widget.hint,
+                        ),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(height: 1.4),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: InAppWebView(
+                  initialUrlRequest: URLRequest(
+                    url: WebUri(widget.config.loginUrl),
+                  ),
+                  initialSettings: InAppWebViewSettings(
+                    // 桌面 UA 才能拿到网页版登录（含短信/扫码入口），
+                    // 移动 UA 多被导去下载 App 或 H5 页，不下发网页 cookie。
+                    userAgent:
+                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                        'AppleWebKit/537.36 (KHTML, like Gecko) '
+                        'Chrome/131.0.0.0 Safari/537.36',
+                    javaScriptEnabled: true,
+                    domStorageEnabled: true,
+                    thirdPartyCookiesEnabled: true,
+                    supportZoom: true,
+                    useWideViewPort: true,
+                    loadWithOverviewMode: true,
+                    useShouldOverrideUrlLoading: true,
+                  ),
+                  onWebViewCreated: (controller) => _controller = controller,
+                  onProgressChanged: (_, progress) {
+                    if (mounted) {
+                      setState(() => _progress = progress / 100);
+                    }
+                  },
+                  onLoadStop: (_, _) => _checkDetected(),
+                  shouldOverrideUrlLoading: (_, action) async {
+                    final schemeName = action.request.url?.scheme ?? '';
+                    if (schemeName == 'http' ||
+                        schemeName == 'https' ||
+                        schemeName == 'about' ||
+                        schemeName == 'data' ||
+                        schemeName == 'blob') {
+                      return NavigationActionPolicy.ALLOW;
+                    }
+                    // 拦截 intent:// 等跳 App 的深链，留在网页内登录。
+                    final now = DateTime.now();
+                    if (mounted &&
+                        (_lastBlockedAt == null ||
+                            now.difference(_lastBlockedAt!) >
+                                const Duration(seconds: 3))) {
+                      _lastBlockedAt = now;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(zh('已阻止跳转到外部应用，请在网页内完成登录')),
+                        ),
+                      );
+                    }
+                    return NavigationActionPolicy.CANCEL;
+                  },
+                  onCreateWindow: (controller, action) async {
+                    final request = action.request;
+                    if (request.url != null) {
+                      await controller.loadUrl(urlRequest: request);
+                    }
+                    return true;
+                  },
+                  onReceivedError: (_, request, error) {
+                    if (request.isForMainFrame != true || !mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(zh('页面加载失败：${error.description}')),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
