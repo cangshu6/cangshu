@@ -827,7 +827,7 @@ class _NovelShelfPageState extends State<NovelShelfPage> {
         final file = files[i];
         try {
           // 超大文件整读+解析必 OOM/ANR，先按大小拦下计失败。
-          if (file.size > 64 * 1024 * 1024) {
+          if (((await file.length()) ?? 0) > 64 * 1024 * 1024) {
             failed++;
             continue;
           }
@@ -2036,7 +2036,7 @@ class _NovelSourcesPageState extends State<NovelSourcesPage> {
     for (final file in files) {
       if (!mounted) return;
       try {
-        if (file.size > 32 * 1024 * 1024) {
+        if (((await file.length()) ?? 0) > 32 * 1024 * 1024) {
           if (mounted) _toast(context, '导入失败：文件过大');
           continue;
         }
@@ -3714,7 +3714,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     if (files.isEmpty || !mounted) return;
     try {
       final file = files.first;
-      if (file.size > 128 * 1024 * 1024) {
+      if (((await file.length()) ?? 0) > 128 * 1024 * 1024) {
         if (mounted) _toast(context, '导入失败：备份文件过大');
         return;
       }
@@ -3788,7 +3788,7 @@ class _NovelSettingsPageState extends State<NovelSettingsPage> {
     var last = '';
     for (final file in files) {
       try {
-        if (file.size > 32 * 1024 * 1024) continue;
+        if (((await file.length()) ?? 0) > 32 * 1024 * 1024) continue;
         // 文件名去路径分隔符，防 ../ 写到 fonts 目录外。
         final safeName = file.name.replaceAll(RegExp(r'[/\\]'), '_');
         if (file.path != null) {
