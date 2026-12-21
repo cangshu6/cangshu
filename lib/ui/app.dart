@@ -20,6 +20,7 @@ import 'cover_blur.dart';
 import 'device_registration.dart';
 import 'comic/comic_app.dart';
 import 'music/music_app.dart';
+import 'live_stream/live_app.dart';
 import 'novel/novel_app.dart';
 import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
@@ -483,10 +484,15 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
             ),
           ),
           onOpenNovel: () => _navigator.currentState?.push(
-              MaterialPageRoute<void>(
-                  builder: (_) => const NovelAppPage(),
+            MaterialPageRoute<void>(
+              builder: (_) => const NovelAppPage(),
             ),
-        ),
+          ),
+          onOpenLive: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const LiveAppPage(),
+            ),
+          ),
         ),
       },
     );
