@@ -511,7 +511,7 @@ class NovelStore extends ChangeNotifier {
 
   File _cacheFile(String bookId, String chapterUrl) {
     final digest =
-        md5.convert(utf8.encode('v2|$bookId|$chapterUrl')).toString();
+        md5.convert(utf8.encode('v3|$bookId|$chapterUrl')).toString();
     return File(path.join(cacheDir.path, '$digest.txt'));
   }
 

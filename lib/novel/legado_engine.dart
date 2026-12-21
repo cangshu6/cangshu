@@ -2956,6 +2956,8 @@ var cache = {
     NovelChapterRef chapter, {
     bool applyPurifyRules = true,
     bool useCache = true,
+    String nextChapterUrl = '',
+    String prevChapterUrl = '',
   }) async {
     if (useCache) {
       final cached = await store.getCachedChapter(book.id, chapter.url);
@@ -2968,10 +2970,18 @@ var cache = {
       throw const FormatException('书源缺少 content 规则');
     }
     var pageUrl = chapter.url;
+    // 章节链接可能带 ,{"charset":"gbk"} 选项，子页链接通常不带；
+    // 选项要带到每个子页，否则子页按错编码解。visited 按剥掉
+    // 选项/锚点的地址比对，避免同一页两种写法认不出、或误判已访。
+    final chapterOptions = _parseUrlSpec(chapter.url).options;
+    final nextChapterKey =
+        nextChapterUrl.isEmpty ? '' : _pageKey(nextChapterUrl);
+    final prevChapterKey =
+        prevChapterUrl.isEmpty ? '' : _pageKey(prevChapterUrl);
     final visited = <String>{};
     final paragraphs = <String>[];
-    for (var page = 0; page < 10; page++) {
-      if (pageUrl.isEmpty || !visited.add(pageUrl)) break;
+    for (var page = 0; page < 30; page++) {
+      if (pageUrl.isEmpty || !visited.add(_pageKey(pageUrl))) break;
       final fetched = await _fetchSpec(source, pageUrl, baseUrl: source.url);
       final ctx = _Ctx(
         source: source,
@@ -2993,16 +3003,71 @@ var cache = {
         if (applied.isNotEmpty) text = '${applied.first}';
       }
       if (text.trim().isNotEmpty) paragraphs.add(text.trim());
+      // 正文分页：站点常把一章拆成多页（第(1/3)页、本章未完请翻页），
+      // 必须跟完所有子页，只取第一页正文就截在半句上。
+      // 1) 先按书源 nextContentUrl 规则取全部候选（规则可能返回
+      //    上一章/目录/下一章一排链接，只取第一个会误判已访而停）；
+      // 2) 规则缺失/求值失败/无有效候选时，自动找页面里文字为
+      //    「下一页」的链接兜底（不少源没写 nextContentUrl，
+      //    PureRead/Legado 同源能读全靠的就是跟子页）。
+      final candidates = <String>[];
       final nextRule = rule['nextContentUrl'] ?? '';
-      if (nextRule.trim().isEmpty) break;
-      var nextUrl = '';
-      try {
-        nextUrl = _resolveUrl(
-          fetched.finalUrl,
-          (await _evalFirstAsync(nextRule, fetched.text, ctx.fork())).trim(),
-        );
-      } catch (_) {}
-      if (nextUrl.isEmpty || visited.contains(nextUrl)) break;
+      if (nextRule.trim().isNotEmpty) {
+        try {
+          final items =
+              await _evalItemsAsync(nextRule, fetched.text, ctx.fork());
+          for (final item in items) {
+            final value = _itemToString(item, ctx).trim();
+            if (value.isNotEmpty) candidates.add(value);
+          }
+        } catch (_) {}
+      }
+      // 候选过滤：已访/上一章/下一章都不是子页。优先同章子页
+      // （文件名仅差 _2 后缀）；规则只给一个候选时信任规则；
+      // 一排导航链接里挑不出子页时退到自动找「下一页」。
+      String? pickNext(List<String> pool) {
+        final valid = <String>[];
+        for (final candidate in pool) {
+          final trimmed = candidate.trim();
+          if (trimmed.isEmpty ||
+              trimmed.startsWith('#') ||
+              trimmed.toLowerCase().startsWith('javascript:')) {
+            continue;
+          }
+          var resolved = _resolveUrl(fetched.finalUrl, trimmed);
+          if (resolved.isEmpty) continue;
+          // 子页没带选项时补上章节的 charset 等选项。
+          if (chapterOptions.isNotEmpty &&
+              _parseUrlSpec(resolved).options.isEmpty) {
+            resolved = '$resolved,${jsonEncode(chapterOptions)}';
+          }
+          final key = _pageKey(resolved);
+          if (visited.contains(key)) continue;
+          if (nextChapterKey.isNotEmpty && key == nextChapterKey) continue;
+          if (prevChapterKey.isNotEmpty && key == prevChapterKey) continue;
+          valid.add(resolved);
+        }
+        if (valid.isEmpty) return null;
+        final currentUri = _safeUri(_parseUrlSpec(fetched.finalUrl).url);
+        if (currentUri != null) {
+          for (final resolved in valid) {
+            final uri = _safeUri(_parseUrlSpec(resolved).url);
+            if (uri != null &&
+                uri.host == currentUri.host &&
+                _sameChapterPage(currentUri, uri)) {
+              return resolved;
+            }
+          }
+        }
+        return valid.length == 1 ? valid.first : null;
+      }
+
+      var nextUrl = pickNext(candidates) ?? '';
+      if (nextUrl.isEmpty) {
+        final auto = _autoNextPageUrl(fetched.text, fetched.finalUrl);
+        if (auto.isNotEmpty) nextUrl = pickNext([auto]) ?? '';
+      }
+      if (nextUrl.isEmpty) break;
       pageUrl = nextUrl;
     }
     var result = cleanChapterText(
@@ -3019,6 +3084,69 @@ var cache = {
       await store.cacheChapter(book.id, chapter.url, result);
     }
     return result;
+  }
+
+  /// 页面地址归一键：剥 ,{options} 与 #锚点，用于分页去重/比对。
+  static String _pageKey(String url) {
+    var value = _parseUrlSpec(url.trim()).url.trim();
+    final hash = value.indexOf('#');
+    if (hash >= 0) value = value.substring(0, hash);
+    return value;
+  }
+
+  /// 自动找正文子页的「下一页」链接（书源没写 nextContentUrl 时兜底）。
+  /// 只认文字为下一页类、与当前页同站且路径同章（同目录、文件名
+  /// 仅差 _2/-2 这类子页后缀，或仅 query 页码不同）的链接，
+  /// 避免误跟下一章/广告链接。
+  static String _autoNextPageUrl(String html, String baseUrl) {
+    if (!html.contains('<')) return '';
+    final document = html_parser.parse(html);
+    final baseUri = _safeUri(_parseUrlSpec(baseUrl).url);
+    if (baseUri == null) return '';
+    for (final anchor in document.querySelectorAll('a[href]')) {
+      final label = _normLine(anchor.text);
+      final isNextPage = label == '下一页' ||
+          label == '下页' ||
+          label == '点击下一页' ||
+          label == '本章未完点击下一页' ||
+          label == '本章未完请翻页' ||
+          label == '继续阅读' ||
+          label == '下一页继续阅读';
+      if (!isNextPage) continue;
+      final href = (anchor.attributes['href'] ?? '').trim();
+      if (href.isEmpty ||
+          href.startsWith('#') ||
+          href.toLowerCase().startsWith('javascript:')) {
+        continue;
+      }
+      final resolved = _resolveUrl(baseUrl, href);
+      final uri = _safeUri(_parseUrlSpec(resolved).url);
+      if (uri == null || uri.host != baseUri.host) continue;
+      if (_pageKey(resolved) == _pageKey(baseUrl)) continue;
+      if (!_sameChapterPage(baseUri, uri)) continue;
+      return resolved;
+    }
+    return '';
+  }
+
+  /// 两个地址是不是同一章的子页：路径相同仅 query 不同，
+  /// 或同目录且文件名去掉子页后缀（_2、-2、2）后相同。
+  static bool _sameChapterPage(Uri a, Uri b) {
+    if (a.path == b.path) return true;
+    String stem(String path) {
+      final slash = path.lastIndexOf('/');
+      final dir = slash >= 0 ? path.substring(0, slash + 1) : '';
+      var name = slash >= 0 ? path.substring(slash + 1) : path;
+      name = name.replaceFirst(RegExp(r'\.[a-zA-Z0-9]+$'), '');
+      name = name.replaceFirst(RegExp(r'[_\-]\d+$'), '');
+      return '$dir$name';
+    }
+
+    if (stem(a.path) == stem(b.path)) return true;
+    // /123456.html -> /123456/2.html 这类子页写法。
+    final aNoExt = a.path.replaceFirst(RegExp(r'\.[a-zA-Z0-9]+$'), '');
+    return RegExp('^${RegExp.escape(aNoExt)}/\\d+(\\.[a-zA-Z0-9]+)?\$')
+        .hasMatch(b.path);
   }
 
   // ================= 测试 / 测速 =================
@@ -3128,8 +3256,10 @@ var cache = {
     '报错', '举报', '分享', '上一节', '下一节', '回书目', '书目',
   };
 
-  static String _normLine(String line) =>
-      line.replaceAll(RegExp(r'[\s　【】\[\]（）()《》<>|｜·・\-—_~～:：,，.。!！?？]'), '');
+  static String _normLine(String line) => line.replaceAll(
+        RegExp(r'[\s　【】\[\]（）()《》<>|｜·・\-—_~～:：,，.。!！?？↑↓←→↗↖↘↙▲▼△▽»«›‹]'),
+        '',
+      );
 
   /// 整行是不是导航/工具文字（含多词拼一行，如「上一章 目录 下一章」）。
   static bool _isNavText(String line) {
@@ -3137,7 +3267,7 @@ var cache = {
     if (text.isEmpty) return true;
     if (_navWords.contains(_normLine(text))) return true;
     final tokens = text
-        .split(RegExp(r'[\s　|｜/·・\-—]+'))
+        .split(RegExp(r'[\s　|｜/·・\-—↑↓←→]+'))
         .map(_normLine)
         .where((token) => token.isNotEmpty)
         .toList();
