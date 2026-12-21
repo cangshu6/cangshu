@@ -1124,15 +1124,77 @@ class LegadoEngine {
         }
         ctx.md5Cache['DIGEST:${need.payload}'] = digestText;
       case 'GETSTRING':
-        final value = await _evalFirstAsync(
-          need.payload,
-          ctx.currentContent,
-          ctx.fork(),
-        );
+        final (rule, content) = _needRuleContent(need.payload, ctx);
+        final value = await _evalFirstAsync(rule, content, ctx.fork());
         ctx.getStringCache[need.payload] = value;
+      case 'GETSTRINGLIST':
+        final (rule, content) = _needRuleContent(need.payload, ctx);
+        final items = await _evalItemsAsync(rule, content, ctx.fork());
+        ctx.getStringCache['LIST:${need.payload}'] = jsonEncode(
+          [for (final item in items) _itemToString(item, ctx)],
+        );
+      case 'GETELEMENTS':
+        final (rule, content) = _needRuleContent(need.payload, ctx);
+        final items = _flattenListItems(
+          await _evalItemsAsync(rule, content, ctx.fork()),
+        );
+        ctx.getStringCache['ELEMENTS:${need.payload}'] = jsonEncode([
+          for (final item in items)
+            if (item is Map || item is List || item is num || item is bool)
+              item
+            else
+              _itemToString(item, ctx),
+        ]);
       default:
         throw FormatException('不支持的 JS 能力：${need.kind}');
     }
+  }
+
+  /// java.getString/getElements 的 need payload：普通规则原文，
+  /// 或  + JSON{rule, content}（脚本先 java.setContent
+  /// 或传了第二参内容时，规则要在那份内容上求值，Legado 语义）。
+  (String, dynamic) _needRuleContent(String payload, _Ctx ctx) {
+    if (payload.startsWith('\u0001')) {
+      final decoded = _looseJson(payload.substring(1));
+      if (decoded is Map && decoded['rule'] != null) {
+        return ('${decoded['rule']}', decoded['content']);
+      }
+    }
+    return (payload, ctx.currentContent);
+  }
+
+  /// init 规则（ruleBookInfo.init / ruleToc.init，Legado 语义）：
+  /// 先在页面内容上求值，结果替换为后续字段/chapterList 的
+  /// 作用域。@js: 里 java.ajax 拉目录接口、JSONPath 取
+  /// $.data、CSS 选容器都走这里；不执行 init 时 chapterList
+  /// 在详情 JSON 上匹配 0 项。单结果取该项，多结果保留整表
+  /// （JSONPath [*] / CSS 多元素时 chapterList 再在其上选）；
+  /// init 无结果时回退原内容（部分源 init 只是预处理）。
+  /// 与 chapterList 共用 ctx，@put 变量、ajax 缓存、source.put
+  /// 都能传下去。
+  Future<dynamic> _applyInitRule(
+    String init,
+    dynamic content,
+    _Ctx ctx,
+  ) async {
+    if (init.trim().isEmpty) return content;
+    final scoped = await _evalItemsAsync(init, content, ctx);
+    if (scoped.isEmpty) return content;
+    return scoped.length == 1 ? scoped.first : scoped;
+  }
+
+  /// JS 里 book 对象的 Legado 字段名（origin/coverUrl/
+  /// latestChapterTitle 等），toc init/chapterList 的 @js:
+  /// 常拿 book.bookUrl/book.origin 拼目录接口。
+  static Map<String, dynamic> _bookJsMap(BookSource source, NovelBook book) {
+    return {
+      ...book.toJson(),
+      'origin': source.url,
+      'originName': book.sourceName,
+      'coverUrl': book.cover,
+      'latestChapterTitle': book.lastChapter,
+      'totalChapterNum': book.knownChapterCount,
+    };
   }
 
   void _applyPuts(_Ctx ctx) {
@@ -1402,14 +1464,23 @@ class LegadoEngine {
         text == r'$') {
       return _evalJsonPath(text, content);
     }
-    if ((content is Map || content is List) &&
-        !text.contains('@') &&
+    if (!text.contains('@') &&
         !text.contains(' ') &&
         !text.startsWith('.') &&
-        !text.startsWith('#')) {
-      // JSON 内容上的裸字段路径，如 data.list / name。
-      final values = _evalJsonPath('\$.$text', content);
-      if (values.isNotEmpty) return values;
+        !text.startsWith('#') &&
+        !RegExp(r'^(class|tag|id|text)\.').hasMatch(text) &&
+        RegExp(r'^[\w$-]+(\.[\w$-]+)*(\[.*\])?$').hasMatch(text)) {
+      // JSON 内容上的裸字段路径，如 data.chapters[*] / name。
+      // 内容是 JSON 字符串（详情/目录接口原文）时同样适用，
+      // 不然会误走 CSS 选择器匹配 0 项。
+      final isJsonContent = content is Map ||
+          content is List ||
+          (content is String && _looseJson(content) is Map) ||
+          (content is String && _looseJson(content) is List);
+      if (isJsonContent) {
+        final values = _evalJsonPath('\$.$text', content);
+        if (values.isNotEmpty) return values;
+      }
     }
 
     // XPath。
@@ -1630,7 +1701,15 @@ class LegadoEngine {
   List<dynamic> _evalCssChain(String rule, dynamic content, _Ctx ctx) {
     final segments = _splitSegments(rule);
     if (segments.isEmpty) return const [];
-    var current = <dynamic>[content];
+    // init 选出多个元素时作用域是元素表，链式规则逐个容器选。
+    var current = <dynamic>[
+      if (content is List &&
+          content.isNotEmpty &&
+          content.every((e) => e is dom.Element || e is dom.Document))
+        ...content
+      else
+        content,
+    ];
     for (final segment in segments) {
       final next = <dynamic>[];
       for (final item in current) {
@@ -1751,10 +1830,20 @@ class LegadoEngine {
       var end = bounds.length > 1 && bounds[1].trim().isNotEmpty
           ? int.tryParse(bounds[1].trim()) ?? list.length
           : list.length;
+      final step =
+          bounds.length > 2 ? int.tryParse(bounds[2].trim()) ?? 1 : 1;
       start = normalize(start).clamp(0, list.length);
       end = normalize(end).clamp(0, list.length);
-      if (end <= start) return const [];
-      return list.sublist(start, end);
+      if (step == 0) return const [];
+      if (step > 0) {
+        return [
+          for (var i = start; i < end; i += step) list[i],
+        ];
+      }
+      final from = bounds[0].trim().isEmpty ? list.length - 1 : start;
+      return [
+        for (var i = from; i >= end && i >= 0; i += step) list[i],
+      ];
     }
     final out = <dynamic>[];
     for (final part in spec.split(',')) {
@@ -2173,7 +2262,22 @@ class LegadoEngine {
           ];
           continue;
         }
+        if (i < text.length && text[i] == '[') {
+          // $..['name'] / $..[0] / $..[?(...)]：自有+后代节点
+          // 逐个套括号段（Jayway 递归语义）。
+          final close = _matchingBracket(text, i);
+          if (close < 0) break;
+          final inner = text.substring(i + 1, close).trim();
+          i = close + 1;
+          final pool = <dynamic>[
+            for (final node in current) node,
+            for (final node in current) ..._descendantValues(node),
+          ];
+          current = _applyJsonBracket(pool, inner);
+          continue;
+        }
         final name = _readPathName(text, i);
+        if (name.isEmpty) break;
         i += name.length;
         current = [
           for (final node in current) ..._recursiveFind(node, name),
@@ -2191,11 +2295,16 @@ class LegadoEngine {
         if (name.isEmpty) break;
         i += name.length;
         // Jayway 不定路径语义：当前节点是数组时逐元素取字段
-        // （$.data.chapters.name 这类写法）。
+        // （$.data.chapters.name 这类写法）。length 对数组/
+        // 字符串取长度（$.data.chapters.length）。
         current = [
           for (final node in current)
             if (node is Map && node[name] != null)
               node[name]
+            else if (name == 'length' && node is List)
+              node.length
+            else if (name == 'length' && node is String)
+              node.length
             else if (node is List)
               for (final element in node)
                 if (element is Map && element[name] != null) element[name],
@@ -2214,8 +2323,13 @@ class LegadoEngine {
   }
 
   static String _readPathName(String text, int start) {
+    // 字段名可含中文等非 ASCII（$.章节列表），读到 . 或 [ 为止。
     var i = start;
-    while (i < text.length && RegExp(r'[\w$-]').hasMatch(text[i])) {
+    while (i < text.length &&
+        text[i] != '.' &&
+        text[i] != '[' &&
+        text[i] != ']' &&
+        text[i].trim().isNotEmpty) {
       i++;
     }
     return text.substring(start, i);
@@ -2246,39 +2360,46 @@ class LegadoEngine {
     if (inner == '*') {
       return [for (final node in current) ..._childValues(node)];
     }
-    final quoted = RegExp(r'''^["'](.*)["']$''').firstMatch(inner);
-    if (quoted != null) {
-      final name = quoted.group(1)!;
+    // 并集键 $['a','b']。
+    if (inner.startsWith("'") || inner.startsWith('"')) {
+      final names = [
+        for (final match
+            in RegExp('["\\']([^"\\']*)["\\']').allMatches(inner))
+          match.group(1)!,
+      ];
       return [
         for (final node in current)
-          if (node is Map && node[name] != null)
-            node[name]
-          else if (node is List)
-            for (final element in node)
-              if (element is Map && element[name] != null) element[name],
+          for (final name in names)
+            if (node is Map && node[name] != null)
+              node[name]
+            else if (node is List)
+              for (final element in node)
+                if (element is Map && element[name] != null) element[name],
+      ];
+    }
+    // 脚本下标 [(@.length-1)] / [(@.length)]。
+    final script = RegExp(r'^\(\s*@\.length\s*([+-]\s*\d+)?\s*\)$')
+        .firstMatch(inner);
+    if (script != null) {
+      final delta =
+          int.tryParse((script.group(1) ?? '0').replaceAll(' ', '')) ?? 0;
+      return [
+        for (final node in current)
+          if (node is List &&
+              node.length + delta >= 0 &&
+              node.length + delta < node.length)
+            node[node.length + delta],
       ];
     }
     if (inner.startsWith('?(') && inner.endsWith(')')) {
       final condition = inner.substring(2, inner.length - 1).trim();
-      final match = RegExp(
-        r'''^@\.([\w$-]+)\s*(==|!=|contains)\s*["']?([^"']*)["']?$''',
-      ).firstMatch(condition);
-      if (match == null) return const [];
-      final field = match.group(1)!;
-      final op = match.group(2)!;
-      final expected = match.group(3)!;
       final out = <dynamic>[];
       for (final node in current) {
         final candidates = node is List ? node : [node];
         for (final candidate in candidates) {
-          if (candidate is! Map) continue;
-          final actual = '${candidate[field] ?? ''}';
-          final ok = switch (op) {
-            '==' => actual == expected,
-            '!=' => actual != expected,
-            _ => actual.contains(expected),
-          };
-          if (ok) out.add(candidate);
+          if (_jsonFilterMatches(condition, candidate)) {
+            out.add(candidate);
+          }
         }
       }
       return out;
@@ -2293,6 +2414,177 @@ class LegadoEngine {
       }
     }
     return out;
+  }
+
+  /// JSONPath 过滤 [?(...)]：&& / || 组合，@.a.b / @['a'] /
+  /// @ 本身，== != > >= < <= =~ !~ contains in nin，
+  /// 字面量可为引号串/数字/true/false/null/[列表]，裸
+  /// @.field 表示存在且非空。Jayway 常用子集。
+  static bool _jsonFilterMatches(String condition, dynamic candidate) {
+    for (final orPart in _splitFilterTop(condition, '||')) {
+      var ok = true;
+      for (final term in _splitFilterTop(orPart, '&&')) {
+        if (!_jsonFilterTerm(term.trim(), candidate)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  static List<String> _splitFilterTop(String text, String separator) {
+    final parts = <String>[];
+    var depth = 0;
+    String? quote;
+    var start = 0;
+    for (var i = 0; i < text.length; i++) {
+      final char = text[i];
+      if (quote != null) {
+        if (char == r'\') i++;
+        if (i < text.length && text[i] == quote) quote = null;
+        continue;
+      }
+      if (char == '"' || char == "'") {
+        quote = char;
+      } else if (char == '[' || char == '(') {
+        depth++;
+      } else if (char == ']' || char == ')') {
+        if (depth > 0) depth--;
+      } else if (depth == 0 && text.startsWith(separator, i)) {
+        parts.add(text.substring(start, i));
+        i += separator.length - 1;
+        start = i + 1;
+      }
+    }
+    parts.add(text.substring(start));
+    return parts;
+  }
+
+  static bool _jsonFilterTerm(String term, dynamic candidate) {
+    var text = term.trim();
+    if (text.startsWith('(') && text.endsWith(')')) {
+      return _jsonFilterMatches(
+        text.substring(1, text.length - 1),
+        candidate,
+      );
+    }
+    var negate = false;
+    if (text.startsWith('!') && !text.startsWith('!=')) {
+      negate = true;
+      text = text.substring(1).trim();
+    }
+    final match = RegExp(
+      r'^@((?:\.[^\s=!<>~]+|\[[^\]]*\])*)\s*'
+      r'(==|!=|>=|<=|=~|!~|>|<|contains|in|nin)?\s*(.*)$',
+      dotAll: true,
+    ).firstMatch(text);
+    if (match == null) return false;
+    final pathPart = match.group(1) ?? '';
+    final op = match.group(2);
+    final rawLiteral = (match.group(3) ?? '').trim();
+    dynamic actual = candidate;
+    var exists = true;
+    for (final segment in RegExp(r'\.([^\.\[]+)|\[([^\]]*)\]')
+        .allMatches(pathPart)) {
+      final key = (segment.group(1) ??
+              (segment.group(2) ?? '').replaceAll(RegExp('^["\\']|["\\']$'), ''))
+          .trim();
+      if (actual is Map && actual.containsKey(key)) {
+        actual = actual[key];
+      } else if (actual is List && key == 'length') {
+        actual = actual.length;
+      } else if (actual is String && key == 'length') {
+        actual = actual.length;
+      } else if (actual is List && int.tryParse(key) != null) {
+        final index = int.parse(key);
+        if (index < 0 || index >= actual.length) {
+          exists = false;
+          break;
+        }
+        actual = actual[index];
+      } else {
+        exists = false;
+        break;
+      }
+    }
+    bool result;
+    if (op == null) {
+      result = exists && actual != null && '$actual'.isNotEmpty;
+    } else if (!exists) {
+      result = op == '!=' || op == 'nin';
+    } else {
+      final literal = _jsonLiteral(rawLiteral);
+      result = switch (op) {
+        '==' => _jsonLooseEquals(actual, literal),
+        '!=' => !_jsonLooseEquals(actual, literal),
+        '>' => _jsonCompare(actual, literal) > 0,
+        '>=' => _jsonCompare(actual, literal) >= 0,
+        '<' => _jsonCompare(actual, literal) < 0,
+        '<=' => _jsonCompare(actual, literal) <= 0,
+        '=~' => _jsonRegexMatch(actual, rawLiteral),
+        '!~' => !_jsonRegexMatch(actual, rawLiteral),
+        'contains' => actual is List
+            ? actual.any((e) => _jsonLooseEquals(e, literal))
+            : '$actual'.contains('$literal'),
+        'in' => literal is List &&
+            literal.any((e) => _jsonLooseEquals(actual, e)),
+        'nin' => !(literal is List &&
+            literal.any((e) => _jsonLooseEquals(actual, e))),
+        _ => false,
+      };
+    }
+    return negate ? !result : result;
+  }
+
+  static dynamic _jsonLiteral(String raw) {
+    final text = raw.trim();
+    if (text.length >= 2 &&
+        ((text.startsWith("'") && text.endsWith("'")) ||
+            (text.startsWith('"') && text.endsWith('"')))) {
+      return text.substring(1, text.length - 1);
+    }
+    if (text == 'true') return true;
+    if (text == 'false') return false;
+    if (text == 'null') return null;
+    final number = num.tryParse(text);
+    if (number != null) return number;
+    if (text.startsWith('[')) {
+      final parsed = _looseJson(text.replaceAll("'", '"'));
+      if (parsed is List) return parsed;
+    }
+    return text;
+  }
+
+  static bool _jsonLooseEquals(dynamic a, dynamic b) {
+    if (a == null || b == null) return a == null && b == null;
+    final na = a is num ? a : num.tryParse('$a');
+    final nb = b is num ? b : num.tryParse('$b');
+    if (na != null && nb != null) return na == nb;
+    return '$a' == '$b';
+  }
+
+  static int _jsonCompare(dynamic a, dynamic b) {
+    final na = a is num ? a : num.tryParse('$a');
+    final nb = b is num ? b : num.tryParse('$b');
+    if (na != null && nb != null) return na.compareTo(nb);
+    return '$a'.compareTo('$b');
+  }
+
+  static bool _jsonRegexMatch(dynamic actual, String rawLiteral) {
+    var pattern = rawLiteral.trim();
+    if (pattern.startsWith('/')) {
+      final lastSlash = pattern.lastIndexOf('/');
+      if (lastSlash > 0) pattern = pattern.substring(1, lastSlash);
+    } else {
+      pattern = '${_jsonLiteral(pattern)}';
+    }
+    try {
+      return RegExp(pattern).hasMatch('$actual');
+    } catch (_) {
+      return false;
+    }
   }
 
   static List<dynamic> _childValues(dynamic node) {
@@ -2338,6 +2630,11 @@ class LegadoEngine {
   /// //tag[@attr='v']/text()、//tag[contains(@class,'x')]、
   /// /html/body/div[1]/a/@href、.//tag、//tag[contains(text(),'x')]。
   List<dynamic> _evalXPath(String path, dynamic content, _Ctx ctx) {
+    if (content is List) {
+      return [
+        for (final element in content) ..._evalXPath(path, element, ctx),
+      ];
+    }
     final root = _asNode(content);
     if (root == null) return const [];
     var text = path.trim();
@@ -2571,15 +2868,23 @@ class LegadoEngine {
       }
       final decoded = _looseJson(result.stringResult);
       if (decoded is! Map) return result.stringResult;
-      final need = decoded['need'];
-      if (need is Map) {
-        throw _JsNeed('${need['kind']}', '${need['payload']}');
-      }
       final puts = decoded['puts'];
       if (puts is Map) {
         puts.forEach((key, value) {
-          ctx.pendingPuts['$key'] = '${value ?? ''}';
+          if (key == '__setContent') {
+            // java.setContent：改后续规则的作用域，不落盘。
+            final text = '${value ?? ''}';
+            final parsed = _looseJson(text);
+            ctx.currentContent =
+                (parsed is Map || parsed is List) ? parsed : text;
+          } else {
+            ctx.pendingPuts['$key'] = '${value ?? ''}';
+          }
         });
+      }
+      final need = decoded['need'];
+      if (need is Map) {
+        throw _JsNeed('${need['kind']}', '${need['payload']}');
       }
       return decoded['out'];
     } finally {
@@ -2654,6 +2959,13 @@ var title = __TITLE_JSON__;
 function __need(kind, payload) {
   if (!__needInfo) __needInfo = {kind: kind, payload: String(payload)};
   return '';
+}
+var __contentOverride = null;
+function __rulePayload(rule, content) {
+  var effective = content !== undefined && content !== null
+    ? content : __contentOverride;
+  if (effective === null || effective === undefined) return String(rule);
+  return '\u0001' + JSON.stringify({rule: String(rule), content: effective});
 }
 var source = {
   name: __SRCNAME_JSON__,
@@ -2810,12 +3122,12 @@ var java = {
     }
     return out;
   },
-  getString: function(rule) {
-    rule = String(rule);
-    if (Object.prototype.hasOwnProperty.call(__getStringCache, rule)) {
-      return __getStringCache[rule];
+  getString: function(rule, content) {
+    var payload = __rulePayload(rule, content);
+    if (Object.prototype.hasOwnProperty.call(__getStringCache, payload)) {
+      return __getStringCache[payload];
     }
-    return __need('GETSTRING', rule);
+    return __need('GETSTRING', payload);
   },
   toast: function() {},
   longToast: function() {},
@@ -2840,12 +3152,32 @@ var java = {
   },
   openUrl: function() {},
   sleep: function() {},
-  getStringList: function(rule) {
-    var v = java.getString(rule);
-    return v ? [v] : [];
+  getStringList: function(rule, content) {
+    var payload = __rulePayload(rule, content);
+    var cacheKey = 'LIST:' + payload;
+    if (Object.prototype.hasOwnProperty.call(__getStringCache, cacheKey)) {
+      try { return JSON.parse(__getStringCache[cacheKey]); }
+      catch (e) { return []; }
+    }
+    __need('GETSTRINGLIST', payload);
+    return [];
   },
-  getElements: function(rule) { return []; },
-  setContent: function(content) { result = content; },
+  getElements: function(rule, content) {
+    var payload = __rulePayload(rule, content);
+    var cacheKey = 'ELEMENTS:' + payload;
+    if (Object.prototype.hasOwnProperty.call(__getStringCache, cacheKey)) {
+      try { return JSON.parse(__getStringCache[cacheKey]); }
+      catch (e) { return []; }
+    }
+    __need('GETELEMENTS', payload);
+    return [];
+  },
+  setContent: function(content) {
+    result = content;
+    __contentOverride = content;
+    __puts['__setContent'] =
+      typeof content === 'string' ? content : JSON.stringify(content);
+  },
   refreshTocUrl: function() {},
   reGetBook: function() {},
   refreshBookInfo: function() {},
@@ -6431,18 +6763,14 @@ var Jsoup = __JsoupClass;
     final ctx = _Ctx(
       source: source,
       baseUrl: fetched.finalUrl,
-      bookMap: book.toJson(),
+      bookMap: _bookJsMap(source, book),
     );
     // Legado 语义：init 选出的元素是后续字段规则的作用域根，
     // 不生效时 author/kind 这类相对选择器会串到整页其他位置。
     dynamic scope = fetched.text;
-    final init = rule['init'] ?? '';
-    if (init.trim().isNotEmpty) {
-      try {
-        final scoped = await _evalItemsAsync(init, fetched.text, ctx);
-        if (scoped.isNotEmpty) scope = scoped.first;
-      } catch (_) {}
-    }
+    try {
+      scope = await _applyInitRule(rule['init'] ?? '', fetched.text, ctx);
+    } catch (_) {}
     Future<String> field(String name) async {
       final fieldRule = rule[name] ?? '';
       if (fieldRule.trim().isEmpty) return '';
@@ -6552,8 +6880,12 @@ var Jsoup = __JsoupClass;
             !_sameUrlSpec(effectiveBook.tocUrl, detailUrl)
         ? effectiveBook.tocUrl
         : detailUrl;
-    ({List<NovelChapterRef> chapters, int matched, String firstPage})
-        result;
+    ({
+      List<NovelChapterRef> chapters,
+      int matched,
+      String firstPage,
+      String debug,
+    }) result;
     Object? primaryError;
     try {
       result = await _tocPages(
@@ -6569,7 +6901,12 @@ var Jsoup = __JsoupClass;
     } catch (error) {
       if (primaryUrl == detailUrl) rethrow;
       primaryError = error;
-      result = (chapters: const [], matched: 0, firstPage: primaryUrl);
+      result = (
+        chapters: const [],
+        matched: 0,
+        firstPage: primaryUrl,
+        debug: '',
+      );
     }
     var usedDetailBody = primaryUrl == detailUrl;
     if (result.chapters.isEmpty && primaryUrl != detailUrl) {
@@ -6593,7 +6930,8 @@ var Jsoup = __JsoupClass;
     final chapters = result.chapters;
     lastTocDebug = '目录页 ${result.firstPage}'
         '${usedDetailBody ? '（详情页内容）' : ''}，'
-        '匹配 ${result.matched} 项，章节 ${chapters.length}';
+        '匹配 ${result.matched} 项，章节 ${chapters.length}'
+        '${result.debug.isEmpty ? '' : '，${result.debug}'}';
     if (chapters.isEmpty) {
       if (primaryError != null) throw primaryError;
       throw FormatException(
@@ -6632,8 +6970,13 @@ var Jsoup = __JsoupClass;
   /// [firstFetched] 非空时第一页直接用这份内容（详情页 body），
   /// 不发请求。匹配 0 章不抛错、返回空表，由调用方决定回退；
   /// 第一页抓取/解析抛错则上抛，后续页失败保留已抓章节。
-  Future<({List<NovelChapterRef> chapters, int matched, String firstPage})>
-      _tocPages(
+  Future<
+      ({
+        List<NovelChapterRef> chapters,
+        int matched,
+        String firstPage,
+        String debug,
+      })> _tocPages(
     BookSource source,
     NovelBook effectiveBook,
     Map<String, String> rule,
@@ -6648,6 +6991,7 @@ var Jsoup = __JsoupClass;
     final visitedPages = <String>{};
     var matchedItems = 0;
     var firstPageUrl = pageUrl;
+    var firstDebug = '';
     for (var page = 0; page < 20; page++) {
       if (pageUrl.isEmpty || !visitedPages.add(pageUrl)) break;
       if (page == 0) firstPageUrl = pageUrl;
@@ -6670,7 +7014,7 @@ var Jsoup = __JsoupClass;
       final ctx = _Ctx(
         source: source,
         baseUrl: fetched.finalUrl,
-        bookMap: effectiveBook.toJson(),
+        bookMap: _bookJsMap(source, effectiveBook),
       );
       final preUpdateJs = rule['preUpdateJs'] ?? '';
       if (preUpdateJs.trim().isNotEmpty) {
@@ -6678,10 +7022,33 @@ var Jsoup = __JsoupClass;
           await _evalItemsAsync(preUpdateJs, fetched.text, ctx);
         } catch (_) {}
       }
+      // ruleToc.init（Legado 语义）：先求值替换作用域再跑
+      // chapterList。不少 API 源 init 里 java.ajax 拉目录
+      // 接口或 $.data 取嵌套层，跳过 init 时 chapterList
+      // 在详情 JSON 上匹配 0 项。init 失败不吞：与
+      // chapterList 同等报错，方便定位。
+      final initRule = rule['init'] ?? '';
+      final dynamic tocScope;
+      try {
+        tocScope = await _applyInitRule(initRule, fetched.text, ctx);
+      } catch (_) {
+        if (chapters.isNotEmpty) break;
+        rethrow;
+      }
+      if (page == 0) {
+        final trimmed = fetched.text.trimLeft();
+        final kind = trimmed.startsWith('{') || trimmed.startsWith('[')
+            ? 'JSON'
+            : 'HTML/文本';
+        final ruleHint = chapterList.replaceAll(RegExp(r'\s+'), ' ');
+        firstDebug = 'init ${initRule.trim().isEmpty ? '无' : '有'}，'
+            '规则 ${ruleHint.length > 60 ? '${ruleHint.substring(0, 60)}…' : ruleHint}，'
+            '内容 $kind ${fetched.text.length} 字';
+      }
       List<dynamic> items;
       try {
         items = _flattenListItems(
-          await _evalItemsAsync(chapterList, fetched.text, ctx),
+          await _evalItemsAsync(chapterList, tocScope, ctx),
         );
       } catch (_) {
         if (chapters.isNotEmpty) break;
@@ -6750,6 +7117,7 @@ var Jsoup = __JsoupClass;
       chapters: chapters,
       matched: matchedItems,
       firstPage: firstPageUrl,
+      debug: firstDebug,
     );
   }
 
@@ -6760,6 +7128,19 @@ var Jsoup = __JsoupClass;
   /// chapterName 没取到时的兜底：元素文本 / JSON 常见键名。
   String _fallbackChapterTitle(dynamic item) {
     if (item is dom.Element) return _cleanField(_elementText(item));
+    if (item is String) {
+      // chapterList @js: 直接返回标题字符串表时用它本身；
+      // JSON/HTML 串不冒充标题。
+      final text = item.trim();
+      if (text.isNotEmpty &&
+          text.length <= 200 &&
+          !text.startsWith('{') &&
+          !text.startsWith('[') &&
+          !text.contains('<')) {
+        return _cleanField(text);
+      }
+      return '';
+    }
     if (item is Map) {
       for (final key in const [
         'chapterName',
@@ -6873,8 +7254,11 @@ var Jsoup = __JsoupClass;
       final ctx = _Ctx(
         source: source,
         baseUrl: fetched.finalUrl,
-        bookMap: book.toJson(),
-        chapterMap: chapter.toJson(),
+        bookMap: _bookJsMap(source, book),
+        chapterMap: {
+          ...chapter.toJson(),
+          'bookUrl': book.bookUrl,
+        },
         title: chapter.title,
       );
       final raw = await _evalFirstAsync(contentRule, fetched.text, ctx);
