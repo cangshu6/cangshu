@@ -1033,6 +1033,25 @@ class LegadoEngine {
       case 'MD5':
         ctx.md5Cache[need.payload] =
             md5.convert(utf8.encode(need.payload)).toString();
+      case 'DIGEST':
+        // java.digestHex / HMacHex 等：payload 为 JSON
+        // {algo, data, key?}，结果按 payload 缓存后重跑。
+        final spec = _looseJson(need.payload);
+        var digestText = '';
+        if (spec is Map) {
+          final algo = '${spec['algo'] ?? 'SHA-256'}'.toUpperCase();
+          final data = utf8.encode('${spec['data'] ?? ''}');
+          final hash = algo.contains('SHA-1') || algo == 'SHA1'
+              ? sha1
+              : algo.contains('MD5')
+                  ? md5
+                  : sha256;
+          final key = '${spec['key'] ?? ''}';
+          digestText = key.isEmpty
+              ? hash.convert(data).toString()
+              : Hmac(hash, utf8.encode(key)).convert(data).toString();
+        }
+        ctx.md5Cache['DIGEST:${need.payload}'] = digestText;
       case 'GETSTRING':
         final value = await _evalFirstAsync(
           need.payload,
@@ -1255,13 +1274,11 @@ class LegadoEngine {
       return _applyRuleSuffix(after, base, content, ctx);
     }
 
-    // {{JS表达式}}（规则语境，非 URL 模板）。
+    // {{JS表达式}}（规则语境，非 URL 模板）。表达式里可含对象
+    // 字面量/嵌套花括号，按配对扫描切分，不用非贪婪正则截断。
     if (text.contains('{{') && text.contains('}}')) {
       final input = _jsInput(content, ctx);
-      final replaced = text.replaceAllMapped(
-        RegExp(r'\{\{(.*?)\}\}', dotAll: true),
-        (match) => '${_runJs(match.group(1)!.trim(), input, ctx)}',
-      );
+      final replaced = _replaceJsTemplates(text, input, ctx);
       if (replaced.trim() == text.trim()) return [replaced];
       // 替换后若整体是新规则再求值一次；纯文本直接返回。
       if (RegExp(r'^[\w.#\[@$/:]').hasMatch(replaced.trim()) &&
@@ -1333,6 +1350,54 @@ class LegadoEngine {
     return _evalCssChain(text, content, ctx);
   }
 
+  /// 替换规则里的 {{JS}} 模板：扫描配对花括号（跳过字符串内
+  /// 的花括号），JS 按语句脚本执行（见 [_runJs]）。
+  String _replaceJsTemplates(String text, dynamic input, _Ctx ctx) {
+    final buffer = StringBuffer();
+    var i = 0;
+    while (i < text.length) {
+      final start = text.indexOf('{{', i);
+      if (start < 0) {
+        buffer.write(text.substring(i));
+        break;
+      }
+      buffer.write(text.substring(i, start));
+      var depth = 0;
+      String? quote;
+      var end = -1;
+      for (var j = start; j < text.length; j++) {
+        final char = text[j];
+        if (quote != null) {
+          if (char == r'\') {
+            j++;
+          } else if (char == quote) {
+            quote = null;
+          }
+          continue;
+        }
+        if (char == '"' || char == "'" || char == '`') {
+          quote = char;
+        } else if (char == '{') {
+          depth++;
+        } else if (char == '}') {
+          depth--;
+          if (depth == 0) {
+            end = j + 1;
+            break;
+          }
+        }
+      }
+      if (end < 0) {
+        buffer.write(text.substring(start));
+        break;
+      }
+      final code = text.substring(start + 2, end - 2).trim();
+      buffer.write('${_runJs(code, input, ctx) ?? ''}');
+      i = end;
+    }
+    return buffer.toString();
+  }
+
   /// 找 <js>...</js> 或 @js: 段，返回 (段起始, 段结束, JS代码)。
   static (int, int, String)? _findJsSegment(String text) {
     final jsStart = text.indexOf('<js>');
@@ -1344,7 +1409,18 @@ class LegadoEngine {
     }
     final atJs = text.indexOf('@js:');
     if (atJs >= 0) {
-      return (atJs, text.length, text.substring(atJs + 4));
+      // @js:脚本##正则##替换## 写法：顶层 ##（字符串/括号外）
+      // 之后是替换后缀，不是 JS（## 在 JS 里本就是非法记号）。
+      final code = text.substring(atJs + 4);
+      final hashIndex = _indexOfTopHash(code);
+      if (hashIndex > 0 && code.indexOf('##', hashIndex + 2) >= 0) {
+        return (
+          atJs,
+          atJs + 4 + hashIndex,
+          code.substring(0, hashIndex),
+        );
+      }
+      return (atJs, text.length, code);
     }
     return null;
   }
@@ -2362,62 +2438,68 @@ class LegadoEngine {
   }
 
   /// 同步执行一段 JS（jsLib 先行）。缺异步数据时抛 [_JsNeed]。
+  ///
+  /// Legado 语义（AnalyzeRule + Rhino eval）：规则 JS 是**语句脚本**，
+  /// 不是表达式——`var x = ...; result = x;`、`if (...) {...}`、
+  /// 多语句、函数声明都合法；脚本完成值（最后一条表达式的值）非
+  /// undefined 时用它，否则用 result 变量（入参即 result，脚本可
+  /// 改写）。顶层 `return` 是少数源的写法，eval 不接受，退到
+  /// 函数体形式。两种形式都失败时报与脚本形态相符的那个错误，
+  /// 不拿表达式形式的 'var' 语法错掩盖真实错误。
   dynamic _runJs(String code, dynamic input, _Ctx ctx) {
-    final trimmed = code.trim();
+    var trimmed = code.trim();
+    if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return input;
     if (trimmed.contains('Packages.') ||
         trimmed.contains('JavaImporter') ||
-        trimmed.contains('importPackage')) {
-      throw const FormatException('该书源 JS 使用了 Packages/Java 互操作，暂不支持');
+        trimmed.contains('importPackage') ||
+        trimmed.contains('importClass') ||
+        trimmed.contains('Java.type')) {
+      throw const FormatException(
+        '该书源 JS 使用了 Packages/Java 互操作，暂不支持',
+      );
     }
-    // 表达式式优先（result.replace(...)），失败退语句式
-    // （var x=...; result=...）。顶层 return 直接用语句式。
-    final statementFirst = RegExp(
-      r'(^|[;\n}])\s*(return|var|let|const|if|for|while|function)\b',
+    final hasTopReturn = RegExp(
+      r'(^|[;\n}])\s*return\b',
     ).hasMatch(trimmed);
-    final forms = statementFirst
-        ? const ['statement', 'expression']
-        : const ['expression', 'statement'];
-    Object? lastError;
+    final forms = hasTopReturn
+        ? const ['function', 'eval']
+        : const ['eval', 'function'];
+    Object? firstError;
     for (final form in forms) {
       try {
         return _runJsOnce(trimmed, input, ctx, form);
       } on _JsNeed {
         rethrow;
       } catch (e) {
-        lastError = e;
+        firstError ??= e;
       }
     }
-    throw FormatException('JS 执行失败：$lastError');
+    final firstLine = trimmed.split('\n').first.trim();
+    final hint = firstLine.length > 60
+        ? '${firstLine.substring(0, 60)}…'
+        : firstLine;
+    throw FormatException('JS 执行失败：$firstError（脚本首行：$hint）');
   }
 
   dynamic _runJsOnce(String code, dynamic input, _Ctx ctx, String form) {
     final runtime = getJavascriptRuntime();
     try {
-      final shim = _jsShim(input, ctx);
-      var result = runtime.evaluate(shim);
-      _pumpJs(runtime);
-      if (result.isError) {
-        throw FormatException('JS 环境初始化失败：${result.stringResult}');
-      }
+      // shim + jsLib + 规则脚本同一脚本执行：jsLib 里 let/const/
+      // function 声明与规则同作用域（分开 evaluate 时词法声明
+      // 不跨脚本，规则引用 jsLib 函数会 ReferenceError）。
       final jsLib = ctx.source.jsLib.trim();
-      if (jsLib.isNotEmpty) {
-        result = runtime.evaluate(jsLib);
-        _pumpJs(runtime);
-        final need = _readJsNeed(runtime);
-        if (need != null) throw need;
-        if (result.isError) {
-          throw FormatException('jsLib 执行失败：${result.stringResult}');
-        }
-      }
-      final wrapped = form == 'expression'
-          ? 'var __out = (function(){ return (\n$code\n); })();\n'
-              'JSON.stringify({out: __out === undefined ? null : __out, '
-              'puts: __puts, need: __needInfo});'
-          : 'var __out = (function(){\n$code\n; return result; })();\n'
-              'JSON.stringify({out: __out === undefined ? null : __out, '
-              'puts: __puts, need: __needInfo});';
-      result = runtime.evaluate(wrapped);
+      final wrapped = form == 'eval'
+          ? 'var __completion = eval(${jsonEncode(code)});\n'
+              'var __out = __completion === undefined ? result : __completion;\n'
+          : 'var __out = (function(){\n$code\n})();\n'
+              'if (__out === undefined) __out = result;\n';
+      final script = '${_jsShim(input, ctx)}\n;\n'
+          '${jsLib.isEmpty ? '' : '$jsLib\n;\n'}'
+          '$wrapped'
+          'JSON.stringify({out: __out === undefined ? null : __out, '
+          'puts: __puts, need: __needInfo});';
+      final result = runtime.evaluate(script);
       _pumpJs(runtime);
       if (result.isError) {
         final need = _readJsNeed(runtime);
@@ -2512,13 +2594,18 @@ var source = {
   bookSourceName: __SRCNAME_JSON__,
   bookSourceUrl: __SRCURL_JSON__,
   key: __SRCURL_JSON__,
-  getVariable: function() { return __vars['variable'] || ''; },
+  getVariable: function() {
+    return __puts['variable'] != null ? __puts['variable']
+      : (__vars['variable'] || '');
+  },
   putVariable: function(v) {
     __puts['variable'] = String(v == null ? '' : v);
     return v;
   },
   get: function(k) {
-    var v = __vars[String(k)];
+    k = String(k);
+    if (__puts[k] != null) return __puts[k];
+    var v = __vars[k];
     return v == null ? '' : v;
   },
   put: function(k, v) {
@@ -2526,11 +2613,31 @@ var source = {
     return v;
   },
   getKey: function() { return __SRCURL_JSON__; },
-  getTag: function() { return __SRCNAME_JSON__; }
+  getTag: function() { return __SRCNAME_JSON__; },
+  getLoginInfo: function() {
+    return __puts['__loginInfo'] != null ? __puts['__loginInfo']
+      : (__vars['__loginInfo'] || '');
+  },
+  putLoginInfo: function(v) {
+    __puts['__loginInfo'] = String(v == null ? '' : v);
+    return true;
+  },
+  removeLoginInfo: function() { __puts['__loginInfo'] = ''; },
+  getLoginHeaderMap: function() {
+    try { return JSON.parse(__vars['__loginHeader'] || '{}'); }
+    catch (e) { return {}; }
+  },
+  putLoginHeader: function(v) {
+    __puts['__loginHeader'] =
+      typeof v === 'string' ? v : JSON.stringify(v || {});
+  },
+  removeLoginHeader: function() { __puts['__loginHeader'] = ''; },
+  login: function() { throw new Error('不支持登录表单自动化（loginUrl）'); }
 };
 var cookie = {
   getCookie: function(url) { return __COOKIE_JSON__; },
-  setCookie: function(url, c) { __puts['__cookie'] = String(c || ''); }
+  setCookie: function(url, c) { __puts['__cookie'] = String(c || ''); },
+  removeCookie: function(url) { __puts['__cookie'] = ''; }
 };
 var __B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 function __utf8Bytes(s) {
@@ -2657,12 +2764,296 @@ var java = {
   timeFormat: function(t) { return String(t); },
   encodeURI: function(s) { return encodeURIComponent(String(s)); },
   webView: function() { throw new Error('不支持 webView 规则'); },
-  startBrowser: function() { throw new Error('不支持 startBrowser'); }
+  webViewGetSource: function() { throw new Error('不支持 webView 规则'); },
+  webViewGetOverrideUrl: function() {
+    throw new Error('不支持 webView 规则');
+  },
+  startBrowser: function() { throw new Error('不支持 startBrowser'); },
+  startBrowserAwait: function() {
+    throw new Error('不支持 startBrowserAwait');
+  },
+  openUrl: function() {},
+  sleep: function() {},
+  getStringList: function(rule) {
+    var v = java.getString(rule);
+    return v ? [v] : [];
+  },
+  getElements: function(rule) { return []; },
+  setContent: function(content) { result = content; },
+  refreshTocUrl: function() {},
+  reGetBook: function() {},
+  refreshBookInfo: function() {},
+  md5Encode16: function(s) {
+    var h = java.md5Encode(s);
+    return h ? h.substring(8, 24) : h;
+  },
+  digestHex: function(data, algo) {
+    var payload = JSON.stringify({algo: String(algo || 'SHA-256'),
+      data: String(data == null ? '' : data)});
+    var cacheKey = 'DIGEST:' + payload;
+    if (Object.prototype.hasOwnProperty.call(__md5Cache, cacheKey)) {
+      return __md5Cache[cacheKey];
+    }
+    return __need('DIGEST', payload);
+  },
+  HMacHex: function(data, key, algo) {
+    var payload = JSON.stringify({algo: String(algo || 'HmacSHA256'),
+      data: String(data == null ? '' : data),
+      key: String(key == null ? '' : key)});
+    var cacheKey = 'DIGEST:' + payload;
+    if (Object.prototype.hasOwnProperty.call(__md5Cache, cacheKey)) {
+      return __md5Cache[cacheKey];
+    }
+    return __need('DIGEST', payload);
+  },
+  HMacBase64: function(data, key, algo) {
+    var hex = java.HMacHex(data, key, algo);
+    return hex ? __bytesToB64(__hexToBytes(hex)) : hex;
+  },
+  aesBase64DecodeToString: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).decryptStr(data);
+  },
+  aesDecodeToString: function(data, key, transformation, iv) {
+    var bytes = Array.isArray(data) ? __toBytes(data) : __hexToBytes(data);
+    return __bytesToStr(__aesCrypt(bytes, __toBytes(key),
+      iv == null ? null : __toBytes(iv), transformation, true));
+  },
+  createSymmetricCrypto: function(transformation, key, iv) {
+    return __symCrypto(transformation, key, iv);
+  },
+  hexDecodeToString: function(s) { return __bytesToStr(__hexToBytes(s)); },
+  strToBytes: function(s) { return __utf8Bytes(s); },
+  bytesToStr: function(bytes) { return __bytesToStr(__toBytes(bytes)); },
+  base64EncodeToString: function(s) { return __b64enc(s); },
+  timeFormatUTC: function(t) { return String(t); },
+  htmlFormat: function(s) {
+    return String(s == null ? '' : s)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  },
+  toNumChapter: function(s) {
+    var m = String(s == null ? '' : s).match(/\d+/);
+    return m ? parseInt(m[0], 10) : 0;
+  },
+  getWebViewUA: function() {
+    return 'Mozilla/5.0 (Linux; Android 13; Pixel 7) ' +
+      'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+      'Chrome/120.0.0.0 Mobile Safari/537.36';
+  },
+  androidId: function() { return 'cangshu'; },
+  deviceID: function() { return 'cangshu'; },
+  getCookie: function(url) { return __COOKIE_JSON__; },
+  removeCookie: function(url) { __puts['__cookie'] = ''; }
 };
+// AES (FIPS-197) 纯 JS 实现：Legado java.aes* / createSymmetricCrypto 用。
+var __aesSbox = null, __aesInvSbox = null;
+function __aesInit() {
+  if (__aesSbox) return;
+  var p = 1, q = 1, sbox = new Array(256), inv = new Array(256);
+  do {
+    p = p ^ ((p << 1) & 255) ^ ((p & 128) ? 27 : 0);
+    q ^= (q << 1) & 255; q ^= (q << 2) & 255; q ^= (q << 4) & 255;
+    q &= 255;
+    if (q & 128) q ^= 9;
+    q &= 255;
+    var x = q, s = q;
+    for (var i = 0; i < 4; i++) { x = ((x << 1) | (x >> 7)) & 255; s ^= x; }
+    s = (s ^ 99) & 255;
+    sbox[p] = s; inv[s] = p;
+  } while (p !== 1);
+  sbox[0] = 99; inv[99] = 0;
+  __aesSbox = sbox; __aesInvSbox = inv;
+}
+function __aesKeyExpand(key) {
+  __aesInit();
+  var Nk = key.length / 4, Nr = Nk + 6, w = key.slice(), rcon = 1;
+  for (var i = Nk; i < 4 * (Nr + 1); i++) {
+    var t = w.slice((i - 1) * 4, i * 4);
+    if (i % Nk === 0) {
+      t = [__aesSbox[t[1]] ^ rcon, __aesSbox[t[2]], __aesSbox[t[3]], __aesSbox[t[0]]];
+      rcon = ((rcon << 1) ^ ((rcon & 128) ? 27 : 0)) & 255;
+    } else if (Nk > 6 && i % Nk === 4) {
+      t = [__aesSbox[t[0]], __aesSbox[t[1]], __aesSbox[t[2]], __aesSbox[t[3]]];
+    }
+    for (var j = 0; j < 4; j++) w.push(w[(i - Nk) * 4 + j] ^ t[j]);
+  }
+  return { w: w, Nr: Nr };
+}
+function __xtime(a) { return ((a << 1) ^ ((a & 128) ? 27 : 0)) & 255; }
+function __gmul(a, b) {
+  var r = 0;
+  while (b) { if (b & 1) r ^= a; a = __xtime(a); b >>= 1; }
+  return r;
+}
+function __aesBlock(block, expanded, decrypt) {
+  var w = expanded.w, Nr = expanded.Nr, s = block.slice(), round, i, r, c, t;
+  function addKey(rd) { for (i = 0; i < 16; i++) s[i] ^= w[rd * 16 + i]; }
+  function sub(inv) {
+    var box = inv ? __aesInvSbox : __aesSbox;
+    for (i = 0; i < 16; i++) s[i] = box[s[i]];
+  }
+  function shift(inv) {
+    var o = s.slice();
+    for (r = 1; r < 4; r++) for (c = 0; c < 4; c++) {
+      var src = inv ? (c - r + 4) % 4 : (c + r) % 4;
+      s[c * 4 + r] = o[src * 4 + r];
+    }
+  }
+  function mix(inv) {
+    for (c = 0; c < 4; c++) {
+      var a = s.slice(c * 4, c * 4 + 4);
+      if (!inv) {
+        s[c*4]   = __gmul(a[0],2) ^ __gmul(a[1],3) ^ a[2] ^ a[3];
+        s[c*4+1] = a[0] ^ __gmul(a[1],2) ^ __gmul(a[2],3) ^ a[3];
+        s[c*4+2] = a[0] ^ a[1] ^ __gmul(a[2],2) ^ __gmul(a[3],3);
+        s[c*4+3] = __gmul(a[0],3) ^ a[1] ^ a[2] ^ __gmul(a[3],2);
+      } else {
+        s[c*4]   = __gmul(a[0],14) ^ __gmul(a[1],11) ^ __gmul(a[2],13) ^ __gmul(a[3],9);
+        s[c*4+1] = __gmul(a[0],9) ^ __gmul(a[1],14) ^ __gmul(a[2],11) ^ __gmul(a[3],13);
+        s[c*4+2] = __gmul(a[0],13) ^ __gmul(a[1],9) ^ __gmul(a[2],14) ^ __gmul(a[3],11);
+        s[c*4+3] = __gmul(a[0],11) ^ __gmul(a[1],13) ^ __gmul(a[2],9) ^ __gmul(a[3],14);
+      }
+    }
+  }
+  if (!decrypt) {
+    addKey(0);
+    for (round = 1; round < Nr; round++) { sub(false); shift(false); mix(false); addKey(round); }
+    sub(false); shift(false); addKey(Nr);
+  } else {
+    addKey(Nr);
+    for (round = Nr - 1; round >= 1; round--) { sub(true); shift(true); addKey(round); mix(true); }
+    sub(true); shift(true); addKey(0);
+  }
+  return s;
+}
+function __toBytes(v) {
+  if (v == null) return [];
+  if (Array.isArray(v)) return v.map(function (x) { return x & 255; });
+  return __utf8Bytes(String(v));
+}
+function __bytesToStr(bytes) {
+  var e = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var h = (bytes[i] & 255).toString(16);
+    e += '%' + (h.length < 2 ? '0' : '') + h;
+  }
+  try { return decodeURIComponent(e); } catch (err) { return e; }
+}
+function __b64ToBytes(s) {
+  s = String(s).replace(/[^A-Za-z0-9+/=]/g, '');
+  var out = [];
+  for (var i = 0; i < s.length; i += 4) {
+    var v = 0, pad = 0;
+    for (var j = 0; j < 4; j++) {
+      var ch = s[i + j];
+      if (ch === '=' || ch == null) { pad++; v <<= 6; }
+      else v = (v << 6) | __B64.indexOf(ch);
+    }
+    out.push((v >> 16) & 255);
+    if (pad < 2) out.push((v >> 8) & 255);
+    if (pad < 1) out.push(v & 255);
+  }
+  return out;
+}
+function __bytesToB64(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i += 3) {
+    var n = bytes.length - i;
+    var v = (bytes[i] << 16) | ((n > 1 ? bytes[i + 1] : 0) << 8) | (n > 2 ? bytes[i + 2] : 0);
+    out += __B64[(v >> 18) & 63] + __B64[(v >> 12) & 63] +
+      (n > 1 ? __B64[(v >> 6) & 63] : '=') + (n > 2 ? __B64[v & 63] : '=');
+  }
+  return out;
+}
+function __hexToBytes(s) {
+  s = String(s).replace(/[^0-9a-fA-F]/g, '');
+  var out = [];
+  for (var i = 0; i + 1 < s.length; i += 2) out.push(parseInt(s.substr(i, 2), 16));
+  return out;
+}
+function __bytesToHex(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var h = (bytes[i] & 255).toString(16);
+    out += (h.length < 2 ? '0' : '') + h;
+  }
+  return out;
+}
+// transformation 形如 AES/CBC/PKCS5Padding、AES/ECB/NoPadding；
+// 缺省 CBC（有 iv）/ ECB（无 iv），PKCS7 去填充。
+function __aesCrypt(dataBytes, keyBytes, ivBytes, transformation, decrypt) {
+  var tr = String(transformation || '').toUpperCase();
+  var ecb = tr.indexOf('ECB') >= 0 || (!ivBytes || ivBytes.length === 0);
+  var noPad = tr.indexOf('NOPADDING') >= 0;
+  if ([16, 24, 32].indexOf(keyBytes.length) < 0) {
+    throw new Error('AES 密钥长度应为 16/24/32 字节，实际 ' + keyBytes.length);
+  }
+  var expanded = __aesKeyExpand(keyBytes);
+  var data = dataBytes.slice();
+  if (!decrypt && !noPad) {
+    var pad = 16 - (data.length % 16);
+    for (var p = 0; p < pad; p++) data.push(pad);
+  }
+  var out = [], prev = ecb ? null : (ivBytes || []).slice(0, 16);
+  while (prev && prev.length < 16) prev.push(0);
+  for (var off = 0; off + 16 <= data.length; off += 16) {
+    var block = data.slice(off, off + 16), i;
+    if (!decrypt) {
+      if (prev) for (i = 0; i < 16; i++) block[i] ^= prev[i];
+      block = __aesBlock(block, expanded, false);
+      prev = block;
+    } else {
+      var cipher = block.slice();
+      block = __aesBlock(block, expanded, true);
+      if (prev) for (i = 0; i < 16; i++) block[i] ^= prev[i];
+      prev = cipher;
+    }
+    out = out.concat(block);
+  }
+  if (decrypt && !noPad && out.length > 0) {
+    var last = out[out.length - 1];
+    if (last >= 1 && last <= 16 && last <= out.length) {
+      var ok = true;
+      for (var k = 1; k <= last; k++) if (out[out.length - k] !== last) ok = false;
+      if (ok) out = out.slice(0, out.length - last);
+    }
+  }
+  return out;
+}
+function __symCrypto(transformation, key, iv) {
+  var keyBytes = __toBytes(key), ivBytes = iv == null ? null : __toBytes(iv);
+  return {
+    encrypt: function (data) {
+      return __aesCrypt(__toBytes(data), keyBytes, ivBytes, transformation, false);
+    },
+    decrypt: function (data) {
+      var bytes = Array.isArray(data) ? __toBytes(data) : __b64ToBytes(data);
+      return __aesCrypt(bytes, keyBytes, ivBytes, transformation, true);
+    },
+    encryptBase64: function (data) {
+      return __bytesToB64(__aesCrypt(__toBytes(data), keyBytes, ivBytes, transformation, false));
+    },
+    encryptHex: function (data) {
+      return __bytesToHex(__aesCrypt(__toBytes(data), keyBytes, ivBytes, transformation, false));
+    },
+    decryptStr: function (data) {
+      var bytes = Array.isArray(data) ? __toBytes(data) : __b64ToBytes(data);
+      return __bytesToStr(__aesCrypt(bytes, keyBytes, ivBytes, transformation, true));
+    },
+    decryptHexStr: function (data) {
+      return __bytesToStr(__aesCrypt(__hexToBytes(data), keyBytes, ivBytes, transformation, true));
+    }
+  };
+}
+
+var src = source;
 var cache = {
   get: function(k) { return source.get(k); },
   put: function(k, v) { source.put(k, v); },
-  delete: function(k) { source.put(k, ''); }
+  delete: function(k) { source.put(k, ''); },
+  getFromMemory: function(k) { return source.get(k); },
+  putMemory: function(k, v) { source.put(k, v); },
+  deleteMemory: function(k) { source.put(k, ''); }
 };
 ''';
 
