@@ -14,7 +14,9 @@ import 'novel_store.dart';
 
 /// Legado（阅读）书源引擎 v1：HTTP + 规则引擎（CSS/JSONPath/XPath/
 /// 正则/简单 JS）+ 发现/搜索/详情/目录/正文。
-/// 不支持：webView 规则、Packages/Java 互操作、登录表单自动化
+/// 不支持：webView 规则、登录表单自动化；Packages/Java 互操作
+/// 常用子集（org.jsoup、java.lang/util/net、javax.crypto 等）
+/// 由 shim 纯 JS 实现，见 [_jsPackagesShimTemplate]。
 /// （loginUrl 仅保存，Cookie 可由 JS source.put('__cookie') 或
 /// 响应 set-cookie 写入）。复杂 JS 里 java.ajax/md5Encode/
 /// getString 通过「记录需求 -> Dart 侧 fulfilling -> 重跑」实现。
@@ -2450,15 +2452,6 @@ class LegadoEngine {
     var trimmed = code.trim();
     if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return input;
-    if (trimmed.contains('Packages.') ||
-        trimmed.contains('JavaImporter') ||
-        trimmed.contains('importPackage') ||
-        trimmed.contains('importClass') ||
-        trimmed.contains('Java.type')) {
-      throw const FormatException(
-        '该书源 JS 使用了 Packages/Java 互操作，暂不支持',
-      );
-    }
     final hasTopReturn = RegExp(
       r'(^|[;\n}])\s*return\b',
     ).hasMatch(trimmed);
@@ -2494,7 +2487,8 @@ class LegadoEngine {
               'var __out = __completion === undefined ? result : __completion;\n'
           : 'var __out = (function(){\n$code\n})();\n'
               'if (__out === undefined) __out = result;\n';
-      final script = '${_jsShim(input, ctx)}\n;\n'
+      final includePackages = _packagesPattern.hasMatch('$code\n$jsLib');
+      final script = '${_jsShim(input, ctx, includePackages: includePackages)}\n;\n'
           '${jsLib.isEmpty ? '' : '$jsLib\n;\n'}'
           '$wrapped'
           'JSON.stringify({out: __out === undefined ? null : __out, '
@@ -2545,13 +2539,16 @@ class LegadoEngine {
     } catch (_) {}
   }
 
-  String _jsShim(dynamic input, _Ctx ctx) {
+  String _jsShim(dynamic input, _Ctx ctx, {bool includePackages = false}) {
     final vars = <String, String>{
       ...store.sourceVarsOf(ctx.source.id),
       ...ctx.vars,
     };
     String json(Object? value) => jsonEncode(value);
-    return _jsShimTemplate
+    final template = includePackages
+        ? '$_jsShimTemplate\n$_jsPackagesShimTemplate'
+        : _jsShimTemplate;
+    return template
         .replaceAll('__VARS_JSON__', json(vars))
         .replaceAll('__AJAX_JSON__', json(ctx.ajaxCache))
         .replaceAll('__MD5_JSON__', json(ctx.md5Cache))
@@ -3055,6 +3052,3037 @@ var cache = {
   putMemory: function(k, v) { source.put(k, v); },
   deleteMemory: function(k) { source.put(k, ''); }
 };
+''';
+
+  /// 脚本/jsLib 引用 Java 类时才拼 Packages 兼容层（约 110KB，
+  /// 普通规则不付解析成本）。jsLib 里 importPackage 后规则裸用
+  /// Jsoup 的情况由 jsLib 命中触发。
+  static final RegExp _packagesPattern = RegExp(
+    r'\b(org|javax|android|Packages|importPackage|importClass|JavaImporter|Jsoup)\b'
+    r'|\bJava\s*\.\s*type\b'
+    r'|\bjava\s*\.\s*(lang|util|net|io|text|security|math|nio)\b'
+    r'|\b(com|cn)\s*\.\s*(google|alibaba|hutool)\b',
+  );
+
+  /// Packages/Java 互操作兼容层：org.jsoup.Jsoup（纯 JS HTML 解析 +
+  /// CSS 选择器 + Elements/Element 方法）、java.lang/util/net/io/
+  /// text/security/math、javax.crypto、org.json、fastjson、gson、
+  /// android.util.Base64、cn.hutool、org.apache.commons 常用子集，
+  /// 以及 Packages/importPackage/importClass/JavaImporter/Java.type。
+  static const String _jsPackagesShimTemplate = r'''
+
+// ===== Packages / Java 互操作兼容层 =====
+// Legado 书源 JS 跑在 Rhino 上，大量脚本直接用 Java 类：
+// org.jsoup.Jsoup.parse(html).select(...), Packages.java.lang.String,
+// importPackage(org.jsoup), java.util.ArrayList, javax.crypto.Mac 等。
+// QuickJS 没有这些，这里用纯 JS 实现常用子集，语义尽量贴近 Java/Jsoup。
+var __JSString = String;
+var __JSNumber = Number;
+function __classNameOf(fn, name) { fn.__className = name; fn.__isClass = true; return fn; }
+function __unsupported(what) {
+  return function () { throw new Error('不支持的 Java 互操作：' + what); };
+}
+
+// ---------- HTML 解析（Jsoup 兼容） ----------
+var __hVoidTags = { area:1, base:1, br:1, col:1, embed:1, hr:1, img:1,
+  input:1, link:1, meta:1, param:1, source:1, track:1, wbr:1 };
+var __hRawTags = { script:1, style:1 };
+var __hBlockTags = { address:1, article:1, aside:1, blockquote:1, dd:1,
+  div:1, dl:1, dt:1, fieldset:1, figcaption:1, figure:1, footer:1,
+  form:1, h1:1, h2:1, h3:1, h4:1, h5:1, h6:1, header:1, hr:1, li:1,
+  main:1, nav:1, ol:1, p:1, pre:1, section:1, table:1, td:1, th:1,
+  tr:1, ul:1 };
+var __hEntities = { nbsp:'\u00a0', amp:'&', lt:'<', gt:'>', quot:'"',
+  apos:"'", copy:'\u00a9', reg:'\u00ae', trade:'\u2122', hellip:'\u2026',
+  mdash:'\u2014', ndash:'\u2013', lsquo:'\u2018', rsquo:'\u2019',
+  ldquo:'\u201c', rdquo:'\u201d', laquo:'\u00ab', raquo:'\u00bb',
+  middot:'\u00b7', bull:'\u2022', deg:'\u00b0', plusmn:'\u00b1',
+  times:'\u00d7', divide:'\u00f7', cent:'\u00a2', pound:'\u00a3',
+  yen:'\u00a5', euro:'\u20ac', sect:'\u00a7', para:'\u00b6',
+  dagger:'\u2020', permil:'\u2030', prime:'\u2032', Prime:'\u2033',
+  larr:'\u2190', uarr:'\u2191', rarr:'\u2192', darr:'\u2193',
+  harr:'\u2194', alpha:'\u03b1', beta:'\u03b2', gamma:'\u03b3',
+  delta:'\u03b4', pi:'\u03c0', omega:'\u03c9', infin:'\u221e',
+  ne:'\u2260', le:'\u2264', ge:'\u2265', approx:'\u2248',
+  minus:'\u2212', lowast:'\u2217', radic:'\u221a', prop:'\u221d',
+  part:'\u2202', int:'\u222b', sum:'\u2211', prod:'\u220f',
+  ensp:'\u2002', emsp:'\u2003', thinsp:'\u2009', zwnj:'\u200c',
+  zwj:'\u200d', lrm:'\u200e', rlm:'\u200f', shy:'\u00ad',
+  iexcl:'\u00a1', iquest:'\u00bf', szlig:'\u00df', agrave:'\u00e0',
+  aacute:'\u00e1', acirc:'\u00e2', atilde:'\u00e3', auml:'\u00e4',
+  aring:'\u00e5', aelig:'\u00e6', ccedil:'\u00e7', egrave:'\u00e8',
+  eacute:'\u00e9', ecirc:'\u00ea', euml:'\u00eb', igrave:'\u00ec',
+  iacute:'\u00ed', icirc:'\u00ee', iuml:'\u00ef', ntilde:'\u00f1',
+  ograve:'\u00f2', oacute:'\u00f3', ocirc:'\u00f4', otilde:'\u00f5',
+  ouml:'\u00f6', oslash:'\u00f8', ugrave:'\u00f9', uacute:'\u00fa',
+  ucirc:'\u00fb', uuml:'\u00fc', yacute:'\u00fd', yuml:'\u00ff' };
+function __hDecodeEntities(s) {
+  return String(s).replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);?/g,
+    function (m, body) {
+      if (body.charAt(0) === '#') {
+        var code = (body.charAt(1) === 'x' || body.charAt(1) === 'X')
+          ? parseInt(body.substring(2), 16)
+          : parseInt(body.substring(1), 10);
+        if (!isNaN(code) && code > 0 && code < 0x110000) {
+          return String.fromCodePoint ? String.fromCodePoint(code)
+            : String.fromCharCode(code);
+        }
+        return m;
+      }
+      var v = __hEntities[body];
+      return v === undefined ? m : v;
+    });
+}
+function __hNode(tag, attrs, parent) {
+  return { tag: tag, attrs: attrs || {}, children: [], parent: parent || null,
+    data: null, _wrap: null };
+}
+function __hAppend(parent, child) {
+  child.parent = parent;
+  parent.children.push(child);
+  return child;
+}
+function __hTextNode(text, parent) {
+  var n = __hNode('#text', null, parent);
+  n.data = text;
+  return n;
+}
+// 开始标签自动关闭的开放标签（HTML 隐含结束规则的常用子集）。
+function __hAutoClose(stack, tag) {
+  var closes = {
+    li: { li:1, p:1 }, dt: { dt:1, dd:1, p:1 }, dd: { dt:1, dd:1, p:1 },
+    tr: { tr:1, td:1, th:1 }, td: { td:1, th:1 }, th: { td:1, th:1 },
+    thead: { thead:1, tbody:1, tfoot:1, tr:1, td:1, th:1 },
+    tbody: { thead:1, tbody:1, tfoot:1, tr:1, td:1, th:1 },
+    tfoot: { thead:1, tbody:1, tfoot:1, tr:1, td:1, th:1 },
+    option: { option:1 }, optgroup: { option:1, optgroup:1 },
+    body: { head:1, p:1 }, a: { a:1 }, button: { button:1 }
+  };
+  var set = closes[tag];
+  if (!set && __hBlockTags[tag]) set = { p:1 };
+  if (!set) return;
+  while (stack.length > 1 && set[stack[stack.length - 1].tag]) stack.pop();
+}
+function __hParseFragment(html) {
+  var root = __hNode('#root');
+  var stack = [root];
+  var s = String(html == null ? '' : html);
+  var i = 0, n = s.length;
+  function top() { return stack[stack.length - 1]; }
+  function addText(text, raw) {
+    if (!text) return;
+    __hAppend(top(), __hTextNode(raw ? text : __hDecodeEntities(text)));
+  }
+  while (i < n) {
+    var lt = s.indexOf('<', i);
+    if (lt < 0) { addText(s.substring(i)); break; }
+    if (lt > i) addText(s.substring(i, lt));
+    if (s.substr(lt, 4) === '<!--') {
+      var cEnd = s.indexOf('-->', lt + 4);
+      var comment = __hNode('#comment');
+      comment.data = cEnd < 0 ? s.substring(lt + 4) : s.substring(lt + 4, cEnd);
+      __hAppend(top(), comment);
+      i = cEnd < 0 ? n : cEnd + 3;
+      continue;
+    }
+    if (s.substr(lt, 9) === '<![CDATA[') {
+      var cdEnd = s.indexOf(']]>', lt + 9);
+      addText(cdEnd < 0 ? s.substring(lt + 9) : s.substring(lt + 9, cdEnd), true);
+      i = cdEnd < 0 ? n : cdEnd + 3;
+      continue;
+    }
+    var gt = -1, quote = null;
+    for (var j = lt + 1; j < n; j++) {
+      var ch = s.charAt(j);
+      if (quote) { if (ch === quote) quote = null; }
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '>') { gt = j; break; }
+    }
+    if (gt < 0) { addText(s.substring(lt)); break; }
+    var inside = s.substring(lt + 1, gt);
+    i = gt + 1;
+    if (inside.charAt(0) === '!' || inside.charAt(0) === '?') continue;
+    if (inside.charAt(0) === '/') {
+      var endTag = inside.substring(1).trim().split(/\s+/)[0].toLowerCase();
+      for (var k = stack.length - 1; k >= 1; k--) {
+        if (stack[k].tag === endTag) { stack.length = k; break; }
+      }
+      continue;
+    }
+    var selfClose = /\/\s*$/.test(inside);
+    if (selfClose) inside = inside.replace(/\/\s*$/, '');
+    var nameMatch = inside.match(/^([a-zA-Z][^\s/>]*)/);
+    if (!nameMatch) { addText('<' + inside + '>'); continue; }
+    var tag = nameMatch[1].toLowerCase();
+    var attrText = inside.substring(nameMatch[0].length);
+    var attrs = {};
+    var attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g;
+    var am;
+    while ((am = attrRe.exec(attrText)) !== null) {
+      var aName = am[1].toLowerCase();
+      if (!(aName in attrs)) {
+        var aVal = am[2] !== undefined ? am[2]
+          : (am[3] !== undefined ? am[3] : (am[4] !== undefined ? am[4] : ''));
+        attrs[aName] = __hDecodeEntities(aVal);
+      }
+    }
+    __hAutoClose(stack, tag);
+    var el = __hAppend(top(), __hNode(tag, attrs));
+    if (selfClose || __hVoidTags[tag]) continue;
+    if (__hRawTags[tag] || tag === 'textarea' || tag === 'title') {
+      var closeRe = new RegExp('</' + tag + '\\s*>', 'i');
+      var rest = s.substring(i);
+      var cm = rest.match(closeRe);
+      var rawText = cm ? rest.substring(0, cm.index) : rest;
+      if (rawText) {
+        __hAppend(el, __hTextNode(
+          __hRawTags[tag] ? rawText : __hDecodeEntities(rawText)));
+      }
+      i = cm ? i + cm.index + cm[0].length : n;
+      continue;
+    }
+    stack.push(el);
+  }
+  return root.children;
+}
+function __hFindChild(node, tag) {
+  for (var i = 0; i < node.children.length; i++) {
+    if (node.children[i].tag === tag) return node.children[i];
+  }
+  return null;
+}
+// Jsoup.parse 语义：补齐 html/head/body 结构。
+function __hParseDocument(html, baseUri) {
+  var topNodes = __hParseFragment(html);
+  var doc = __hNode('#document');
+  doc.baseUri = baseUri || baseUrl || '';
+  var htmlEl = null, headEl = null, bodyEl = null, i, node;
+  for (i = 0; i < topNodes.length; i++) {
+    if (topNodes[i].tag === 'html') { htmlEl = topNodes[i]; break; }
+  }
+  if (!htmlEl) htmlEl = __hNode('html');
+  __hAppend(doc, htmlEl);
+  headEl = __hFindChild(htmlEl, 'head');
+  bodyEl = __hFindChild(htmlEl, 'body');
+  var stray = [];
+  for (i = 0; i < topNodes.length; i++) {
+    node = topNodes[i];
+    if (node === htmlEl) continue;
+    if (node.tag === 'head' && !headEl) headEl = node;
+    else if (node.tag === 'body' && !bodyEl) bodyEl = node;
+    else stray.push(node);
+  }
+  if (!headEl) headEl = __hNode('head');
+  if (!bodyEl) bodyEl = __hNode('body');
+  var htmlStray = [];
+  htmlEl.children = htmlEl.children.filter(function (c) {
+    if (c === headEl || c === bodyEl) return false;
+    htmlStray.push(c);
+    return false;
+  });
+  __hAppend(htmlEl, headEl);
+  __hAppend(htmlEl, bodyEl);
+  var headTags = { title:1, meta:1, link:1, base:1 };
+  stray.concat(htmlStray).forEach(function (c) {
+    __hAppend(headTags[c.tag] ? headEl : bodyEl, c);
+  });
+  return doc;
+}
+function __hEscapeText(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;');
+}
+function __hEscapeAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+function __hOuterHtml(node) {
+  if (node.tag === '#text') {
+    return node.parent && __hRawTags[node.parent.tag]
+      ? node.data : __hEscapeText(node.data);
+  }
+  if (node.tag === '#comment') return '<!--' + node.data + '-->';
+  if (node.tag === '#document' || node.tag === '#root') {
+    return node.children.map(__hOuterHtml).join('');
+  }
+  var out = '<' + node.tag;
+  Object.keys(node.attrs).forEach(function (k) {
+    out += ' ' + k + '="' + __hEscapeAttr(node.attrs[k]) + '"';
+  });
+  out += '>';
+  if (__hVoidTags[node.tag]) return out;
+  out += node.children.map(__hOuterHtml).join('');
+  return out + '</' + node.tag + '>';
+}
+function __hInnerHtml(node) {
+  return node.children.map(__hOuterHtml).join('');
+}
+function __hCollectText(node, parts, whole) {
+  if (node.tag === '#text') { parts.push(node.data); return; }
+  if (node.tag === '#comment') return;
+  if (!whole && __hRawTags[node.tag]) return;
+  var block = __hBlockTags[node.tag] || node.tag === 'br';
+  if (block) parts.push(whole ? '\n' : ' ');
+  node.children.forEach(function (c) { __hCollectText(c, parts, whole); });
+  if (block) parts.push(whole ? '\n' : ' ');
+}
+function __hNormalizeText(s) {
+  return String(s).replace(/[\s\u00a0]+/g, ' ').trim();
+}
+function __hText(node) {
+  var parts = [];
+  __hCollectText(node, parts, false);
+  return __hNormalizeText(parts.join(''));
+}
+function __hOwnText(node) {
+  var parts = [];
+  node.children.forEach(function (c) {
+    if (c.tag === '#text') parts.push(c.data);
+    else if (c.tag === 'br') parts.push(' ');
+  });
+  return __hNormalizeText(parts.join(''));
+}
+function __hWholeText(node) {
+  var parts = [];
+  __hCollectText(node, parts, true);
+  return parts.join('');
+}
+function __hDescendants(node, includeSelf, out) {
+  out = out || [];
+  if (includeSelf && node.tag.charAt(0) !== '#') out.push(node);
+  node.children.forEach(function (c) {
+    if (c.tag.charAt(0) !== '#') out.push(c);
+    __hDescendants(c, false, out);
+  });
+  return out;
+}
+function __hResolveUrl(base, rel) {
+  rel = String(rel == null ? '' : rel).trim();
+  if (!rel) return '';
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rel)) return rel;
+  base = String(base || baseUrl || '');
+  if (!base) return rel;
+  if (rel.substr(0, 2) === '//') {
+    var scheme = base.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+    return (scheme ? scheme[1] : 'https') + ':' + rel;
+  }
+  var m = base.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([^?#]*)/);
+  if (!m) return rel;
+  if (rel.charAt(0) === '/') return m[1] + rel;
+  if (rel.charAt(0) === '#' || rel.charAt(0) === '?') {
+    return m[1] + (m[2] || '/') + rel;
+  }
+  var dir = (m[2] || '/').replace(/[^/]*$/, '');
+  var joined = dir + rel;
+  var parts = [], segs = joined.split('/');
+  segs.forEach(function (seg) {
+    if (seg === '..') parts.pop();
+    else if (seg !== '.') parts.push(seg);
+  });
+  return m[1] + parts.join('/');
+}
+// ----- CSS 选择器（Jsoup 语义子集） -----
+function __hSplitTop(s, sep) {
+  var out = [], depth = 0, quote = null, cur = '';
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '(' || ch === '[') depth++;
+    if (ch === ')' || ch === ']') depth--;
+    if (ch === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+function __hParseCompound(s) {
+  var compound = { tag: null, id: null, classes: [], attrs: [], pseudos: [] };
+  var i = 0;
+  var tagMatch = s.match(/^(\*|[a-zA-Z][\w-]*)/);
+  if (tagMatch) {
+    compound.tag = tagMatch[1] === '*' ? '*' : tagMatch[1].toLowerCase();
+    i = tagMatch[0].length;
+  }
+  while (i < s.length) {
+    var ch = s.charAt(i);
+    if (ch === '#' || ch === '.') {
+      var m = s.substring(i + 1).match(/^[\w-]+/);
+      if (!m) break;
+      if (ch === '#') compound.id = m[0]; else compound.classes.push(m[0]);
+      i += 1 + m[0].length;
+    } else if (ch === '[') {
+      var end = i + 1, quote = null;
+      while (end < s.length) {
+        var c = s.charAt(end);
+        if (quote) { if (c === quote) quote = null; }
+        else if (c === '"' || c === "'") quote = c;
+        else if (c === ']') break;
+        end++;
+      }
+      var inside = s.substring(i + 1, end);
+      var am = inside.match(/^\s*([^\s~|^$*!=\]]+)\s*(?:(~=|\|=|\^=|\$=|\*=|!=|=)\s*(?:"([^"]*)"|'([^']*)'|([^\]]*?))\s*([is])?)?\s*$/);
+      if (am) {
+        compound.attrs.push({
+          name: am[1].toLowerCase(), op: am[2] || null,
+          value: am[3] !== undefined ? am[3]
+            : (am[4] !== undefined ? am[4] : (am[5] || '').trim()),
+          insensitive: am[6] === 'i'
+        });
+      }
+      i = end + 1;
+    } else if (ch === ':') {
+      var pm = s.substring(i + 1).match(/^([a-zA-Z-]+)/);
+      if (!pm) break;
+      var pseudo = { name: pm[1].toLowerCase(), arg: null };
+      i += 1 + pm[0].length;
+      if (s.charAt(i) === '(') {
+        var depth = 0, start = i;
+        quote = null;
+        while (i < s.length) {
+          var pc = s.charAt(i);
+          if (quote) { if (pc === quote) quote = null; }
+          else if (pc === '"' || pc === "'") quote = pc;
+          else if (pc === '(') depth++;
+          else if (pc === ')') { depth--; if (depth === 0) { i++; break; } }
+          i++;
+        }
+        pseudo.arg = s.substring(start + 1, i - 1).trim();
+      }
+      compound.pseudos.push(pseudo);
+    } else {
+      i++;
+    }
+  }
+  return compound;
+}
+function __hParseSelectorGroup(s) {
+  // 返回 [{compound, combinator}]，combinator 是与前一段的关系。
+  var seq = [], cur = '', combinator = ' ', depth = 0, quote = null;
+  var pendingSpace = false;
+  function flush() {
+    var text = cur.trim();
+    if (text) seq.push({ compound: __hParseCompound(text), combinator: combinator });
+    cur = '';
+  }
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i);
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '(' || ch === '[') depth++;
+    if (ch === ')' || ch === ']') depth--;
+    if (depth === 0 && (ch === '>' || ch === '+' || ch === '~')) {
+      flush();
+      combinator = ch;
+      pendingSpace = false;
+      continue;
+    }
+    if (depth === 0 && /\s/.test(ch)) {
+      if (cur.trim()) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      flush();
+      combinator = ' ';
+      pendingSpace = false;
+    }
+    cur += ch;
+  }
+  flush();
+  if (seq.length) seq[0].combinator = null;
+  return seq;
+}
+function __hElementSiblings(node) {
+  if (!node.parent) return [node];
+  return node.parent.children.filter(function (c) { return c.tag.charAt(0) !== '#'; });
+}
+function __hPrevElementSibling(node) {
+  var sibs = __hElementSiblings(node);
+  var idx = sibs.indexOf(node);
+  return idx > 0 ? sibs[idx - 1] : null;
+}
+function __hNthMatch(arg, index1) {
+  arg = String(arg || '').replace(/\s+/g, '').toLowerCase();
+  if (arg === 'odd') return index1 % 2 === 1;
+  if (arg === 'even') return index1 % 2 === 0;
+  var m = arg.match(/^([+-]?\d*)n([+-]\d+)?$/);
+  if (m) {
+    var a = m[1] === '' || m[1] === '+' ? 1 : (m[1] === '-' ? -1 : parseInt(m[1], 10));
+    var b = m[2] ? parseInt(m[2], 10) : 0;
+    if (a === 0) return index1 === b;
+    var diff = index1 - b;
+    return diff % a === 0 && diff / a >= 0;
+  }
+  return index1 === parseInt(arg, 10);
+}
+var __hPositional = { eq:1, lt:1, gt:1, first:1, last:1, even:1, odd:1 };
+function __hMatchPseudo(node, pseudo) {
+  var name = pseudo.name, arg = pseudo.arg;
+  var sibs, idx;
+  switch (name) {
+    case 'has': return __hHas(node, arg);
+    case 'not':
+      return !__hSplitTop(arg, ',').some(function (g) {
+        return __hMatchComplex(node, __hParseSelectorGroup(g.trim()));
+      });
+    case 'is': case 'matches-selector':
+      return __hSplitTop(arg, ',').some(function (g) {
+        return __hMatchComplex(node, __hParseSelectorGroup(g.trim()));
+      });
+    case 'contains':
+      return __hText(node).toLowerCase().indexOf(String(arg).toLowerCase()) >= 0;
+    case 'containsown':
+      return __hOwnText(node).toLowerCase().indexOf(String(arg).toLowerCase()) >= 0;
+    case 'containswholetext':
+      return __hWholeText(node).toLowerCase().indexOf(String(arg).toLowerCase()) >= 0;
+    case 'matches':
+      try { return new RegExp(arg, 'i').test(__hText(node)); } catch (e) { return false; }
+    case 'matchesown':
+      try { return new RegExp(arg, 'i').test(__hOwnText(node)); } catch (e) { return false; }
+    case 'empty':
+      return __hDescendants(node, false).length === 0 && __hText(node) === '';
+    case 'root': return node.tag === 'html';
+    case 'link': return node.tag === 'a' && 'href' in node.attrs;
+    case 'input':
+      return ['input','select','textarea','button'].indexOf(node.tag) >= 0;
+    case 'checked': case 'selected': case 'disabled':
+      return name in node.attrs;
+    case 'enabled': return !('disabled' in node.attrs);
+    case 'first-child':
+      return __hElementSiblings(node)[0] === node;
+    case 'last-child':
+      sibs = __hElementSiblings(node); return sibs[sibs.length - 1] === node;
+    case 'only-child': return __hElementSiblings(node).length === 1;
+    case 'nth-child':
+      return __hNthMatch(arg, __hElementSiblings(node).indexOf(node) + 1);
+    case 'nth-last-child':
+      sibs = __hElementSiblings(node);
+      return __hNthMatch(arg, sibs.length - sibs.indexOf(node));
+    case 'first-of-type': case 'last-of-type': case 'only-of-type':
+    case 'nth-of-type': case 'nth-last-of-type':
+      sibs = __hElementSiblings(node).filter(function (c) { return c.tag === node.tag; });
+      idx = sibs.indexOf(node);
+      if (name === 'first-of-type') return idx === 0;
+      if (name === 'last-of-type') return idx === sibs.length - 1;
+      if (name === 'only-of-type') return sibs.length === 1;
+      if (name === 'nth-of-type') return __hNthMatch(arg, idx + 1);
+      return __hNthMatch(arg, sibs.length - idx);
+    default:
+      return true;
+  }
+}
+function __hMatchCompound(node, compound) {
+  if (node.tag.charAt(0) === '#') return false;
+  if (compound.tag && compound.tag !== '*' && node.tag !== compound.tag) return false;
+  if (compound.id !== null && node.attrs.id !== compound.id) return false;
+  if (compound.classes.length) {
+    var have = String(node.attrs['class'] || '').split(/\s+/);
+    for (var i = 0; i < compound.classes.length; i++) {
+      if (have.indexOf(compound.classes[i]) < 0) return false;
+    }
+  }
+  for (var a = 0; a < compound.attrs.length; a++) {
+    var cond = compound.attrs[a];
+    var val = node.attrs[cond.name];
+    if (!cond.op) { if (val === undefined) return false; continue; }
+    if (val === undefined) {
+      if (cond.op === '!=') continue;
+      return false;
+    }
+    var v = cond.insensitive ? val.toLowerCase() : val;
+    var want = cond.insensitive ? cond.value.toLowerCase() : cond.value;
+    var ok = true;
+    switch (cond.op) {
+      case '=': ok = v === want; break;
+      case '!=': ok = v !== want; break;
+      case '^=': ok = v.indexOf(want) === 0; break;
+      case '$=': ok = v.length >= want.length &&
+        v.substring(v.length - want.length) === want; break;
+      case '*=': ok = v.indexOf(want) >= 0; break;
+      case '|=': ok = v === want || v.indexOf(want + '-') === 0; break;
+      case '~=':
+        // Jsoup 语义：[attr~=regex]。
+        try { ok = new RegExp(cond.value, 'i').test(val); }
+        catch (e) { ok = v.split(/\s+/).indexOf(want) >= 0; }
+        break;
+    }
+    if (!ok) return false;
+  }
+  for (var p = 0; p < compound.pseudos.length; p++) {
+    var pseudo = compound.pseudos[p];
+    if (__hPositional[pseudo.name]) continue;
+    if (!__hMatchPseudo(node, pseudo)) return false;
+  }
+  return true;
+}
+function __hMatchComplex(node, seq) {
+  function matchAt(idx, current) {
+    if (!current || !__hMatchCompound(current, seq[idx].compound)) return false;
+    if (idx === 0) return true;
+    var comb = seq[idx].combinator;
+    if (comb === '>') return matchAt(idx - 1, current.parent);
+    if (comb === '+') return matchAt(idx - 1, __hPrevElementSibling(current));
+    if (comb === '~') {
+      var sib = __hPrevElementSibling(current);
+      while (sib) {
+        if (matchAt(idx - 1, sib)) return true;
+        sib = __hPrevElementSibling(sib);
+      }
+      return false;
+    }
+    var anc = current.parent;
+    while (anc) {
+      if (matchAt(idx - 1, anc)) return true;
+      anc = anc.parent;
+    }
+    return false;
+  }
+  return seq.length > 0 && matchAt(seq.length - 1, node);
+}
+function __hHas(node, selector) {
+  selector = String(selector || '').trim();
+  var leading = null;
+  if (/^[>+~]/.test(selector)) {
+    leading = selector.charAt(0);
+    selector = selector.substring(1).trim();
+  }
+  var groups = __hSplitTop(selector, ',').map(function (g) {
+    return __hParseSelectorGroup(g.trim());
+  });
+  var candidates;
+  if (leading === '+') {
+    var sibs = __hElementSiblings(node);
+    var next = sibs[sibs.indexOf(node) + 1];
+    candidates = next ? [next] : [];
+  } else if (leading === '~') {
+    sibs = __hElementSiblings(node);
+    candidates = sibs.slice(sibs.indexOf(node) + 1);
+  } else {
+    candidates = __hDescendants(node, false);
+    if (leading === '>') {
+      candidates = candidates.filter(function (c) { return c.parent === node; });
+    }
+  }
+  return candidates.some(function (c) {
+    return groups.some(function (seq) { return __hMatchComplex(c, seq); });
+  });
+}
+function __hSelectNodes(root, selector) {
+  selector = String(selector == null ? '' : selector).trim();
+  if (!selector) return [];
+  var candidates = __hDescendants(root, true);
+  var matched = [];
+  __hSplitTop(selector, ',').forEach(function (groupText) {
+    var seq = __hParseSelectorGroup(groupText.trim());
+    if (!seq.length) return;
+    var last = seq[seq.length - 1].compound;
+    var positionals = last.pseudos.filter(function (p) {
+      return __hPositional[p.name];
+    });
+    var groupMatched = candidates.filter(function (node) {
+      return __hMatchComplex(node, seq);
+    });
+    positionals.forEach(function (p) {
+      var arg = parseInt(p.arg, 10);
+      groupMatched = groupMatched.filter(function (_, idx) {
+        switch (p.name) {
+          case 'eq': return idx === (arg < 0 ? groupMatched.length + arg : arg);
+          case 'lt': return idx < arg;
+          case 'gt': return idx > arg;
+          case 'first': return idx === 0;
+          case 'last': return idx === groupMatched.length - 1;
+          case 'even': return idx % 2 === 0;
+          case 'odd': return idx % 2 === 1;
+        }
+        return true;
+      });
+    });
+    groupMatched.forEach(function (node) {
+      if (matched.indexOf(node) < 0) matched.push(node);
+    });
+  });
+  // 按文档顺序输出。
+  return candidates.filter(function (node) { return matched.indexOf(node) >= 0; });
+}
+function __hBaseUriOf(node) {
+  var cur = node;
+  while (cur) {
+    if (cur.baseUri) return cur.baseUri;
+    cur = cur.parent;
+  }
+  return baseUrl || '';
+}
+function __hWrap(node) {
+  if (!node) return null;
+  if (node._wrap) return node._wrap;
+  var el = { _node: node, __isJsoupElement: true };
+  node._wrap = el;
+  function isDoc() { return node.tag === '#document'; }
+  el.tagName = function () { return isDoc() ? '#document' : node.tag; };
+  el.nodeName = el.tagName;
+  el.id = function () { return node.attrs.id || ''; };
+  el.className = function () { return node.attrs['class'] || ''; };
+  el.classNames = function () {
+    var arr = String(node.attrs['class'] || '').split(/\s+/).filter(Boolean);
+    arr.contains = function (c) { return arr.indexOf(c) >= 0; };
+    arr.size = function () { return arr.length; };
+    return arr;
+  };
+  el.hasClass = function (c) {
+    return String(node.attrs['class'] || '').split(/\s+/).indexOf(c) >= 0;
+  };
+  el.addClass = function (c) {
+    if (!el.hasClass(c)) {
+      node.attrs['class'] = (el.className() + ' ' + c).trim();
+    }
+    return el;
+  };
+  el.removeClass = function (c) {
+    node.attrs['class'] = String(node.attrs['class'] || '').split(/\s+/)
+      .filter(function (x) { return x && x !== c; }).join(' ');
+    return el;
+  };
+  el.toggleClass = function (c) {
+    return el.hasClass(c) ? el.removeClass(c) : el.addClass(c);
+  };
+  el.attr = function (name, value) {
+    name = String(name);
+    if (value !== undefined) {
+      node.attrs[name.toLowerCase()] = String(value);
+      return el;
+    }
+    if (name.indexOf('abs:') === 0) {
+      var raw = node.attrs[name.substring(4).toLowerCase()] || '';
+      return raw ? __hResolveUrl(__hBaseUriOf(node), raw) : '';
+    }
+    var v = node.attrs[name.toLowerCase()];
+    return v === undefined ? '' : v;
+  };
+  el.absUrl = function (name) { return el.attr('abs:' + name); };
+  el.hasAttr = function (name) {
+    return String(name).toLowerCase() in node.attrs;
+  };
+  el.removeAttr = function (name) {
+    delete node.attrs[String(name).toLowerCase()];
+    return el;
+  };
+  el.attributes = function () {
+    var list = Object.keys(node.attrs).map(function (k) {
+      return { getKey: function () { return k; },
+        getValue: function () { return node.attrs[k]; },
+        key: k, value: node.attrs[k] };
+    });
+    list.size = function () { return list.length; };
+    list.get = function (k) { return node.attrs[String(k).toLowerCase()] || ''; };
+    list.hasKey = function (k) { return String(k).toLowerCase() in node.attrs; };
+    list.html = function () {
+      return Object.keys(node.attrs).map(function (k) {
+        return k + '="' + __hEscapeAttr(node.attrs[k]) + '"';
+      }).join(' ');
+    };
+    return list;
+  };
+  el.text = function (value) {
+    if (value !== undefined) {
+      node.children = [];
+      __hAppend(node, __hTextNode(String(value)));
+      return el;
+    }
+    if (node.tag === '#text') return __hNormalizeText(node.data);
+    return __hText(node);
+  };
+  el.ownText = function () { return __hOwnText(node); };
+  el.wholeText = function () {
+    return node.tag === '#text' ? node.data : __hWholeText(node);
+  };
+  el.html = function (value) {
+    if (value !== undefined) {
+      node.children = [];
+      __hParseFragment(value).forEach(function (c) { __hAppend(node, c); });
+      return el;
+    }
+    return __hInnerHtml(node);
+  };
+  el.outerHtml = function () { return __hOuterHtml(node); };
+  el.data = function () {
+    return node.children.map(function (c) {
+      return c.tag === '#text' ? c.data : '';
+    }).join('');
+  };
+  el.val = function (value) {
+    if (value !== undefined) {
+      if (node.tag === 'textarea') el.text(value);
+      else node.attrs.value = String(value);
+      return el;
+    }
+    if (node.tag === 'textarea') return __hWholeText(node).trim();
+    if (node.tag === 'select') {
+      var opts = __hDescendants(node, false).filter(function (c) {
+        return c.tag === 'option';
+      });
+      var chosen = opts.filter(function (o) { return 'selected' in o.attrs; })[0] || opts[0];
+      return chosen ? (chosen.attrs.value !== undefined
+        ? chosen.attrs.value : __hText(chosen)) : '';
+    }
+    return node.attrs.value || '';
+  };
+  el.select = function (selector) {
+    return __hElements(__hSelectNodes(node, selector));
+  };
+  el.selectFirst = function (selector) {
+    var found = __hSelectNodes(node, selector);
+    return found.length ? __hWrap(found[0]) : null;
+  };
+  el.is = function (selector) {
+    return __hSplitTop(String(selector), ',').some(function (g) {
+      return __hMatchComplex(node, __hParseSelectorGroup(g.trim()));
+    });
+  };
+  el.closest = function (selector) {
+    var cur = node;
+    while (cur && cur.tag.charAt(0) !== '#') {
+      if (__hWrap(cur).is(selector)) return __hWrap(cur);
+      cur = cur.parent;
+    }
+    return null;
+  };
+  el.getElementById = function (id) {
+    var found = __hDescendants(node, true).filter(function (c) {
+      return c.attrs.id === id;
+    })[0];
+    return found ? __hWrap(found) : null;
+  };
+  el.getElementsByTag = function (tag) {
+    tag = String(tag).toLowerCase();
+    return __hElements(__hDescendants(node, true).filter(function (c) {
+      return tag === '*' || c.tag === tag;
+    }));
+  };
+  el.getElementsByClass = function (cls) {
+    return __hElements(__hDescendants(node, true).filter(function (c) {
+      return String(c.attrs['class'] || '').split(/\s+/).indexOf(cls) >= 0;
+    }));
+  };
+  el.getElementsByAttribute = function (name) {
+    name = String(name).toLowerCase();
+    return __hElements(__hDescendants(node, true).filter(function (c) {
+      return name in c.attrs;
+    }));
+  };
+  el.getElementsByAttributeValue = function (name, value) {
+    name = String(name).toLowerCase();
+    return __hElements(__hDescendants(node, true).filter(function (c) {
+      return c.attrs[name] === String(value);
+    }));
+  };
+  el.getElementsByAttributeValueContaining = function (name, value) {
+    name = String(name).toLowerCase();
+    return __hElements(__hDescendants(node, true).filter(function (c) {
+      return String(c.attrs[name] || '').indexOf(String(value)) >= 0;
+    }));
+  };
+  el.getElementsContainingText = function (text) {
+    text = String(text).toLowerCase();
+    return __hElements(__hDescendants(node, false).filter(function (c) {
+      return __hOwnText(c).toLowerCase().indexOf(text) >= 0;
+    }));
+  };
+  el.getElementsContainingOwnText = el.getElementsContainingText;
+  el.children = function () {
+    return __hElements(node.children.filter(function (c) {
+      return c.tag.charAt(0) !== '#';
+    }));
+  };
+  el.child = function (i) {
+    var kids = el.children();
+    return kids[i] || null;
+  };
+  el.childNodeSize = function () { return node.children.length; };
+  el.childNode = function (i) {
+    return node.children[i] ? __hWrap(node.children[i]) : null;
+  };
+  el.childNodes = function () { return node.children.map(__hWrap); };
+  el.parent = function () {
+    return node.parent && node.parent.tag !== '#root'
+      ? __hWrap(node.parent) : null;
+  };
+  el.parents = function () {
+    var out = [], cur = node.parent;
+    while (cur && cur.tag.charAt(0) !== '#') { out.push(cur); cur = cur.parent; }
+    return __hElements(out);
+  };
+  el.nextElementSibling = function () {
+    var sibs = __hElementSiblings(node);
+    var next = sibs[sibs.indexOf(node) + 1];
+    return next ? __hWrap(next) : null;
+  };
+  el.previousElementSibling = function () {
+    var prev = __hPrevElementSibling(node);
+    return prev ? __hWrap(prev) : null;
+  };
+  el.firstElementChild = function () { return el.child(0); };
+  el.lastElementChild = function () {
+    var kids = el.children();
+    return kids.length ? kids[kids.length - 1] : null;
+  };
+  el.siblingElements = function () {
+    return __hElements(__hElementSiblings(node).filter(function (c) {
+      return c !== node;
+    }));
+  };
+  el.elementSiblingIndex = function () {
+    return __hElementSiblings(node).indexOf(node);
+  };
+  el.ownerDocument = function () {
+    var cur = node;
+    while (cur.parent) cur = cur.parent;
+    return cur.tag === '#document' ? __hWrap(cur) : null;
+  };
+  el.baseUri = function () { return __hBaseUriOf(node); };
+  el.remove = function () {
+    if (node.parent) {
+      var idx = node.parent.children.indexOf(node);
+      if (idx >= 0) node.parent.children.splice(idx, 1);
+      node.parent = null;
+    }
+    return el;
+  };
+  el.empty = function () { node.children = []; return el; };
+  function insertNodes(html, where) {
+    var nodes = __hParseFragment(html);
+    if (where === 'append') nodes.forEach(function (c) { __hAppend(node, c); });
+    else if (where === 'prepend') {
+      nodes.reverse().forEach(function (c) {
+        c.parent = node; node.children.unshift(c);
+      });
+    } else if (node.parent) {
+      var idx = node.parent.children.indexOf(node);
+      var at = where === 'before' ? idx : idx + 1;
+      nodes.forEach(function (c, off) {
+        c.parent = node.parent;
+        node.parent.children.splice(at + off, 0, c);
+      });
+    }
+    return el;
+  }
+  el.append = function (html) { return insertNodes(html, 'append'); };
+  el.prepend = function (html) { return insertNodes(html, 'prepend'); };
+  el.before = function (html) { return insertNodes(html, 'before'); };
+  el.after = function (html) { return insertNodes(html, 'after'); };
+  el.appendText = function (text) {
+    __hAppend(node, __hTextNode(String(text)));
+    return el;
+  };
+  el.prependText = function (text) {
+    var t = __hTextNode(String(text));
+    t.parent = node;
+    node.children.unshift(t);
+    return el;
+  };
+  el.appendElement = function (tag) {
+    return __hWrap(__hAppend(node, __hNode(String(tag).toLowerCase())));
+  };
+  el.prependElement = function (tag) {
+    var child = __hNode(String(tag).toLowerCase());
+    child.parent = node;
+    node.children.unshift(child);
+    return __hWrap(child);
+  };
+  el.wrap = function (html) {
+    var wrapperNodes = __hParseFragment(html);
+    var wrapper = wrapperNodes.filter(function (c) {
+      return c.tag.charAt(0) !== '#';
+    })[0];
+    if (!wrapper || !node.parent) return el;
+    var idx = node.parent.children.indexOf(node);
+    wrapper.parent = node.parent;
+    node.parent.children[idx] = wrapper;
+    var deepest = wrapper;
+    while (true) {
+      var kids = deepest.children.filter(function (c) {
+        return c.tag.charAt(0) !== '#';
+      });
+      if (!kids.length) break;
+      deepest = kids[0];
+    }
+    __hAppend(deepest, node);
+    return el;
+  };
+  el.unwrap = function () {
+    if (!node.parent) return null;
+    var parent = node.parent;
+    var idx = parent.children.indexOf(node);
+    node.children.forEach(function (c, off) {
+      c.parent = parent;
+      parent.children.splice(idx + off, 0, c);
+    });
+    parent.children.splice(idx + node.children.length, 1);
+    node.children = [];
+    node.parent = null;
+    return __hWrap(parent);
+  };
+  el.clone = function () {
+    function copy(n) {
+      var attrs = {};
+      Object.keys(n.attrs).forEach(function (k) { attrs[k] = n.attrs[k]; });
+      var c = __hNode(n.tag, attrs);
+      c.data = n.data;
+      n.children.forEach(function (child) { __hAppend(c, copy(child)); });
+      return c;
+    }
+    return __hWrap(copy(node));
+  };
+  el.hasText = function () { return __hText(node) !== ''; };
+  el.toString = function () { return __hOuterHtml(node); };
+  el.toJSON = function () { return __hOuterHtml(node); };
+  // Document 专有
+  el.title = function (value) {
+    var titleEl = __hDescendants(node, true).filter(function (c) {
+      return c.tag === 'title';
+    })[0];
+    if (value !== undefined) {
+      if (!titleEl) {
+        var head = el.head();
+        if (head) titleEl = head.appendElement('title')._node;
+      }
+      if (titleEl) __hWrap(titleEl).text(value);
+      return el;
+    }
+    return titleEl ? __hText(titleEl) : '';
+  };
+  el.body = function () {
+    var found = __hDescendants(node, true).filter(function (c) {
+      return c.tag === 'body';
+    })[0];
+    return found ? __hWrap(found) : null;
+  };
+  el.head = function () {
+    var found = __hDescendants(node, true).filter(function (c) {
+      return c.tag === 'head';
+    })[0];
+    return found ? __hWrap(found) : null;
+  };
+  el.location = function () { return __hBaseUriOf(node); };
+  el.createElement = function (tag) {
+    return __hWrap(__hNode(String(tag).toLowerCase()));
+  };
+  el.charset = function () { return 'UTF-8'; };
+  return el;
+}
+function __hElements(nodes) {
+  var seen = [], wraps = [];
+  (nodes || []).forEach(function (node) {
+    var n = node && node.__isJsoupElement ? node._node : node;
+    if (n && seen.indexOf(n) < 0) { seen.push(n); wraps.push(__hWrap(n)); }
+  });
+  var list = wraps.slice();
+  list.size = function () { return list.length; };
+  list.isEmpty = function () { return list.length === 0; };
+  list.get = function (i) { return list[i] || null; };
+  list.first = function () { return list[0] || null; };
+  list.last = function () { return list[list.length - 1] || null; };
+  list.eq = function (i) {
+    var el = list[i < 0 ? list.length + i : i];
+    return __hElements(el ? [el._node] : []);
+  };
+  list.text = function (value) {
+    if (value !== undefined) {
+      list.forEach(function (el) { el.text(value); });
+      return list;
+    }
+    return list.map(function (el) { return el.text(); })
+      .filter(Boolean).join(' ');
+  };
+  list.html = function (value) {
+    if (value !== undefined) {
+      list.forEach(function (el) { el.html(value); });
+      return list;
+    }
+    return list.map(function (el) { return el.html(); }).join('\n');
+  };
+  list.outerHtml = function () {
+    return list.map(function (el) { return el.outerHtml(); }).join('\n');
+  };
+  list.attr = function (name, value) {
+    if (value !== undefined) {
+      list.forEach(function (el) { el.attr(name, value); });
+      return list;
+    }
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].hasAttr(name) || String(name).indexOf('abs:') === 0) {
+        return list[i].attr(name);
+      }
+    }
+    return '';
+  };
+  list.hasAttr = function (name) {
+    return list.some(function (el) { return el.hasAttr(name); });
+  };
+  list.removeAttr = function (name) {
+    list.forEach(function (el) { el.removeAttr(name); });
+    return list;
+  };
+  list.addClass = function (c) {
+    list.forEach(function (el) { el.addClass(c); }); return list;
+  };
+  list.removeClass = function (c) {
+    list.forEach(function (el) { el.removeClass(c); }); return list;
+  };
+  list.toggleClass = function (c) {
+    list.forEach(function (el) { el.toggleClass(c); }); return list;
+  };
+  list.hasClass = function (c) {
+    return list.some(function (el) { return el.hasClass(c); });
+  };
+  list.val = function (value) {
+    if (value !== undefined) {
+      list.forEach(function (el) { el.val(value); });
+      return list;
+    }
+    return list.length ? list[0].val() : '';
+  };
+  list.select = function (selector) {
+    var out = [];
+    list.forEach(function (el) {
+      __hSelectNodes(el._node, selector).forEach(function (n) { out.push(n); });
+    });
+    return __hElements(out);
+  };
+  list.not = function (selector) {
+    return __hElements(list.filter(function (el) {
+      return !el.is(selector);
+    }).map(function (el) { return el._node; }));
+  };
+  list.remove = function () {
+    list.forEach(function (el) { el.remove(); });
+    return list;
+  };
+  list.empty = function () {
+    list.forEach(function (el) { el.empty(); });
+    return list;
+  };
+  list.append = function (html) {
+    list.forEach(function (el) { el.append(html); }); return list;
+  };
+  list.prepend = function (html) {
+    list.forEach(function (el) { el.prepend(html); }); return list;
+  };
+  list.each = function (fn) {
+    list.forEach(function (el, i) { fn.call(el, i, el); });
+    return list;
+  };
+  list.toArray = function () { return list.slice(); };
+  list.contains = function (el) { return list.indexOf(el) >= 0; };
+  list.indexOf = function (el) { return Array.prototype.indexOf.call(list, el); };
+  list.clone = function () {
+    return __hElements(list.map(function (el) { return el.clone()._node; }));
+  };
+  list.toString = function () { return list.outerHtml(); };
+  return list;
+}
+function __hConnection(url) {
+  var conn = { _url: String(url), _data: {}, _method: 'GET', _body: null };
+  conn.header = function () { return conn; };
+  conn.headers = function () { return conn; };
+  conn.cookie = function () { return conn; };
+  conn.cookies = function () { return conn; };
+  conn.userAgent = function () { return conn; };
+  conn.referrer = function () { return conn; };
+  conn.timeout = function () { return conn; };
+  conn.ignoreContentType = function () { return conn; };
+  conn.ignoreHttpErrors = function () { return conn; };
+  conn.followRedirects = function () { return conn; };
+  conn.maxBodySize = function () { return conn; };
+  conn.proxy = function () { return conn; };
+  conn.data = function (k, v) {
+    if (k && typeof k === 'object') {
+      Object.keys(k).forEach(function (key) { conn._data[key] = k[key]; });
+    } else if (k !== undefined) conn._data[String(k)] = v;
+    return conn;
+  };
+  conn.requestBody = function (body) { conn._body = String(body); return conn; };
+  conn.method = function (m) {
+    conn._method = String(m && m.name ? m.name() : m).toUpperCase();
+    return conn;
+  };
+  conn.url = function (u) {
+    if (u !== undefined) { conn._url = String(u); return conn; }
+    return conn._url;
+  };
+  function formEncode() {
+    return Object.keys(conn._data).map(function (k) {
+      return encodeURIComponent(k) + '=' +
+        encodeURIComponent(String(conn._data[k]));
+    }).join('&');
+  }
+  function fetchBody() {
+    if (conn._method === 'POST' || conn._body !== null) {
+      return java.post(conn._url,
+        conn._body !== null ? conn._body : formEncode()).body();
+    }
+    var u = conn._url;
+    var query = formEncode();
+    if (query) u += (u.indexOf('?') >= 0 ? '&' : '?') + query;
+    return java.ajax(u);
+  }
+  conn.get = function () {
+    return __hWrap(__hParseDocument(fetchBody(), conn._url));
+  };
+  conn.post = function () {
+    conn._method = 'POST';
+    return conn.get();
+  };
+  conn.execute = function () {
+    var body = fetchBody();
+    return {
+      body: function () { return body; },
+      bodyAsBytes: function () { return __utf8Bytes(body); },
+      statusCode: function () { return 200; },
+      statusMessage: function () { return 'OK'; },
+      contentType: function () { return 'text/html'; },
+      header: function () { return null; },
+      headers: function () { return {}; },
+      parse: function () {
+        return __hWrap(__hParseDocument(body, conn._url));
+      },
+      url: function () { return conn._url; }
+    };
+  };
+  return conn;
+}
+var __Jsoup = {
+  parse: function (html, baseUri) {
+    if (html && html.__isJsoupElement) return html;
+    return __hWrap(__hParseDocument(html, baseUri));
+  },
+  parseBodyFragment: function (html, baseUri) {
+    return __hWrap(__hParseDocument(html, baseUri));
+  },
+  connect: function (url) { return __hConnection(url); },
+  clean: function (html) {
+    var doc = __hWrap(__hParseDocument(html));
+    doc.select('script,style,iframe,object,embed,form').remove();
+    doc.select('*').each(function (_, el) {
+      Object.keys(el._node.attrs).forEach(function (k) {
+        if (/^on/i.test(k) || /^\s*javascript:/i.test(el._node.attrs[k])) {
+          el.removeAttr(k);
+        }
+      });
+    });
+    var body = doc.body();
+    return body ? body.html() : '';
+  },
+  isValid: function () { return true; }
+};
+__classNameOf(__Jsoup.parse, 'org.jsoup.Jsoup');
+// Jsoup 本身是类对象：脚本可能 var Jsoup = org.jsoup.Jsoup; Jsoup.parse(...)
+var __JsoupClass = __Jsoup;
+__JsoupClass.__className = 'org.jsoup.Jsoup';
+__JsoupClass.__isClass = true;
+function __JElementsClass(init) {
+  return __hElements(init || []);
+}
+__classNameOf(__JElementsClass, 'org.jsoup.select.Elements');
+function __JDocumentClass(baseUri) {
+  return __hWrap(__hParseDocument('', baseUri));
+}
+__classNameOf(__JDocumentClass, 'org.jsoup.nodes.Document');
+function __JElementClass(tag) {
+  return __hWrap(__hNode(String(tag || 'div').toLowerCase()));
+}
+__classNameOf(__JElementClass, 'org.jsoup.nodes.Element');
+var org = {
+  jsoup: {
+    Jsoup: __JsoupClass,
+    nodes: {
+      Document: __JDocumentClass,
+      Element: __JElementClass,
+      TextNode: function (text) { return __hWrap(__hTextNode(String(text))); },
+      Node: __JElementClass,
+      Entities: {
+        escape: function (s) { return __hEscapeText(s); },
+        unescape: function (s) { return __hDecodeEntities(s); }
+      },
+      Attribute: function (k, v) {
+        return { getKey: function () { return k; },
+          getValue: function () { return v; } };
+      },
+      Attributes: function () { return __hWrap(__hNode('div')).attributes(); }
+    },
+    select: {
+      Elements: __JElementsClass,
+      Selector: {
+        select: function (selector, root) {
+          var node = root && root.__isJsoupElement ? root._node
+            : __hParseDocument(String(root || ''));
+          return __hElements(__hSelectNodes(node, selector));
+        }
+      },
+      QueryParser: { parse: function (q) { return q; } },
+      Collector: {}
+    },
+    safety: {
+      Whitelist: { none: function () { return {}; },
+        basic: function () { return {}; },
+        relaxed: function () { return {}; },
+        simpleText: function () { return {}; } },
+      Safelist: { none: function () { return {}; },
+        basic: function () { return {}; },
+        relaxed: function () { return {}; } },
+      Cleaner: function () {
+        return { clean: function (doc) { return doc; },
+          isValid: function () { return true; } };
+      }
+    },
+    parser: {
+      Parser: {
+        htmlParser: function () {
+          return { parseInput: function (html, baseUri) {
+            return __hWrap(__hParseDocument(html, baseUri));
+          } };
+        },
+        xmlParser: function () {
+          return { parseInput: function (html, baseUri) {
+            return __hWrap(__hParseDocument(html, baseUri));
+          } };
+        },
+        unescapeEntities: function (s) { return __hDecodeEntities(s); }
+      }
+    },
+    helper: { Validate: { notNull: function () {}, isTrue: function () {} } }
+  }
+};
+
+// ---------- java.lang ----------
+function __jStrValue(v) {
+  if (v == null) return 'null';
+  if (Array.isArray(v)) return __bytesToStr(__toBytes(v));
+  if (v instanceof __JString) return v._s;
+  return __JSString(v);
+}
+function __JString(v) {
+  if (!(this instanceof __JString)) {
+    return v == null ? 'null' : __JSString(__jStrValue(v));
+  }
+  this._s = v == null ? '' : __jStrValue(v);
+  for (var i = 0; i < this._s.length; i++) this[i] = this._s.charAt(i);
+}
+__JString.prototype.length = function () { return this._s.length; };
+__JString.prototype.charAt = function (i) { return this._s.charAt(i); };
+__JString.prototype.codePointAt = function (i) {
+  return this._s.codePointAt ? this._s.codePointAt(i) : this._s.charCodeAt(i);
+};
+__JString.prototype.substring = function (a, b) {
+  return b === undefined ? this._s.substring(a) : this._s.substring(a, b);
+};
+__JString.prototype.subSequence = __JString.prototype.substring;
+__JString.prototype.indexOf = function (s, from) {
+  return this._s.indexOf(__jStrValue(s), from || 0);
+};
+__JString.prototype.lastIndexOf = function (s, from) {
+  return from === undefined
+    ? this._s.lastIndexOf(__jStrValue(s))
+    : this._s.lastIndexOf(__jStrValue(s), from);
+};
+__JString.prototype.contains = function (s) {
+  return this._s.indexOf(__jStrValue(s)) >= 0;
+};
+__JString.prototype.startsWith = function (s, from) {
+  return this._s.indexOf(__jStrValue(s), from || 0) === (from || 0);
+};
+__JString.prototype.endsWith = function (s) {
+  s = __jStrValue(s);
+  return this._s.substring(this._s.length - s.length) === s;
+};
+__JString.prototype.equals = function (o) {
+  return o != null && this._s === __jStrValue(o);
+};
+__JString.prototype.equalsIgnoreCase = function (o) {
+  return o != null && this._s.toLowerCase() === __jStrValue(o).toLowerCase();
+};
+__JString.prototype.compareTo = function (o) {
+  var s = __jStrValue(o);
+  return this._s < s ? -1 : (this._s > s ? 1 : 0);
+};
+__JString.prototype.trim = function () { return this._s.trim(); };
+__JString.prototype.strip = __JString.prototype.trim;
+__JString.prototype.toLowerCase = function () { return this._s.toLowerCase(); };
+__JString.prototype.toUpperCase = function () { return this._s.toUpperCase(); };
+__JString.prototype.replace = function (a, b) {
+  return this._s.split(__jStrValue(a)).join(__jStrValue(b));
+};
+__JString.prototype.replaceAll = function (regex, repl) {
+  return this._s.replace(new RegExp(String(regex), 'g'), String(repl));
+};
+__JString.prototype.replaceFirst = function (regex, repl) {
+  return this._s.replace(new RegExp(String(regex)), String(repl));
+};
+__JString.prototype.split = function (regex, limit) {
+  var parts = this._s.split(new RegExp(String(regex)));
+  return limit > 0 ? parts.slice(0, limit) : parts;
+};
+__JString.prototype.matches = function (regex) {
+  return new RegExp('^(?:' + String(regex) + ')$').test(this._s);
+};
+__JString.prototype.getBytes = function () { return __utf8Bytes(this._s); };
+__JString.prototype.hashCode = function () {
+  var h = 0;
+  for (var i = 0; i < this._s.length; i++) {
+    h = ((h << 5) - h + this._s.charCodeAt(i)) | 0;
+  }
+  return h;
+};
+__JString.prototype.isEmpty = function () { return this._s.length === 0; };
+__JString.prototype.isBlank = function () { return this._s.trim() === ''; };
+__JString.prototype.concat = function (s) { return this._s + __jStrValue(s); };
+__JString.prototype.repeat = function (n) {
+  var out = '';
+  for (var i = 0; i < n; i++) out += this._s;
+  return out;
+};
+__JString.prototype.toCharArray = function () { return this._s.split(''); };
+__JString.prototype.toString = function () { return this._s; };
+__JString.prototype.valueOf = function () { return this._s; };
+__JString.prototype.toJSON = function () { return this._s; };
+__JString.valueOf = function (v) { return __jStrValue(v); };
+__JString.format = function (fmt) {
+  var args = Array.prototype.slice.call(arguments, 1), ai = 0;
+  return String(fmt).replace(/%(\d+\$)?([.0-9]*)([sdfxX%n%])/g,
+    function (m, pos, prec, conv) {
+      if (conv === '%') return '%';
+      if (conv === 'n') return '\n';
+      var v = pos ? args[parseInt(pos, 10) - 1] : args[ai++];
+      if (conv === 's') return __jStrValue(v);
+      if (conv === 'd') return __JSString(Math.trunc(Number(v)));
+      if (conv === 'x' || conv === 'X') {
+        var hex = Math.trunc(Number(v)).toString(16);
+        return conv === 'X' ? hex.toUpperCase() : hex;
+      }
+      if (conv === 'f') {
+        var digits = prec && prec.charAt(0) === '.'
+          ? parseInt(prec.substring(1), 10) : 6;
+        return Number(v).toFixed(isNaN(digits) ? 6 : digits);
+      }
+      return m;
+    });
+};
+__JString.join = function (delim) {
+  var rest = Array.prototype.slice.call(arguments, 1);
+  var items = rest.length === 1 && Array.isArray(rest[0]) ? rest[0] : rest;
+  return items.map(__jStrValue).join(String(delim));
+};
+__classNameOf(__JString, 'java.lang.String');
+function __JStringBuilder(init) {
+  if (!(this instanceof __JStringBuilder)) return new __JStringBuilder(init);
+  this._s = init == null ? '' : __jStrValue(init);
+}
+__JStringBuilder.prototype.append = function (v) {
+  this._s += v == null ? 'null' : __jStrValue(v);
+  return this;
+};
+__JStringBuilder.prototype.insert = function (offset, v) {
+  this._s = this._s.substring(0, offset) + __jStrValue(v) +
+    this._s.substring(offset);
+  return this;
+};
+__JStringBuilder.prototype.delete = function (a, b) {
+  this._s = this._s.substring(0, a) + this._s.substring(b);
+  return this;
+};
+__JStringBuilder.prototype.deleteCharAt = function (i) {
+  return this.delete(i, i + 1);
+};
+__JStringBuilder.prototype.replace = function (a, b, s) {
+  this._s = this._s.substring(0, a) + __jStrValue(s) + this._s.substring(b);
+  return this;
+};
+__JStringBuilder.prototype.reverse = function () {
+  this._s = this._s.split('').reverse().join('');
+  return this;
+};
+__JStringBuilder.prototype.length = function () { return this._s.length; };
+__JStringBuilder.prototype.setLength = function (n) {
+  this._s = n <= this._s.length ? this._s.substring(0, n)
+    : this._s + new Array(n - this._s.length + 1).join('\0');
+};
+__JStringBuilder.prototype.charAt = function (i) { return this._s.charAt(i); };
+__JStringBuilder.prototype.substring = function (a, b) {
+  return b === undefined ? this._s.substring(a) : this._s.substring(a, b);
+};
+__JStringBuilder.prototype.indexOf = function (s) {
+  return this._s.indexOf(__jStrValue(s));
+};
+__JStringBuilder.prototype.toString = function () { return this._s; };
+__JStringBuilder.prototype.valueOf = function () { return this._s; };
+__JStringBuilder.prototype.toJSON = function () { return this._s; };
+__classNameOf(__JStringBuilder, 'java.lang.StringBuilder');
+function __jNumberClass(name, parse) {
+  function Cls(v) {
+    if (!(this instanceof Cls)) return parse(v);
+    this._v = parse(v);
+  }
+  Cls.prototype.intValue = function () { return Math.trunc(this._v); };
+  Cls.prototype.longValue = Cls.prototype.intValue;
+  Cls.prototype.doubleValue = function () { return this._v; };
+  Cls.prototype.floatValue = Cls.prototype.doubleValue;
+  Cls.prototype.byteValue = function () { return Math.trunc(this._v) & 255; };
+  Cls.prototype.shortValue = Cls.prototype.intValue;
+  Cls.prototype.toString = function (radix) {
+    return radix ? Math.trunc(this._v).toString(radix) : __JSString(this._v);
+  };
+  Cls.prototype.valueOf = function () { return this._v; };
+  Cls.prototype.toJSON = function () { return this._v; };
+  Cls.prototype.equals = function (o) {
+    return o != null && this._v === Number(o.valueOf ? o.valueOf() : o);
+  };
+  Cls.prototype.compareTo = function (o) {
+    var v = Number(o && o.valueOf ? o.valueOf() : o);
+    return this._v < v ? -1 : (this._v > v ? 1 : 0);
+  };
+  Cls.valueOf = function (v, radix) { return parse(v, radix); };
+  Cls.toString = function (v, radix) {
+    return radix ? Math.trunc(Number(v)).toString(radix) : __JSString(v);
+  };
+  return __classNameOf(Cls, name);
+}
+var __JInteger = __jNumberClass('java.lang.Integer', function (v, radix) {
+  return typeof v === 'string' ? parseInt(v, radix || 10) : Math.trunc(Number(v));
+});
+__JInteger.parseInt = function (s, radix) { return parseInt(String(s), radix || 10); };
+__JInteger.parseUnsignedInt = __JInteger.parseInt;
+__JInteger.toHexString = function (v) {
+  return (Math.trunc(Number(v)) >>> 0).toString(16);
+};
+__JInteger.toBinaryString = function (v) {
+  return (Math.trunc(Number(v)) >>> 0).toString(2);
+};
+__JInteger.toOctalString = function (v) {
+  return (Math.trunc(Number(v)) >>> 0).toString(8);
+};
+__JInteger.MAX_VALUE = 2147483647;
+__JInteger.MIN_VALUE = -2147483648;
+var __JLong = __jNumberClass('java.lang.Long', function (v, radix) {
+  return typeof v === 'string' ? parseInt(v, radix || 10) : Math.trunc(Number(v));
+});
+__JLong.parseLong = function (s, radix) { return parseInt(String(s), radix || 10); };
+__JLong.toHexString = __JInteger.toHexString;
+__JLong.MAX_VALUE = 9223372036854775807;
+__JLong.MIN_VALUE = -9223372036854775808;
+var __JDouble = __jNumberClass('java.lang.Double', function (v) {
+  return Number(v);
+});
+__JDouble.parseDouble = function (s) { return parseFloat(String(s)); };
+__JDouble.isNaN = function (v) { return isNaN(Number(v)); };
+__JDouble.isInfinite = function (v) { return !isFinite(Number(v)); };
+__JDouble.POSITIVE_INFINITY = Infinity;
+__JDouble.NEGATIVE_INFINITY = -Infinity;
+__JDouble.NaN = NaN;
+var __JFloat = __jNumberClass('java.lang.Float', function (v) {
+  return Number(v);
+});
+__JFloat.parseFloat = __JDouble.parseDouble;
+var __JBoolean = {
+  parseBoolean: function (s) { return String(s).toLowerCase() === 'true'; },
+  valueOf: function (v) {
+    return typeof v === 'boolean' ? v : __JBoolean.parseBoolean(v);
+  },
+  TRUE: true, FALSE: false
+};
+__JBoolean.__className = 'java.lang.Boolean';
+__JBoolean.__isClass = true;
+var __JCharacter = {
+  isDigit: function (c) { return /[0-9]/.test(__JSString(c)); },
+  isLetter: function (c) { return /[a-zA-Z\u00c0-\uffff]/.test(__JSString(c)); },
+  isWhitespace: function (c) { return /\s/.test(__JSString(c)); },
+  isUpperCase: function (c) { return __JSString(c) === __JSString(c).toUpperCase(); },
+  isLowerCase: function (c) { return __JSString(c) === __JSString(c).toLowerCase(); },
+  toLowerCase: function (c) { return __JSString(c).toLowerCase(); },
+  toUpperCase: function (c) { return __JSString(c).toUpperCase(); },
+  getNumericValue: function (c) {
+    var n = parseInt(__JSString(c), 36);
+    return isNaN(n) ? -1 : n;
+  }
+};
+__JCharacter.__className = 'java.lang.Character';
+__JCharacter.__isClass = true;
+var __JSystem = {
+  currentTimeMillis: function () { return Date.now(); },
+  nanoTime: function () { return Date.now() * 1000000; },
+  getProperty: function (k, def) {
+    var props = { 'os.name': 'Android', 'java.version': '17',
+      'file.separator': '/', 'line.separator': '\n',
+      'user.home': '/data', 'java.io.tmpdir': '/data/cache' };
+    return props[k] !== undefined ? props[k] : (def || null);
+  },
+  setProperty: function () { return null; },
+  getenv: function () { return null; },
+  exit: __unsupported('System.exit'),
+  gc: function () {},
+  out: { println: function () {}, print: function () {} },
+  err: { println: function () {}, print: function () {} }
+};
+__JSystem.__className = 'java.lang.System';
+__JSystem.__isClass = true;
+var __JThread = {
+  sleep: function () {},
+  currentThread: function () {
+    return { getName: function () { return 'main'; },
+      getId: function () { return 1; }, isAlive: function () { return true; } };
+  },
+  yield: function () {}
+};
+__JThread.__className = 'java.lang.Thread';
+__JThread.__isClass = true;
+function __JObject() {}
+__classNameOf(__JObject, 'java.lang.Object');
+var __JClass = {
+  forName: function (name) { return __lookupClass(String(name)); }
+};
+__JClass.__className = 'java.lang.Class';
+__JClass.__isClass = true;
+var __JRuntime = {
+  getRuntime: function () {
+    return { exec: __unsupported('Runtime.exec'),
+      availableProcessors: function () { return 4; },
+      maxMemory: function () { return 512 * 1024 * 1024; } };
+  }
+};
+__JRuntime.__className = 'java.lang.Runtime';
+__JRuntime.__isClass = true;
+
+// ---------- java.util ----------
+function __syncList(list) {
+  Object.keys(list).forEach(function (k) {
+    if (/^\d+$/.test(k)) delete list[k];
+  });
+  list._a.forEach(function (v, i) { list[i] = v; });
+  list.length = list._a.length;
+}
+function __JArrayList(init) {
+  if (!(this instanceof __JArrayList)) return new __JArrayList(init);
+  this._a = Array.isArray(init) ? init.slice()
+    : (init && init._a ? init._a.slice() : []);
+  __syncList(this);
+}
+__JArrayList.prototype.add = function (a, b) {
+  if (b !== undefined) this._a.splice(a, 0, b);
+  else this._a.push(a);
+  __syncList(this);
+  return true;
+};
+__JArrayList.prototype.addAll = function (items) {
+  var arr = Array.isArray(items) ? items : (items && items._a) || [];
+  this._a = this._a.concat(arr);
+  __syncList(this);
+  return arr.length > 0;
+};
+__JArrayList.prototype.get = function (i) { return this._a[i]; };
+__JArrayList.prototype.set = function (i, v) {
+  var old = this._a[i];
+  this._a[i] = v;
+  __syncList(this);
+  return old;
+};
+__JArrayList.prototype.remove = function (a) {
+  var idx = typeof a === 'number' && a >= 0 && a < this._a.length
+    ? a : this._a.indexOf(a);
+  if (idx < 0) return typeof a === 'number' ? null : false;
+  var removed = this._a.splice(idx, 1)[0];
+  __syncList(this);
+  return typeof a === 'number' ? removed : true;
+};
+__JArrayList.prototype.clear = function () { this._a = []; __syncList(this); };
+__JArrayList.prototype.size = function () { return this._a.length; };
+__JArrayList.prototype.isEmpty = function () { return this._a.length === 0; };
+__JArrayList.prototype.contains = function (v) {
+  return this._a.indexOf(v) >= 0;
+};
+__JArrayList.prototype.indexOf = function (v) { return this._a.indexOf(v); };
+__JArrayList.prototype.lastIndexOf = function (v) {
+  return this._a.lastIndexOf(v);
+};
+__JArrayList.prototype.toArray = function () { return this._a.slice(); };
+__JArrayList.prototype.iterator = function () {
+  var arr = this._a, i = 0;
+  return { hasNext: function () { return i < arr.length; },
+    next: function () { return arr[i++]; } };
+};
+__JArrayList.prototype.forEach = function (fn) { this._a.forEach(fn); };
+__JArrayList.prototype.sort = function (cmp) {
+  this._a.sort(cmp || function (a, b) {
+    return __JSString(a) < __JSString(b) ? -1 : 1;
+  });
+  __syncList(this);
+};
+__JArrayList.prototype.subList = function (a, b) {
+  return new __JArrayList(this._a.slice(a, b));
+};
+__JArrayList.prototype.push = function (v) { return this.add(v); };
+__JArrayList.prototype.pop = function () {
+  var v = this._a.pop(); __syncList(this); return v;
+};
+__JArrayList.prototype.peek = function () { return this._a[this._a.length - 1]; };
+__JArrayList.prototype.toString = function () {
+  return '[' + this._a.map(function (v) { return __JSString(v); }).join(', ') + ']';
+};
+__JArrayList.prototype.valueOf = function () { return this._a; };
+__JArrayList.prototype.toJSON = function () { return this._a; };
+__classNameOf(__JArrayList, 'java.util.ArrayList');
+function __JHashMap(init) {
+  if (!(this instanceof __JHashMap)) return new __JHashMap(init);
+  this._m = {};
+  this._keys = [];
+  if (init && typeof init === 'object') {
+    var src = init._m || init;
+    var self = this;
+    Object.keys(src).forEach(function (k) { self.put(k, src[k]); });
+  }
+}
+__JHashMap.prototype.put = function (k, v) {
+  k = __JSString(k);
+  var old = this._m[k];
+  if (!(k in this._m)) this._keys.push(k);
+  this._m[k] = v;
+  return old === undefined ? null : old;
+};
+__JHashMap.prototype.get = function (k) {
+  var v = this._m[__JSString(k)];
+  return v === undefined ? null : v;
+};
+__JHashMap.prototype.getOrDefault = function (k, def) {
+  var v = this.get(k);
+  return v === null ? def : v;
+};
+__JHashMap.prototype.containsKey = function (k) {
+  return __JSString(k) in this._m;
+};
+__JHashMap.prototype.containsValue = function (v) {
+  var self = this;
+  return this._keys.some(function (k) { return self._m[k] === v; });
+};
+__JHashMap.prototype.remove = function (k) {
+  k = __JSString(k);
+  var old = this._m[k];
+  delete this._m[k];
+  this._keys = this._keys.filter(function (x) { return x !== k; });
+  return old === undefined ? null : old;
+};
+__JHashMap.prototype.clear = function () { this._m = {}; this._keys = []; };
+__JHashMap.prototype.size = function () { return this._keys.length; };
+__JHashMap.prototype.isEmpty = function () { return this._keys.length === 0; };
+__JHashMap.prototype.keySet = function () {
+  return new __JArrayList(this._keys.slice());
+};
+__JHashMap.prototype.values = function () {
+  var self = this;
+  return new __JArrayList(this._keys.map(function (k) { return self._m[k]; }));
+};
+__JHashMap.prototype.entrySet = function () {
+  var self = this;
+  return new __JArrayList(this._keys.map(function (k) {
+    return { getKey: function () { return k; },
+      getValue: function () { return self._m[k]; },
+      key: k, value: self._m[k] };
+  }));
+};
+__JHashMap.prototype.putAll = function (other) {
+  var src = other && other._m ? other._m : other;
+  var self = this;
+  Object.keys(src || {}).forEach(function (k) { self.put(k, src[k]); });
+};
+__JHashMap.prototype.forEach = function (fn) {
+  var self = this;
+  this._keys.forEach(function (k) { fn(k, self._m[k]); });
+};
+__JHashMap.prototype.toString = function () {
+  var self = this;
+  return '{' + this._keys.map(function (k) {
+    return k + '=' + __JSString(self._m[k]);
+  }).join(', ') + '}';
+};
+__JHashMap.prototype.toJSON = function () { return this._m; };
+__classNameOf(__JHashMap, 'java.util.HashMap');
+function __JHashSet(init) {
+  if (!(this instanceof __JHashSet)) return new __JHashSet(init);
+  this._a = [];
+  var self = this;
+  (Array.isArray(init) ? init : []).forEach(function (v) { self.add(v); });
+}
+__JHashSet.prototype.add = function (v) {
+  if (this._a.indexOf(v) >= 0) return false;
+  this._a.push(v);
+  return true;
+};
+__JHashSet.prototype.addAll = function (items) {
+  var self = this, changed = false;
+  (Array.isArray(items) ? items : (items && items._a) || [])
+    .forEach(function (v) { if (self.add(v)) changed = true; });
+  return changed;
+};
+__JHashSet.prototype.contains = function (v) { return this._a.indexOf(v) >= 0; };
+__JHashSet.prototype.remove = function (v) {
+  var idx = this._a.indexOf(v);
+  if (idx < 0) return false;
+  this._a.splice(idx, 1);
+  return true;
+};
+__JHashSet.prototype.size = function () { return this._a.length; };
+__JHashSet.prototype.isEmpty = function () { return this._a.length === 0; };
+__JHashSet.prototype.clear = function () { this._a = []; };
+__JHashSet.prototype.iterator = function () {
+  return new __JArrayList(this._a).iterator();
+};
+__JHashSet.prototype.toArray = function () { return this._a.slice(); };
+__JHashSet.prototype.forEach = function (fn) { this._a.forEach(fn); };
+__JHashSet.prototype.toString = function () {
+  return '[' + this._a.join(', ') + ']';
+};
+__JHashSet.prototype.toJSON = function () { return this._a; };
+__classNameOf(__JHashSet, 'java.util.HashSet');
+var __JArrays = {
+  asList: function () {
+    var args = Array.prototype.slice.call(arguments);
+    return new __JArrayList(args.length === 1 && Array.isArray(args[0])
+      ? args[0] : args);
+  },
+  toString: function (arr) {
+    var a = Array.isArray(arr) ? arr : (arr && arr._a) || [];
+    return '[' + a.join(', ') + ']';
+  },
+  sort: function (arr, cmp) {
+    var a = Array.isArray(arr) ? arr : arr._a;
+    a.sort(cmp || function (x, y) {
+      return __JSString(x) < __JSString(y) ? -1 : 1;
+    });
+  },
+  copyOf: function (arr, len) {
+    var a = (Array.isArray(arr) ? arr : arr._a).slice(0, len);
+    while (a.length < len) a.push(0);
+    return a;
+  },
+  equals: function (a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  },
+  fill: function (arr, v) {
+    var a = Array.isArray(arr) ? arr : arr._a;
+    for (var i = 0; i < a.length; i++) a[i] = v;
+  }
+};
+__JArrays.__className = 'java.util.Arrays';
+__JArrays.__isClass = true;
+var __JCollections = {
+  sort: function (list, cmp) {
+    var a = Array.isArray(list) ? list : list._a;
+    a.sort(cmp || function (x, y) {
+      return __JSString(x) < __JSString(y) ? -1 : 1;
+    });
+    if (list._a) __syncList(list);
+  },
+  reverse: function (list) {
+    var a = Array.isArray(list) ? list : list._a;
+    a.reverse();
+    if (list._a) __syncList(list);
+  },
+  shuffle: function (list) {
+    var a = Array.isArray(list) ? list : list._a;
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    if (list._a) __syncList(list);
+  },
+  emptyList: function () { return new __JArrayList(); },
+  emptyMap: function () { return new __JHashMap(); },
+  emptySet: function () { return new __JHashSet(); },
+  singletonList: function (v) { return new __JArrayList([v]); },
+  unmodifiableList: function (l) { return l; },
+  unmodifiableMap: function (m) { return m; }
+};
+__JCollections.__className = 'java.util.Collections';
+__JCollections.__isClass = true;
+var __JUUID = {
+  randomUUID: function () {
+    var id = java.randomUUID();
+    return { toString: function () { return id; },
+      valueOf: function () { return id; },
+      toJSON: function () { return id; } };
+  },
+  fromString: function (s) {
+    return { toString: function () { return String(s); },
+      valueOf: function () { return String(s); } };
+  }
+};
+__JUUID.__className = 'java.util.UUID';
+__JUUID.__isClass = true;
+function __JDate(ms) {
+  if (!(this instanceof __JDate)) return new Date().toString();
+  return new Date(ms === undefined ? Date.now() : ms);
+}
+__JDate.parse = function (s) { return Date.parse(String(s)); };
+__classNameOf(__JDate, 'java.util.Date');
+function __JRandom(seed) {
+  if (!(this instanceof __JRandom)) return new __JRandom(seed);
+}
+__JRandom.prototype.nextInt = function (bound) {
+  return bound ? Math.floor(Math.random() * bound)
+    : Math.floor(Math.random() * 2147483647);
+};
+__JRandom.prototype.nextDouble = function () { return Math.random(); };
+__JRandom.prototype.nextFloat = __JRandom.prototype.nextDouble;
+__JRandom.prototype.nextLong = function () {
+  return Math.floor(Math.random() * 9007199254740991);
+};
+__JRandom.prototype.nextBoolean = function () { return Math.random() < 0.5; };
+__classNameOf(__JRandom, 'java.util.Random');
+var __JBase64Util = {
+  getEncoder: function () {
+    return {
+      encode: function (bytes) { return __utf8Bytes(__bytesToB64(__toBytes(bytes))); },
+      encodeToString: function (bytes) { return __bytesToB64(__toBytes(bytes)); },
+      withoutPadding: function () { return __JBase64Util.getEncoder(); }
+    };
+  },
+  getDecoder: function () {
+    return {
+      decode: function (s) {
+        return Array.isArray(s) ? __b64ToBytes(__bytesToStr(__toBytes(s)))
+          : __b64ToBytes(s);
+      }
+    };
+  },
+  getMimeEncoder: function () { return __JBase64Util.getEncoder(); },
+  getMimeDecoder: function () { return __JBase64Util.getDecoder(); },
+  getUrlEncoder: function () { return __JBase64Util.getEncoder(); },
+  getUrlDecoder: function () { return __JBase64Util.getDecoder(); }
+};
+__JBase64Util.__className = 'java.util.Base64';
+__JBase64Util.__isClass = true;
+function __JPattern(p, flags) {
+  if (!(this instanceof __JPattern)) return new __JPattern(p, flags);
+  this._p = String(p);
+  this._flags = flags || 0;
+}
+__JPattern.prototype.pattern = function () { return this._p; };
+__JPattern.prototype.matcher = function (s) {
+  return new __JMatcher(this._p, String(s), this._flags);
+};
+__JPattern.prototype.split = function (s) {
+  return String(s).split(new RegExp(this._p));
+};
+__JPattern.compile = function (p, flags) { return new __JPattern(p, flags); };
+__JPattern.quote = function (s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+};
+__JPattern.CASE_INSENSITIVE = 2;
+__JPattern.DOTALL = 32;
+__JPattern.MULTILINE = 8;
+__classNameOf(__JPattern, 'java.util.regex.Pattern');
+function __JMatcher(p, s, flags) {
+  this._p = p;
+  this._s = s;
+  var f = 'g';
+  if (flags & 2) f += 'i';
+  if (flags & 32) f += 's';
+  if (flags & 8) f += 'm';
+  this._re = new RegExp(p, f);
+  this._m = null;
+}
+__JMatcher.prototype.find = function () {
+  this._m = this._re.exec(this._s);
+  return this._m !== null;
+};
+__JMatcher.prototype.group = function (i) {
+  if (!this._m) return null;
+  var v = this._m[i || 0];
+  return v === undefined ? null : v;
+};
+__JMatcher.prototype.groupCount = function () {
+  return this._m ? this._m.length - 1 : 0;
+};
+__JMatcher.prototype.start = function () {
+  return this._m ? this._m.index : -1;
+};
+__JMatcher.prototype.end = function () {
+  return this._m ? this._m.index + this._m[0].length : -1;
+};
+__JMatcher.prototype.replaceAll = function (repl) {
+  return this._s.replace(new RegExp(this._p, 'g'), String(repl));
+};
+__JMatcher.prototype.replaceFirst = function (repl) {
+  return this._s.replace(new RegExp(this._p), String(repl));
+};
+__JMatcher.prototype.matches = function () {
+  return new RegExp('^(?:' + this._p + ')$').test(this._s);
+};
+__JMatcher.prototype.lookingAt = function () {
+  return new RegExp('^(?:' + this._p + ')').test(this._s);
+};
+__JMatcher.prototype.reset = function (s) {
+  if (s !== undefined) this._s = String(s);
+  this._re.lastIndex = 0;
+  this._m = null;
+  return this;
+};
+__classNameOf(__JMatcher, 'java.util.regex.Matcher');
+var __JLocale = {
+  CHINA: 'zh_CN', CHINESE: 'zh', US: 'en_US', ENGLISH: 'en',
+  getDefault: function () { return 'zh_CN'; }
+};
+__JLocale.__className = 'java.util.Locale';
+__JLocale.__isClass = true;
+function __JScanner(input) {
+  if (!(this instanceof __JScanner)) return new __JScanner(input);
+  this._lines = String(input == null ? '' : input).split(/\r?\n/);
+  this._i = 0;
+}
+__JScanner.prototype.hasNextLine = function () {
+  return this._i < this._lines.length;
+};
+__JScanner.prototype.nextLine = function () { return this._lines[this._i++]; };
+__JScanner.prototype.hasNext = __JScanner.prototype.hasNextLine;
+__JScanner.prototype.next = __JScanner.prototype.nextLine;
+__JScanner.prototype.useDelimiter = function () { return this; };
+__JScanner.prototype.close = function () {};
+__classNameOf(__JScanner, 'java.util.Scanner');
+function __JProperties() {
+  if (!(this instanceof __JProperties)) return new __JProperties();
+  __JHashMap.call(this);
+}
+__JProperties.prototype = Object.create(__JHashMap.prototype);
+__JProperties.prototype.getProperty = function (k, def) {
+  var v = this.get(k);
+  return v === null ? (def || null) : v;
+};
+__JProperties.prototype.setProperty = function (k, v) { return this.put(k, v); };
+__JProperties.prototype.load = __unsupported('Properties.load');
+__classNameOf(__JProperties, 'java.util.Properties');
+
+// ---------- java.net / io / text / security / math ----------
+var __JURLEncoder = {
+  encode: function (s) {
+    return encodeURIComponent(String(s)).replace(/%20/g, '+')
+      .replace(/[!'()*]/g, function (c) {
+        return '%' + c.charCodeAt(0).toString(16).toUpperCase();
+      });
+  }
+};
+__JURLEncoder.__className = 'java.net.URLEncoder';
+__JURLEncoder.__isClass = true;
+var __JURLDecoder = {
+  decode: function (s) {
+    try { return decodeURIComponent(String(s).replace(/\+/g, ' ')); }
+    catch (e) { return String(s); }
+  }
+};
+__JURLDecoder.__className = 'java.net.URLDecoder';
+__JURLDecoder.__isClass = true;
+function __parseUrlParts(u) {
+  var m = String(u).match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#:]+)(?::(\d+))?([^?#]*)(\?[^#]*)?(#.*)?$/);
+  if (!m) return { protocol: '', host: '', port: -1, path: String(u),
+    query: null, ref: null, file: String(u) };
+  return { protocol: m[1], host: m[2], port: m[3] ? parseInt(m[3], 10) : -1,
+    path: m[4] || '/', query: m[5] ? m[5].substring(1) : null,
+    ref: m[6] ? m[6].substring(1) : null,
+    file: (m[4] || '/') + (m[5] || '') };
+}
+function __JURL(u) {
+  if (!(this instanceof __JURL)) return new __JURL(u);
+  this._u = String(u);
+  this._p = __parseUrlParts(this._u);
+}
+__JURL.prototype.getProtocol = function () { return this._p.protocol; };
+__JURL.prototype.getHost = function () { return this._p.host; };
+__JURL.prototype.getPort = function () { return this._p.port; };
+__JURL.prototype.getDefaultPort = function () {
+  return this._p.protocol === 'https' ? 443 : 80;
+};
+__JURL.prototype.getPath = function () { return this._p.path; };
+__JURL.prototype.getQuery = function () { return this._p.query; };
+__JURL.prototype.getRef = function () { return this._p.ref; };
+__JURL.prototype.getFile = function () { return this._p.file; };
+__JURL.prototype.getAuthority = function () { return this._p.host; };
+__JURL.prototype.toString = function () { return this._u; };
+__JURL.prototype.toURI = function () { return new __JURI(this._u); };
+__JURL.prototype.openConnection = function () {
+  var u = this._u;
+  return {
+    connect: function () {},
+    getInputStream: function () { return new __JByteArrayInputStream(java.ajax(u)); },
+    getContentLength: function () { return -1; },
+    setRequestProperty: function () {},
+    addRequestProperty: function () {},
+    setConnectTimeout: function () {},
+    setReadTimeout: function () {},
+    getResponseCode: function () { return 200; },
+    getHeaderField: function () { return null; }
+  };
+};
+__JURL.prototype.openStream = function () {
+  return new __JByteArrayInputStream(java.ajax(this._u));
+};
+__classNameOf(__JURL, 'java.net.URL');
+function __JURI(u) {
+  if (!(this instanceof __JURI)) return new __JURI(u);
+  this._u = String(u);
+  this._p = __parseUrlParts(this._u);
+}
+__JURI.create = function (u) { return new __JURI(u); };
+__JURI.prototype.getScheme = function () { return this._p.protocol; };
+__JURI.prototype.getHost = function () { return this._p.host; };
+__JURI.prototype.getPath = function () { return this._p.path; };
+__JURI.prototype.getQuery = function () { return this._p.query; };
+__JURI.prototype.getFragment = function () { return this._p.ref; };
+__JURI.prototype.toString = function () { return this._u; };
+__JURI.prototype.toURL = function () { return new __JURL(this._u); };
+__JURI.prototype.resolve = function (rel) {
+  return new __JURI(__hResolveUrl(this._u, String(rel)));
+};
+__classNameOf(__JURI, 'java.net.URI');
+function __JByteArrayOutputStream() {
+  if (!(this instanceof __JByteArrayOutputStream)) {
+    return new __JByteArrayOutputStream();
+  }
+  this._bytes = [];
+}
+__JByteArrayOutputStream.prototype.write = function (v, off, len) {
+  if (typeof v === 'number') this._bytes.push(v & 255);
+  else {
+    var bytes = __toBytes(v);
+    if (off !== undefined) bytes = bytes.slice(off, off + (len || bytes.length));
+    this._bytes = this._bytes.concat(bytes);
+  }
+};
+__JByteArrayOutputStream.prototype.toByteArray = function () {
+  return this._bytes.slice();
+};
+__JByteArrayOutputStream.prototype.toString = function () {
+  return __bytesToStr(this._bytes);
+};
+__JByteArrayOutputStream.prototype.size = function () { return this._bytes.length; };
+__JByteArrayOutputStream.prototype.reset = function () { this._bytes = []; };
+__JByteArrayOutputStream.prototype.flush = function () {};
+__JByteArrayOutputStream.prototype.close = function () {};
+__classNameOf(__JByteArrayOutputStream, 'java.io.ByteArrayOutputStream');
+function __JByteArrayInputStream(input) {
+  if (!(this instanceof __JByteArrayInputStream)) {
+    return new __JByteArrayInputStream(input);
+  }
+  this._bytes = Array.isArray(input) ? __toBytes(input)
+    : __utf8Bytes(String(input == null ? '' : input));
+  this._i = 0;
+}
+__JByteArrayInputStream.prototype.read = function (buf, off, len) {
+  if (buf === undefined) {
+    return this._i < this._bytes.length ? this._bytes[this._i++] : -1;
+  }
+  var count = Math.min(len || buf.length, this._bytes.length - this._i);
+  for (var i = 0; i < count; i++) buf[(off || 0) + i] = this._bytes[this._i++];
+  return count === 0 ? -1 : count;
+};
+__JByteArrayInputStream.prototype.readAllBytes = function () {
+  var out = this._bytes.slice(this._i);
+  this._i = this._bytes.length;
+  return out;
+};
+__JByteArrayInputStream.prototype.available = function () {
+  return this._bytes.length - this._i;
+};
+__JByteArrayInputStream.prototype.close = function () {};
+__classNameOf(__JByteArrayInputStream, 'java.io.ByteArrayInputStream');
+function __JBufferedReader(reader) {
+  if (!(this instanceof __JBufferedReader)) return new __JBufferedReader(reader);
+  var text = reader && reader._bytes
+    ? __bytesToStr(reader.readAllBytes())
+    : String(reader && reader._s !== undefined ? reader._s : (reader || ''));
+  this._lines = text.split(/\r?\n/);
+  this._i = 0;
+}
+__JBufferedReader.prototype.readLine = function () {
+  return this._i < this._lines.length ? this._lines[this._i++] : null;
+};
+__JBufferedReader.prototype.read = function () {
+  var line = this.readLine();
+  return line === null ? -1 : line.charCodeAt(0);
+};
+__JBufferedReader.prototype.close = function () {};
+__classNameOf(__JBufferedReader, 'java.io.BufferedReader');
+function __JStringReader(s) {
+  if (!(this instanceof __JStringReader)) return new __JStringReader(s);
+  this._s = String(s == null ? '' : s);
+}
+__classNameOf(__JStringReader, 'java.io.StringReader');
+function __JInputStreamReader(input) {
+  if (!(this instanceof __JInputStreamReader)) return new __JInputStreamReader(input);
+  this._s = input && input._bytes
+    ? __bytesToStr(input.readAllBytes()) : String(input || '');
+}
+__classNameOf(__JInputStreamReader, 'java.io.InputStreamReader');
+function __JFile(path) {
+  if (!(this instanceof __JFile)) return new __JFile(path);
+  this._path = String(path);
+}
+__JFile.prototype.getPath = function () { return this._path; };
+__JFile.prototype.getName = function () {
+  return this._path.split('/').pop();
+};
+__JFile.prototype.getAbsolutePath = function () { return this._path; };
+__JFile.prototype.exists = function () { return false; };
+__JFile.prototype.isFile = function () { return false; };
+__JFile.prototype.isDirectory = function () { return false; };
+__JFile.prototype.length = function () { return 0; };
+__JFile.prototype.delete = function () { return false; };
+__JFile.prototype.mkdirs = function () { return false; };
+__JFile.prototype.toString = function () { return this._path; };
+__JFile.separator = '/';
+__classNameOf(__JFile, 'java.io.File');
+function __JSimpleDateFormat(pattern) {
+  if (!(this instanceof __JSimpleDateFormat)) {
+    return new __JSimpleDateFormat(pattern);
+  }
+  this._pattern = String(pattern || 'yyyy-MM-dd HH:mm:ss');
+}
+__JSimpleDateFormat.prototype.format = function (date) {
+  var d = date instanceof Date ? date : new Date(Number(date));
+  function pad(v, len) {
+    var s = __JSString(v);
+    while (s.length < (len || 2)) s = '0' + s;
+    return s;
+  }
+  return this._pattern
+    .replace(/yyyy/g, pad(d.getFullYear(), 4))
+    .replace(/yy/g, pad(d.getFullYear() % 100))
+    .replace(/MM/g, pad(d.getMonth() + 1))
+    .replace(/dd/g, pad(d.getDate()))
+    .replace(/HH/g, pad(d.getHours()))
+    .replace(/hh/g, pad(d.getHours() % 12 || 12))
+    .replace(/mm/g, pad(d.getMinutes()))
+    .replace(/ss/g, pad(d.getSeconds()))
+    .replace(/SSS/g, pad(d.getMilliseconds(), 3));
+};
+__JSimpleDateFormat.prototype.parse = function (s) {
+  var t = Date.parse(String(s).replace(/-/g, '/'));
+  return new Date(isNaN(t) ? 0 : t);
+};
+__classNameOf(__JSimpleDateFormat, 'java.text.SimpleDateFormat');
+function __JDecimalFormat(pattern) {
+  if (!(this instanceof __JDecimalFormat)) return new __JDecimalFormat(pattern);
+  this._pattern = String(pattern || '#.##');
+}
+__JDecimalFormat.prototype.format = function (v) {
+  var dot = this._pattern.indexOf('.');
+  var digits = dot < 0 ? 0 : this._pattern.length - dot - 1;
+  return Number(v).toFixed(digits);
+};
+__JDecimalFormat.prototype.parse = function (s) { return parseFloat(String(s)); };
+__classNameOf(__JDecimalFormat, 'java.text.DecimalFormat');
+var __JMessageDigest = {
+  getInstance: function (algo) {
+    var buffer = [];
+    return {
+      update: function (data) { buffer = buffer.concat(__toBytes(data)); },
+      digest: function (data) {
+        var bytes = data === undefined ? buffer
+          : buffer.concat(__toBytes(data));
+        var hex = java.digestHex(__bytesToStr(bytes), String(algo));
+        return hex ? __hexToBytes(hex) : [];
+      },
+      reset: function () { buffer = []; },
+      getAlgorithm: function () { return String(algo); }
+    };
+  }
+};
+__JMessageDigest.__className = 'java.security.MessageDigest';
+__JMessageDigest.__isClass = true;
+function __JBigInteger(v, radix) {
+  if (!(this instanceof __JBigInteger)) return new __JBigInteger(v, radix);
+  if (typeof BigInt !== 'undefined') {
+    try {
+      this._v = Array.isArray(v)
+        ? BigInt('0x' + (__bytesToHex(__toBytes(v)) || '0'))
+        : BigInt(radix === 16 ? '0x' + String(v) : String(Math.trunc(Number(v)) === Number(v) && !/^-?\d+$/.test(String(v)) ? Math.trunc(Number(v)) : v));
+    } catch (e) { this._v = BigInt(0); }
+  } else {
+    this._v = Number(v);
+  }
+}
+function __bigOf(v) {
+  return v instanceof __JBigInteger ? v._v
+    : (typeof BigInt !== 'undefined' ? BigInt(Math.trunc(Number(v))) : Number(v));
+}
+__JBigInteger.prototype.add = function (o) {
+  var r = new __JBigInteger(0); r._v = this._v + __bigOf(o); return r;
+};
+__JBigInteger.prototype.subtract = function (o) {
+  var r = new __JBigInteger(0); r._v = this._v - __bigOf(o); return r;
+};
+__JBigInteger.prototype.multiply = function (o) {
+  var r = new __JBigInteger(0); r._v = this._v * __bigOf(o); return r;
+};
+__JBigInteger.prototype.divide = function (o) {
+  var r = new __JBigInteger(0); r._v = this._v / __bigOf(o); return r;
+};
+__JBigInteger.prototype.mod = function (o) {
+  var r = new __JBigInteger(0); r._v = this._v % __bigOf(o); return r;
+};
+__JBigInteger.prototype.pow = function (n) {
+  var r = new __JBigInteger(0);
+  r._v = typeof BigInt !== 'undefined'
+    ? this._v ** BigInt(n) : Math.pow(this._v, n);
+  return r;
+};
+__JBigInteger.prototype.negate = function () {
+  var r = new __JBigInteger(0); r._v = -this._v; return r;
+};
+__JBigInteger.prototype.abs = function () {
+  var r = new __JBigInteger(0);
+  r._v = this._v < 0 ? -this._v : this._v;
+  return r;
+};
+__JBigInteger.prototype.compareTo = function (o) {
+  var v = __bigOf(o);
+  return this._v < v ? -1 : (this._v > v ? 1 : 0);
+};
+__JBigInteger.prototype.equals = function (o) {
+  return o instanceof __JBigInteger && this._v === o._v;
+};
+__JBigInteger.prototype.intValue = function () { return Number(this._v); };
+__JBigInteger.prototype.longValue = __JBigInteger.prototype.intValue;
+__JBigInteger.prototype.toString = function (radix) {
+  return this._v.toString(radix || 10);
+};
+__JBigInteger.prototype.toByteArray = function () {
+  var hex = this._v.toString(16);
+  if (hex.length % 2) hex = '0' + hex;
+  return __hexToBytes(hex);
+};
+__JBigInteger.prototype.valueOf = function () { return Number(this._v); };
+__JBigInteger.prototype.toJSON = function () { return this._v.toString(); };
+__JBigInteger.valueOf = function (v) { return new __JBigInteger(v); };
+__JBigInteger.ZERO = new __JBigInteger(0);
+__JBigInteger.ONE = new __JBigInteger(1);
+__JBigInteger.TEN = new __JBigInteger(10);
+__classNameOf(__JBigInteger, 'java.math.BigInteger');
+function __JBigDecimal(v) {
+  if (!(this instanceof __JBigDecimal)) return new __JBigDecimal(v);
+  this._v = Number(v && v._v !== undefined ? v._v : v);
+}
+__JBigDecimal.prototype.add = function (o) {
+  return new __JBigDecimal(this._v + Number(o._v !== undefined ? o._v : o));
+};
+__JBigDecimal.prototype.subtract = function (o) {
+  return new __JBigDecimal(this._v - Number(o._v !== undefined ? o._v : o));
+};
+__JBigDecimal.prototype.multiply = function (o) {
+  return new __JBigDecimal(this._v * Number(o._v !== undefined ? o._v : o));
+};
+__JBigDecimal.prototype.divide = function (o) {
+  return new __JBigDecimal(this._v / Number(o._v !== undefined ? o._v : o));
+};
+__JBigDecimal.prototype.setScale = function (scale) {
+  var r = new __JBigDecimal(Number(this._v.toFixed(scale)));
+  r._scale = scale;
+  return r;
+};
+__JBigDecimal.prototype.doubleValue = function () { return this._v; };
+__JBigDecimal.prototype.intValue = function () { return Math.trunc(this._v); };
+__JBigDecimal.prototype.longValue = __JBigDecimal.prototype.intValue;
+__JBigDecimal.prototype.toPlainString = function () {
+  return this._scale !== undefined
+    ? this._v.toFixed(this._scale) : __JSString(this._v);
+};
+__JBigDecimal.prototype.toString = __JBigDecimal.prototype.toPlainString;
+__JBigDecimal.prototype.valueOf = function () { return this._v; };
+__JBigDecimal.prototype.toJSON = function () { return this._v; };
+__JBigDecimal.valueOf = function (v) { return new __JBigDecimal(v); };
+__JBigDecimal.ZERO = new __JBigDecimal(0);
+__JBigDecimal.ONE = new __JBigDecimal(1);
+__JBigDecimal.TEN = new __JBigDecimal(10);
+__classNameOf(__JBigDecimal, 'java.math.BigDecimal');
+
+// ---------- javax.crypto ----------
+function __JSecretKeySpec(key, algo) {
+  if (!(this instanceof __JSecretKeySpec)) return new __JSecretKeySpec(key, algo);
+  this._key = __toBytes(key);
+  this._algo = String(algo || 'AES');
+}
+__JSecretKeySpec.prototype.getEncoded = function () { return this._key.slice(); };
+__JSecretKeySpec.prototype.getAlgorithm = function () { return this._algo; };
+__classNameOf(__JSecretKeySpec, 'javax.crypto.spec.SecretKeySpec');
+function __JIvParameterSpec(iv) {
+  if (!(this instanceof __JIvParameterSpec)) return new __JIvParameterSpec(iv);
+  this._iv = __toBytes(iv);
+}
+__JIvParameterSpec.prototype.getIV = function () { return this._iv.slice(); };
+__classNameOf(__JIvParameterSpec, 'javax.crypto.spec.IvParameterSpec');
+var __JCipher = {
+  ENCRYPT_MODE: 1, DECRYPT_MODE: 2, WRAP_MODE: 3, UNWRAP_MODE: 4,
+  getInstance: function (transformation) {
+    var mode = 1, key = null, iv = null, buffer = [];
+    return {
+      init: function (m, keySpec, ivSpec) {
+        mode = m;
+        key = keySpec && keySpec._key ? keySpec._key : __toBytes(keySpec);
+        iv = ivSpec && ivSpec._iv ? ivSpec._iv
+          : (ivSpec ? __toBytes(ivSpec) : null);
+      },
+      update: function (data) {
+        buffer = buffer.concat(__toBytes(data));
+        return [];
+      },
+      doFinal: function (data) {
+        var bytes = data === undefined ? buffer
+          : buffer.concat(__toBytes(data));
+        buffer = [];
+        return __aesCrypt(bytes, key, iv, String(transformation), mode === 2);
+      },
+      getAlgorithm: function () { return String(transformation); },
+      getBlockSize: function () { return 16; }
+    };
+  }
+};
+__JCipher.__className = 'javax.crypto.Cipher';
+__JCipher.__isClass = true;
+var __JMac = {
+  getInstance: function (algo) {
+    var key = [], buffer = [];
+    return {
+      init: function (keySpec) {
+        key = keySpec && keySpec._key ? keySpec._key : __toBytes(keySpec);
+      },
+      update: function (data) { buffer = buffer.concat(__toBytes(data)); },
+      doFinal: function (data) {
+        var bytes = data === undefined ? buffer
+          : buffer.concat(__toBytes(data));
+        buffer = [];
+        var hex = java.HMacHex(__bytesToStr(bytes),
+          __bytesToStr(key), String(algo));
+        return hex ? __hexToBytes(hex) : [];
+      },
+      reset: function () { buffer = []; },
+      getAlgorithm: function () { return String(algo); }
+    };
+  }
+};
+__JMac.__className = 'javax.crypto.Mac';
+__JMac.__isClass = true;
+var javax = {
+  crypto: {
+    Cipher: __JCipher,
+    Mac: __JMac,
+    spec: { SecretKeySpec: __JSecretKeySpec, IvParameterSpec: __JIvParameterSpec },
+    KeyGenerator: { getInstance: __unsupported('KeyGenerator') }
+  },
+  script: { ScriptEngineManager: __unsupported('ScriptEngineManager') }
+};
+
+// ---------- org.json / fastjson / gson ----------
+function __wrapJsonValue(v) {
+  if (Array.isArray(v)) return new __JJSONArray(v);
+  if (v && typeof v === 'object') return new __JJSONObject(v);
+  return v;
+}
+function __unwrapJsonValue(v) {
+  if (v instanceof __JJSONObject) return v._data;
+  if (v instanceof __JJSONArray) return v._data;
+  return v;
+}
+function __JJSONObject(input) {
+  if (!(this instanceof __JJSONObject)) return new __JJSONObject(input);
+  if (typeof input === 'string') {
+    try { this._data = JSON.parse(input); }
+    catch (e) { this._data = {}; }
+  } else {
+    this._data = input && typeof input === 'object' ? input : {};
+  }
+  var self = this;
+  Object.keys(this._data).forEach(function (k) {
+    if (!(k in self)) self[k] = __wrapJsonValue(self._data[k]);
+  });
+}
+__JJSONObject.prototype.get = function (k) {
+  return __wrapJsonValue(this._data[k]);
+};
+__JJSONObject.prototype.opt = function (k, def) {
+  var v = this._data[k];
+  return v === undefined || v === null ? (def || null) : __wrapJsonValue(v);
+};
+__JJSONObject.prototype.getString = function (k) {
+  var v = this._data[k];
+  return v === undefined || v === null ? '' : __JSString(v);
+};
+__JJSONObject.prototype.optString = function (k, def) {
+  var v = this._data[k];
+  return v === undefined || v === null ? (def || '') : __JSString(v);
+};
+__JJSONObject.prototype.getInt = function (k) {
+  return Math.trunc(Number(this._data[k]) || 0);
+};
+__JJSONObject.prototype.optInt = function (k, def) {
+  var v = Number(this._data[k]);
+  return isNaN(v) ? (def || 0) : Math.trunc(v);
+};
+__JJSONObject.prototype.getLong = __JJSONObject.prototype.getInt;
+__JJSONObject.prototype.optLong = __JJSONObject.prototype.optInt;
+__JJSONObject.prototype.getDouble = function (k) {
+  return Number(this._data[k]) || 0;
+};
+__JJSONObject.prototype.optDouble = function (k, def) {
+  var v = Number(this._data[k]);
+  return isNaN(v) ? (def || 0) : v;
+};
+__JJSONObject.prototype.getBoolean = function (k) {
+  return this._data[k] === true || this._data[k] === 'true';
+};
+__JJSONObject.prototype.optBoolean = __JJSONObject.prototype.getBoolean;
+__JJSONObject.prototype.getJSONObject = function (k) {
+  return new __JJSONObject(this._data[k] || {});
+};
+__JJSONObject.prototype.optJSONObject = function (k) {
+  return this._data[k] ? new __JJSONObject(this._data[k]) : null;
+};
+__JJSONObject.prototype.getJSONArray = function (k) {
+  return new __JJSONArray(this._data[k] || []);
+};
+__JJSONObject.prototype.optJSONArray = function (k) {
+  return this._data[k] ? new __JJSONArray(this._data[k]) : null;
+};
+__JJSONObject.prototype.put = function (k, v) {
+  this._data[k] = __unwrapJsonValue(v);
+  if (!(k in this)) this[k] = __wrapJsonValue(this._data[k]);
+  return this;
+};
+__JJSONObject.prototype.has = function (k) { return k in this._data; };
+__JJSONObject.prototype.isNull = function (k) {
+  return this._data[k] === null || this._data[k] === undefined;
+};
+__JJSONObject.prototype.remove = function (k) {
+  var old = this._data[k];
+  delete this._data[k];
+  return old;
+};
+__JJSONObject.prototype.length = function () {
+  return Object.keys(this._data).length;
+};
+__JJSONObject.prototype.size = __JJSONObject.prototype.length;
+__JJSONObject.prototype.keys = function () {
+  var keys = Object.keys(this._data), i = 0;
+  return { hasNext: function () { return i < keys.length; },
+    next: function () { return keys[i++]; } };
+};
+__JJSONObject.prototype.keySet = function () {
+  return new __JArrayList(Object.keys(this._data));
+};
+__JJSONObject.prototype.names = function () {
+  return new __JJSONArray(Object.keys(this._data));
+};
+__JJSONObject.prototype.toString = function () {
+  return JSON.stringify(this._data);
+};
+__JJSONObject.prototype.toJSON = function () { return this._data; };
+__JJSONObject.prototype.toJSONString = __JJSONObject.prototype.toString;
+__classNameOf(__JJSONObject, 'org.json.JSONObject');
+function __JJSONArray(input) {
+  if (!(this instanceof __JJSONArray)) return new __JJSONArray(input);
+  if (typeof input === 'string') {
+    try { this._data = JSON.parse(input); }
+    catch (e) { this._data = []; }
+  } else {
+    this._data = Array.isArray(input) ? input : [];
+  }
+  var self = this;
+  this._data.forEach(function (v, i) { self[i] = __wrapJsonValue(v); });
+}
+__JJSONArray.prototype.length = function () { return this._data.length; };
+__JJSONArray.prototype.size = __JJSONArray.prototype.length;
+__JJSONArray.prototype.get = function (i) {
+  return __wrapJsonValue(this._data[i]);
+};
+__JJSONArray.prototype.opt = function (i, def) {
+  var v = this._data[i];
+  return v === undefined || v === null ? (def || null) : __wrapJsonValue(v);
+};
+__JJSONArray.prototype.getString = function (i) {
+  var v = this._data[i];
+  return v === undefined || v === null ? '' : __JSString(v);
+};
+__JJSONArray.prototype.optString = function (i, def) {
+  var v = this._data[i];
+  return v === undefined || v === null ? (def || '') : __JSString(v);
+};
+__JJSONArray.prototype.getInt = function (i) {
+  return Math.trunc(Number(this._data[i]) || 0);
+};
+__JJSONArray.prototype.optInt = function (i, def) {
+  var v = Number(this._data[i]);
+  return isNaN(v) ? (def || 0) : Math.trunc(v);
+};
+__JJSONArray.prototype.getJSONObject = function (i) {
+  return new __JJSONObject(this._data[i] || {});
+};
+__JJSONArray.prototype.optJSONObject = function (i) {
+  return this._data[i] ? new __JJSONObject(this._data[i]) : null;
+};
+__JJSONArray.prototype.getJSONArray = function (i) {
+  return new __JJSONArray(this._data[i] || []);
+};
+__JJSONArray.prototype.optJSONArray = function (i) {
+  return this._data[i] ? new __JJSONArray(this._data[i]) : null;
+};
+__JJSONArray.prototype.put = function (a, b) {
+  if (b === undefined) this._data.push(__unwrapJsonValue(a));
+  else this._data[a] = __unwrapJsonValue(b);
+  var self = this;
+  this._data.forEach(function (v, i) { self[i] = __wrapJsonValue(v); });
+  return this;
+};
+__JJSONArray.prototype.add = __JJSONArray.prototype.put;
+__JJSONArray.prototype.isNull = function (i) {
+  return this._data[i] === null || this._data[i] === undefined;
+};
+__JJSONArray.prototype.toString = function () {
+  return JSON.stringify(this._data);
+};
+__JJSONArray.prototype.toJSON = function () { return this._data; };
+__JJSONArray.prototype.toJSONString = __JJSONArray.prototype.toString;
+__classNameOf(__JJSONArray, 'org.json.JSONArray');
+org.json = {
+  JSONObject: __JJSONObject,
+  JSONArray: __JJSONArray,
+  JSONTokener: function (s) {
+    return { nextValue: function () {
+      try { return __wrapJsonValue(JSON.parse(String(s))); }
+      catch (e) { return null; }
+    } };
+  }
+};
+org.apache = {
+  commons: {
+    lang3: {
+      StringUtils: {
+        isBlank: function (s) { return s == null || String(s).trim() === ''; },
+        isEmpty: function (s) { return s == null || String(s) === ''; },
+        isNotBlank: function (s) { return s != null && String(s).trim() !== ''; },
+        isNotEmpty: function (s) { return s != null && String(s) !== ''; },
+        defaultString: function (s, def) {
+          return s == null ? (def || '') : String(s);
+        },
+        join: function (arr, sep) {
+          var a = Array.isArray(arr) ? arr : (arr && arr._a) || [];
+          return a.join(sep === undefined ? '' : String(sep));
+        },
+        replace: function (s, a, b) {
+          return String(s).split(String(a)).join(String(b));
+        },
+        substringBetween: function (s, open, close) {
+          s = String(s);
+          var a = s.indexOf(String(open));
+          if (a < 0) return null;
+          a += String(open).length;
+          var b = s.indexOf(String(close), a);
+          return b < 0 ? null : s.substring(a, b);
+        },
+        substringAfter: function (s, sep) {
+          s = String(s);
+          var i = s.indexOf(String(sep));
+          return i < 0 ? '' : s.substring(i + String(sep).length);
+        },
+        substringBefore: function (s, sep) {
+          s = String(s);
+          var i = s.indexOf(String(sep));
+          return i < 0 ? s : s.substring(0, i);
+        },
+        strip: function (s) { return String(s == null ? '' : s).trim(); },
+        trim: function (s) { return s == null ? null : String(s).trim(); },
+        leftPad: function (s, size, pad) {
+          s = String(s); pad = String(pad === undefined ? ' ' : pad);
+          while (s.length < size) s = pad + s;
+          return s;
+        },
+        rightPad: function (s, size, pad) {
+          s = String(s); pad = String(pad === undefined ? ' ' : pad);
+          while (s.length < size) s += pad;
+          return s;
+        },
+        repeat: function (s, n) {
+          var out = '';
+          for (var i = 0; i < n; i++) out += String(s);
+          return out;
+        },
+        contains: function (s, sub) {
+          return s != null && String(s).indexOf(String(sub)) >= 0;
+        },
+        startsWith: function (s, prefix) {
+          return s != null && String(s).indexOf(String(prefix)) === 0;
+        },
+        endsWith: function (s, suffix) {
+          s = String(s); suffix = String(suffix);
+          return s.substring(s.length - suffix.length) === suffix;
+        },
+        split: function (s, sep) {
+          return String(s).split(sep === undefined ? /\s+/ : String(sep));
+        }
+      }
+    },
+    codec: {
+      binary: {
+        Base64: {
+          encodeBase64String: function (bytes) {
+            return __bytesToB64(__toBytes(bytes));
+          },
+          encodeBase64: function (bytes) {
+            return __utf8Bytes(__bytesToB64(__toBytes(bytes)));
+          },
+          decodeBase64: function (s) {
+            return __b64ToBytes(Array.isArray(s)
+              ? __bytesToStr(__toBytes(s)) : s);
+          }
+        }
+      },
+      digest: {
+        DigestUtils: {
+          md5Hex: function (s) { return java.md5Encode(__jStrValue(s)); },
+          sha1Hex: function (s) { return java.digestHex(__jStrValue(s), 'SHA-1'); },
+          sha256Hex: function (s) {
+            return java.digestHex(__jStrValue(s), 'SHA-256');
+          }
+        }
+      }
+    }
+  }
+};
+var com = {
+  google: {
+    gson: {
+      Gson: function () {
+        return {
+          toJson: function (v) { return JSON.stringify(__unwrapJsonValue(v)); },
+          fromJson: function (s) {
+            try { return __wrapJsonValue(JSON.parse(String(s))); }
+            catch (e) { return null; }
+          }
+        };
+      },
+      JsonParser: {
+        parseString: function (s) {
+          try { return __wrapJsonValue(JSON.parse(String(s))); }
+          catch (e) { return null; }
+        }
+      }
+    }
+  },
+  alibaba: {
+    fastjson: {
+      JSON: {
+        parseObject: function (s) { return new __JJSONObject(String(s)); },
+        parseArray: function (s) { return new __JJSONArray(String(s)); },
+        parse: function (s) {
+          try { return __wrapJsonValue(JSON.parse(String(s))); }
+          catch (e) { return null; }
+        },
+        toJSONString: function (v) {
+          return JSON.stringify(__unwrapJsonValue(v));
+        }
+      },
+      JSONObject: __JJSONObject,
+      JSONArray: __JJSONArray
+    },
+    fastjson2: {
+      JSON: {
+        parseObject: function (s) { return new __JJSONObject(String(s)); },
+        parseArray: function (s) { return new __JJSONArray(String(s)); },
+        toJSONString: function (v) {
+          return JSON.stringify(__unwrapJsonValue(v));
+        }
+      },
+      JSONObject: __JJSONObject,
+      JSONArray: __JJSONArray
+    }
+  }
+};
+var cn = {
+  hutool: {
+    core: {
+      util: {
+        StrUtil: {
+          isBlank: function (s) { return s == null || String(s).trim() === ''; },
+          isEmpty: function (s) { return s == null || String(s) === ''; },
+          isNotBlank: function (s) {
+            return s != null && String(s).trim() !== '';
+          },
+          format: function (tpl) {
+            var args = Array.prototype.slice.call(arguments, 1), i = 0;
+            return String(tpl).replace(/\{\}/g, function () {
+              return __jStrValue(args[i++]);
+            });
+          },
+          subBetween: function (s, open, close) {
+            return org.apache.commons.lang3.StringUtils
+              .substringBetween(s, open, close);
+          }
+        },
+        ReUtil: {
+          get: function (regex, s, group) {
+            var m = String(s).match(new RegExp(String(regex)));
+            return m ? (m[group || 0] || '') : '';
+          },
+          findAll: function (regex, s, group) {
+            var re = new RegExp(String(regex), 'g'), out = [], m;
+            while ((m = re.exec(String(s))) !== null) {
+              out.push(m[group || 0]);
+              if (m.index === re.lastIndex) re.lastIndex++;
+            }
+            return new __JArrayList(out);
+          },
+          replaceAll: function (s, regex, repl) {
+            return String(s).replace(new RegExp(String(regex), 'g'),
+              String(repl));
+          },
+          isMatch: function (regex, s) {
+            return new RegExp(String(regex)).test(String(s));
+          }
+        },
+        HexUtil: {
+          encodeHexStr: function (s) { return java.hexEncode(__jStrValue(s)); },
+          decodeHexStr: function (s) { return java.hexDecodeToString(s); }
+        },
+        URLUtil: {
+          encode: function (s) { return __JURLEncoder.encode(s); },
+          decode: function (s) { return __JURLDecoder.decode(s); }
+        },
+        RandomUtil: {
+          randomString: function (len) {
+            var chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+            var out = '';
+            for (var i = 0; i < len; i++) {
+              out += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            return out;
+          },
+          randomInt: function (min, max) {
+            if (max === undefined) { max = min; min = 0; }
+            return min + Math.floor(Math.random() * (max - min));
+          }
+        }
+      },
+      codec: {
+        Base64: {
+          encode: function (s) { return __b64enc(__jStrValue(s)); },
+          decodeStr: function (s) { return __b64dec(s); },
+          decode: function (s) { return __b64ToBytes(s); }
+        }
+      }
+    },
+    crypto: {
+      SecureUtil: {
+        md5: function (s) { return java.md5Encode(__jStrValue(s)); },
+        sha1: function (s) { return java.digestHex(__jStrValue(s), 'SHA-1'); },
+        sha256: function (s) {
+          return java.digestHex(__jStrValue(s), 'SHA-256');
+        }
+      }
+    }
+  }
+};
+var android = {
+  util: {
+    Base64: {
+      DEFAULT: 0, NO_PADDING: 1, NO_WRAP: 2, CRLF: 4, URL_SAFE: 8,
+      encodeToString: function (bytes) {
+        return __bytesToB64(__toBytes(bytes));
+      },
+      encode: function (bytes) {
+        return __utf8Bytes(__bytesToB64(__toBytes(bytes)));
+      },
+      decode: function (s) {
+        return __b64ToBytes(Array.isArray(s)
+          ? __bytesToStr(__toBytes(s)) : s);
+      }
+    },
+    Log: {
+      d: function () { return 0; }, i: function () { return 0; },
+      e: function () { return 0; }, w: function () { return 0; },
+      v: function () { return 0; }
+    }
+  },
+  text: {
+    TextUtils: {
+      isEmpty: function (s) { return s == null || String(s) === ''; },
+      equals: function (a, b) { return __JSString(a) === __JSString(b); },
+      join: function (delim, arr) {
+        var a = Array.isArray(arr) ? arr : (arr && arr._a) || [];
+        return a.join(String(delim));
+      },
+      htmlEncode: function (s) { return __hEscapeText(s); }
+    }
+  },
+  net: {
+    Uri: {
+      parse: function (u) { return new __JURI(u); },
+      encode: function (s) { return encodeURIComponent(String(s)); },
+      decode: function (s) { return __JURLDecoder.decode(s); }
+    }
+  },
+  os: {
+    Build: { MODEL: 'Pixel 7', BRAND: 'google', MANUFACTURER: 'Google',
+      VERSION: { SDK_INT: 33, RELEASE: '13' } }
+  }
+};
+
+// ---------- Packages 根与 import 语义 ----------
+var __javaLang = {
+  String: __JString,
+  StringBuilder: __JStringBuilder,
+  StringBuffer: __JStringBuilder,
+  Integer: __JInteger,
+  Long: __JLong,
+  Double: __JDouble,
+  Float: __JFloat,
+  Boolean: __JBoolean,
+  Character: __JCharacter,
+  Byte: __jNumberClass('java.lang.Byte', function (v) {
+    return Math.trunc(Number(v)) & 255;
+  }),
+  Short: __jNumberClass('java.lang.Short', function (v) {
+    return Math.trunc(Number(v));
+  }),
+  Math: Math,
+  System: __JSystem,
+  Thread: __JThread,
+  Object: __JObject,
+  Class: __JClass,
+  Runtime: __JRuntime,
+  ProcessBuilder: __unsupported('ProcessBuilder'),
+  StringCoding: {},
+  reflect: { Array: {
+    newInstance: function (cls, len) { return new Array(len); },
+    getLength: function (arr) { return arr.length; },
+    get: function (arr, i) { return arr[i]; },
+    set: function (arr, i, v) { arr[i] = v; }
+  } }
+};
+var __javaUtil = {
+  ArrayList: __JArrayList,
+  LinkedList: __JArrayList,
+  Vector: __JArrayList,
+  Stack: __JArrayList,
+  HashMap: __JHashMap,
+  LinkedHashMap: __JHashMap,
+  TreeMap: __JHashMap,
+  Hashtable: __JHashMap,
+  HashSet: __JHashSet,
+  LinkedHashSet: __JHashSet,
+  TreeSet: __JHashSet,
+  Arrays: __JArrays,
+  Collections: __JCollections,
+  UUID: __JUUID,
+  Date: __JDate,
+  Random: __JRandom,
+  Base64: __JBase64Util,
+  Locale: __JLocale,
+  Scanner: __JScanner,
+  Properties: __JProperties,
+  regex: { Pattern: __JPattern, Matcher: __JMatcher },
+  concurrent: {},
+  stream: { Collectors: {}, Stream: {} },
+  function: {}
+};
+var __javaPkg = {
+  lang: __javaLang,
+  util: __javaUtil,
+  net: { URLEncoder: __JURLEncoder, URLDecoder: __JURLDecoder,
+    URL: __JURL, URI: __JURI,
+    InetAddress: { getByName: __unsupported('InetAddress.getByName') } },
+  io: { ByteArrayOutputStream: __JByteArrayOutputStream,
+    ByteArrayInputStream: __JByteArrayInputStream,
+    BufferedReader: __JBufferedReader,
+    StringReader: __JStringReader,
+    InputStreamReader: __JInputStreamReader,
+    File: __JFile,
+    IOException: Error },
+  text: { SimpleDateFormat: __JSimpleDateFormat,
+    DecimalFormat: __JDecimalFormat,
+    NumberFormat: { getInstance: function () {
+      return new __JDecimalFormat('#,##0.##');
+    } } },
+  security: { MessageDigest: __JMessageDigest,
+    SecureRandom: __JRandom },
+  math: { BigInteger: __JBigInteger, BigDecimal: __JBigDecimal,
+    RoundingMode: { HALF_UP: 'HALF_UP', HALF_DOWN: 'HALF_DOWN',
+      UP: 'UP', DOWN: 'DOWN', CEILING: 'CEILING', FLOOR: 'FLOOR' } },
+  nio: { charset: { StandardCharsets: { UTF_8: 'UTF-8', GBK: 'GBK',
+    ISO_8859_1: 'ISO-8859-1', US_ASCII: 'US-ASCII' },
+    Charset: { forName: function (n) { return String(n); } } },
+    file: { Files: __unsupported('java.nio.file.Files'),
+      Paths: { get: function (p) { return String(p); } } } },
+  sql: {},
+  awt: {}
+};
+// 全局 java 是 Legado 宿主对象，同时挂上包路径，
+// 使 java.lang.String / java.util.ArrayList 这类写法也能用。
+java.lang = __javaLang;
+java.util = __javaUtil;
+java.net = __javaPkg.net;
+java.io = __javaPkg.io;
+java.text = __javaPkg.text;
+java.security = __javaPkg.security;
+java.math = __javaPkg.math;
+java.nio = __javaPkg.nio;
+var Packages = {
+  org: org, java: __javaPkg, javax: javax, android: android,
+  com: com, cn: cn, net: {}, io: {}, edu: {}
+};
+function __lookupClass(name) {
+  var parts = String(name).split('.');
+  var cur = Packages;
+  for (var i = 0; i < parts.length; i++) {
+    if (cur == null) break;
+    cur = cur[parts[i]];
+  }
+  if (cur === undefined) {
+    throw new Error('不支持的 Java 类：' + name);
+  }
+  return cur;
+}
+var __builtinNames = { String:1, Number:1, Boolean:1, Math:1, Date:1,
+  Object:1, Array:1, Error:1, RegExp:1, JSON:1, Promise:1, Symbol:1,
+  Map:1, Set:1, WeakMap:1, WeakSet:1, parseInt:1, parseFloat:1,
+  isNaN:1, isFinite:1, encodeURIComponent:1, decodeURIComponent:1 };
+function __importIntoScope(pkg, explicit) {
+  if (!pkg || typeof pkg !== 'object' && typeof pkg !== 'function') return;
+  if (pkg.__isClass && pkg.__className) {
+    var className = pkg.__className.split('.').pop();
+    // importClass(java.lang.String) 明确要求时才覆盖 JS 内置；
+    // __JString/__JDate 平调用返回原始值，不会弄坏 shim 内部调用。
+    if (explicit || !__builtinNames[className]) {
+      globalThis[className] = pkg;
+    }
+    return;
+  }
+  Object.keys(pkg).forEach(function (k) {
+    var v = pkg[k];
+    if (v && (v.__isClass || typeof v === 'function')) {
+      if (!__builtinNames[k]) globalThis[k] = v;
+    }
+  });
+}
+function importPackage(pkg) { __importIntoScope(pkg, false); }
+function importClass(cls) { __importIntoScope(cls, true); }
+function JavaImporter() {
+  for (var i = 0; i < arguments.length; i++) {
+    __importIntoScope(arguments[i], false);
+  }
+  return {};
+}
+var Java = {
+  type: function (name) { return __lookupClass(name); },
+  from: function (v) { return Array.isArray(v) ? v.slice() : v; },
+  to: function (v) { return v; },
+  isJavaObject: function () { return false; },
+  typeName: function (v) {
+    return v && v.__className ? v.__className : typeof v;
+  }
+};
+// 裸 Jsoup 写法兜底（部分源省了 importPackage）。
+var Jsoup = __JsoupClass;
 ''';
 
   // ================= 发现 / 搜索 =================
