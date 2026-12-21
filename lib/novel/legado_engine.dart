@@ -2238,18 +2238,63 @@ class LegadoEngine {
 
   // ================= JSONPath =================
 
+  /// 最近一次 JSONPath 逐段节点概况（目录为空时拼进诊断，
+  /// 一眼看出卡在哪一段：中间段 0 项还是过滤段 0 项）。
+  String _lastJsonPathDebug = '';
+
+  static String _jsonNodeSummary(List<dynamic> nodes) {
+    if (nodes.isEmpty) return '0项';
+    String one(dynamic node) {
+      if (node is Map) return '对象${node.length}键';
+      if (node is List) return '数组${node.length}';
+      if (node is String) return '文本${node.length}字';
+      return '$node';
+    }
+    if (nodes.length == 1) return one(nodes.first);
+    final head = nodes.take(3).map(one).join('/');
+    return '${nodes.length}项($head${nodes.length > 3 ? '…' : ''})';
+  }
+
+  /// 字段取值（Jayway 不定路径）：节点是数组时逐元素取字段，
+  /// 嵌套数组递归映射（$.data.data 中间段是数组/数组套数组
+  /// 都能穿过去）；length 对数组/字符串取长度。值是
+  /// false/0/空数组也保留，只有缺失/null 才算没取到。
+  static List<dynamic> _jsonFieldValues(dynamic node, String name) {
+    if (name == 'length' && node is List) return [node.length];
+    if (name == 'length' && node is String) return [node.length];
+    if (node is Map) {
+      final value = node[name];
+      return value == null ? const [] : [value];
+    }
+    if (node is List) {
+      return [
+        for (final element in node) ..._jsonFieldValues(element, name),
+      ];
+    }
+    return const [];
+  }
+
   /// $.a.b[0].c / $..name / [*] / ['key'] / [-1] /
   /// [?(@.x=='y')] 简单过滤。
   List<dynamic> _evalJsonPath(String path, dynamic content) {
     dynamic root = content;
     if (root is String) {
       root = _looseJson(root);
-      if (root == null) return const [];
+      if (root == null) {
+        _lastJsonPathDebug = '根→非JSON';
+        return const [];
+      }
     }
     var text = path.trim();
-    if (text == r'$') return [root];
+    if (text == r'$') {
+      _lastJsonPathDebug = '根→${_jsonNodeSummary([root])}';
+      return [root];
+    }
     if (!text.startsWith(r'$')) text = '\$.$text';
     var current = <dynamic>[root];
+    final segments = <String>['根→${_jsonNodeSummary(current)}'];
+    void note(String label) =>
+        segments.add('$label→${_jsonNodeSummary(current)}');
     var i = 1;
     while (i < text.length) {
       if (current.isEmpty) break;
@@ -2260,6 +2305,7 @@ class LegadoEngine {
           current = [
             for (final node in current) ..._descendantValues(node),
           ];
+          note('..*');
           continue;
         }
         if (i < text.length && text[i] == '[') {
@@ -2274,6 +2320,7 @@ class LegadoEngine {
             for (final node in current) ..._descendantValues(node),
           ];
           current = _applyJsonBracket(pool, inner);
+          note('..[$inner]');
           continue;
         }
         final name = _readPathName(text, i);
@@ -2282,6 +2329,7 @@ class LegadoEngine {
         current = [
           for (final node in current) ..._recursiveFind(node, name),
         ];
+        note('..$name');
       } else if (text[i] == '.') {
         i++;
         if (i < text.length && text[i] == '*') {
@@ -2289,36 +2337,30 @@ class LegadoEngine {
           current = [
             for (final node in current) ..._childValues(node),
           ];
+          note('.*');
           continue;
         }
         final name = _readPathName(text, i);
         if (name.isEmpty) break;
         i += name.length;
-        // Jayway 不定路径语义：当前节点是数组时逐元素取字段
-        // （$.data.chapters.name 这类写法）。length 对数组/
-        // 字符串取长度（$.data.chapters.length）。
+        // Jayway 不定路径语义：中间段是数组时逐元素取字段，
+        // 嵌套数组递归（见 _jsonFieldValues）。
         current = [
-          for (final node in current)
-            if (node is Map && node[name] != null)
-              node[name]
-            else if (name == 'length' && node is List)
-              node.length
-            else if (name == 'length' && node is String)
-              node.length
-            else if (node is List)
-              for (final element in node)
-                if (element is Map && element[name] != null) element[name],
+          for (final node in current) ..._jsonFieldValues(node, name),
         ];
+        note('.$name');
       } else if (text[i] == '[') {
         final close = _matchingBracket(text, i);
         if (close < 0) break;
         final inner = text.substring(i + 1, close).trim();
         i = close + 1;
         current = _applyJsonBracket(current, inner);
+        note('[$inner]');
       } else {
         break;
       }
     }
+    _lastJsonPathDebug = segments.join(' › ');
     return current;
   }
 
@@ -2369,12 +2411,7 @@ class LegadoEngine {
       ];
       return [
         for (final node in current)
-          for (final name in names)
-            if (node is Map && node[name] != null)
-              node[name]
-            else if (node is List)
-              for (final element in node)
-                if (element is Map && element[name] != null) element[name],
+          for (final name in names) ..._jsonFieldValues(node, name),
       ];
     }
     // 脚本下标 [(@.length-1)] / [(@.length)]。
@@ -2395,12 +2432,41 @@ class LegadoEngine {
       final condition = inner.substring(2, inner.length - 1).trim();
       final out = <dynamic>[];
       for (final node in current) {
-        final candidates = node is List ? node : [node];
-        for (final candidate in candidates) {
-          if (_jsonFilterMatches(condition, candidate)) {
-            out.add(candidate);
+        // 标准语义：数组逐元素过滤，单对象对自身过滤。
+        final direct = node is List ? node : [node];
+        final matched = [
+          for (final candidate in direct)
+            if (_jsonFilterMatches(condition, candidate)) candidate,
+        ];
+        if (matched.isNotEmpty) {
+          out.addAll(matched);
+          continue;
+        }
+        // 直接过滤 0 项时展开再试：不少 API 源 $.data.data
+        // 是对象（按卷/按 id 分组）或数组套数组，章节对象
+        // 在值集合/内层数组里，PureRead/Legado 能出目录靠的
+        // 就是这层展开。递归收集子节点（中间层对象/数组
+        // 本身也参与，谓词对不上自然落选），深度封顶防爆。
+        final expanded = <dynamic>[];
+        final seen = <dynamic>{};
+        void collect(dynamic value, int depth) {
+          if (depth > 4) return;
+          final children = value is Map
+              ? value.values
+              : value is List
+                  ? value
+                  : const <dynamic>[];
+          for (final child in children) {
+            if (seen.add(child)) expanded.add(child);
+            collect(child, depth + 1);
           }
         }
+
+        collect(node, 0);
+        out.addAll([
+          for (final candidate in expanded)
+            if (_jsonFilterMatches(condition, candidate)) candidate,
+        ]);
       }
       return out;
     }
@@ -2504,6 +2570,15 @@ class LegadoEngine {
           break;
         }
         actual = actual[index];
+      } else if (actual is List) {
+        // @.a.b 中 a 是数组：逐元素取 b（不定路径映射），
+        // 单值拆包、多值保留表供 == 任一匹配。
+        final values = _jsonFieldValues(actual, key);
+        if (values.isEmpty) {
+          exists = false;
+          break;
+        }
+        actual = values.length == 1 ? values.first : values;
       } else {
         exists = false;
         break;
@@ -2517,8 +2592,12 @@ class LegadoEngine {
     } else {
       final literal = _jsonLiteral(rawLiteral);
       result = switch (op) {
-        '==' => _jsonLooseEquals(actual, literal),
-        '!=' => !_jsonLooseEquals(actual, literal),
+        '==' => actual is List && literal is! List
+            ? actual.any((e) => _jsonLooseEquals(e, literal))
+            : _jsonLooseEquals(actual, literal),
+        '!=' => actual is List && literal is! List
+            ? !actual.any((e) => _jsonLooseEquals(e, literal))
+            : !_jsonLooseEquals(actual, literal),
         '>' => _jsonCompare(actual, literal) > 0,
         '>=' => _jsonCompare(actual, literal) >= 0,
         '<' => _jsonCompare(actual, literal) < 0,
@@ -2545,9 +2624,10 @@ class LegadoEngine {
             (text.startsWith('"') && text.endsWith('"')))) {
       return text.substring(1, text.length - 1);
     }
-    if (text == 'true') return true;
-    if (text == 'false') return false;
-    if (text == 'null') return null;
+    final lower = text.toLowerCase();
+    if (lower == 'true') return true;
+    if (lower == 'false') return false;
+    if (lower == 'null') return null;
     final number = num.tryParse(text);
     if (number != null) return number;
     if (text.startsWith('[')) {
@@ -2557,17 +2637,62 @@ class LegadoEngine {
     return text;
   }
 
+  /// 布尔形态归一：true/false、1/0、"true"/"false"/"1"/"0"
+  /// 都认。API 源 volume 字段常是 0/1 或字符串，规则却写
+  /// [?(@.volume==false)]，严格比较会整表 0 项。
+  static bool? _boolLike(dynamic value) {
+    if (value is bool) return value;
+    if (value is num) {
+      if (value == 0) return false;
+      if (value == 1) return true;
+      return null;
+    }
+    if (value is String) {
+      switch (value.trim().toLowerCase()) {
+        case 'true':
+        case '1':
+          return true;
+        case 'false':
+        case '0':
+          return false;
+      }
+    }
+    return null;
+  }
+
+  static bool _isBoolForm(dynamic value) =>
+      value is bool ||
+      (value is String &&
+          const {'true', 'false'}.contains(value.trim().toLowerCase()));
+
   static bool _jsonLooseEquals(dynamic a, dynamic b) {
     if (a == null || b == null) return a == null && b == null;
+    // 任一侧是布尔形态（bool 或 "true"/"false"）时按布尔比：
+    // false==0=="false"、true==1=="true" 互通。两侧纯数字/
+    // 纯数字串不走这里，避免 1 与普通字段误等。
+    if (_isBoolForm(a) || _isBoolForm(b)) {
+      final ba = _boolLike(a);
+      final bb = _boolLike(b);
+      if (ba != null && bb != null) return ba == bb;
+    }
     final na = a is num ? a : num.tryParse('$a');
     final nb = b is num ? b : num.tryParse('$b');
     if (na != null && nb != null) return na == nb;
-    return '$a' == '$b';
+    return '$a'.trim() == '$b'.trim();
   }
 
   static int _jsonCompare(dynamic a, dynamic b) {
-    final na = a is num ? a : num.tryParse('$a');
-    final nb = b is num ? b : num.tryParse('$b');
+    num? asNum(dynamic value) {
+      if (value is bool) return value ? 1 : 0;
+      final boolLike = _boolLike(value);
+      if (boolLike != null && _isBoolForm(value)) {
+        return boolLike ? 1 : 0;
+      }
+      return value is num ? value : num.tryParse('$value');
+    }
+
+    final na = asNum(a);
+    final nb = asNum(b);
     if (na != null && nb != null) return na.compareTo(nb);
     return '$a'.compareTo('$b');
   }
@@ -7053,6 +7178,9 @@ var Jsoup = __JsoupClass;
       } catch (_) {
         if (chapters.isNotEmpty) break;
         rethrow;
+      }
+      if (page == 0 && items.isEmpty && _lastJsonPathDebug.isNotEmpty) {
+        firstDebug = '$firstDebug，路径 $_lastJsonPathDebug';
       }
       matchedItems += items.length;
       if (reverse) items = items.reversed.toList();
