@@ -1228,31 +1228,63 @@ class CatalogApi {
     return _kgSongs(json);
   }
 
+  /// 酷我榜单歌曲：musicList 的 rn 上限是 30，rn>=31 接口直接回
+  /// code:-1 无 data（2026-12-21 云端实测 rn=30 通、31/50/100 全 -1，
+  /// 之前 rn=100 所以榜单详情恒 0 首）。pn 从 1 起（pn=0 与 pn=1 同页）。
+  /// 按 rn=30 分页拉完整个榜（num 多为 300，上限 10 页），并行取余页，
+  /// 单页失败不丢已拉到的。page 参数保留兼容，实际一次拉全。
   Future<List<MusicSong>> _rankSongsKw(String rankId, int page) async {
-    final json = await _request(
-      'http://wapi.kuwo.cn/api/www/bang/bang/musicList'
-      '?bangId=$rankId&pn=$page&rn=100&httpsStatus=1',
-      headers: const {'Referer': 'http://www.kuwo.cn/'},
-    );
-    if (json is! Map) return const [];
-    final data = json['data'];
-    final list = data is Map ? data['musicList'] : null;
-    if (list is! List) return const [];
-    return [
-      for (final item in list)
-        if (item is Map)
-          MusicSong(
-            id: 'kw:${item['rid'] ?? ''}',
-            name: '${item['name'] ?? ''}',
-            singer: '${item['artist'] ?? ''}',
-            albumName: '${item['album'] ?? ''}',
-            albumId: '${item['albumid'] ?? ''}',
-            durationSeconds: _int(item['duration']),
-            coverUrl: _cover(item['pic'] ?? item['albumpic']),
-            source: 'kw',
-            platformId: '${item['rid'] ?? ''}',
+    Future<(int, List<MusicSong>)> fetchPage(int pn) async {
+      final json = await _request(
+        'http://wapi.kuwo.cn/api/www/bang/bang/musicList'
+        '?bangId=$rankId&pn=$pn&rn=30&httpsStatus=1',
+        headers: const {'Referer': 'http://www.kuwo.cn/'},
+      );
+      if (json is! Map) return (0, const <MusicSong>[]);
+      final data = json['data'];
+      if (data is! Map) return (0, const <MusicSong>[]);
+      final list = data['musicList'];
+      if (list is! List) return (0, const <MusicSong>[]);
+      return (
+        _int(data['num']),
+        [
+          for (final item in list)
+            if (item is Map)
+              MusicSong(
+                id: 'kw:${item['rid'] ?? ''}',
+                name: '${item['name'] ?? ''}',
+                singer: '${item['artist'] ?? ''}',
+                albumName: '${item['album'] ?? ''}',
+                albumId: '${item['albumid'] ?? ''}',
+                durationSeconds: _int(item['duration']),
+                coverUrl: _cover(item['pic'] ?? item['albumpic']),
+                source: 'kw',
+                platformId: '${item['rid'] ?? ''}',
+              ),
+        ].where((song) => song.platformId.isNotEmpty).toList(),
+      );
+    }
+
+    final (total, first) = await fetchPage(1);
+    if (first.isEmpty) return const [];
+    final songs = [...first];
+    final pages = total <= 0 ? 1 : (total + 29) ~/ 30;
+    if (pages > 1) {
+      final rest = await Future.wait([
+        for (var pn = 2; pn <= pages && pn <= 10; pn++)
+          fetchPage(pn).then(
+            (result) => result.$2,
+            onError: (_) => const <MusicSong>[],
           ),
-    ].where((song) => song.platformId.isNotEmpty).toList();
+      ]);
+      final seen = {for (final song in songs) song.platformId};
+      for (final batch in rest) {
+        for (final song in batch) {
+          if (seen.add(song.platformId)) songs.add(song);
+        }
+      }
+    }
+    return songs;
   }
 
   Future<List<MusicSong>> _rankSongsTx(String rankId, int page) async {
