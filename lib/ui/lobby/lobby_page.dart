@@ -21,6 +21,7 @@ class LobbyPage extends StatelessWidget {
     required this.onOpenComic,
     required this.onOpenMusic,
     required this.onOpenNovel,
+    required this.onOpenLive,
   });
 
   /// 进入影视子软件。
@@ -34,6 +35,9 @@ class LobbyPage extends StatelessWidget {
 
   /// 进入小说子软件。
   final VoidCallback onOpenNovel;
+
+  /// 进入直播子软件。
+  final VoidCallback onOpenLive;
 
   /// 大厅入口定义（集中一处）：新增功能卡只加一条。
   List<_LobbyEntry> _entries(BuildContext context) => <_LobbyEntry>[
@@ -81,8 +85,7 @@ class LobbyPage extends StatelessWidget {
           coverAsset: 'assets/lobby/cover-live.webp',
           icon: Icons.live_tv_rounded,
           colors: const [Color(0xFFEF4444), Color(0xFFB91C1C)],
-          onTap: () =>
-              _openComingSoon(context, '仓鼠直播', Icons.live_tv_rounded),
+          onTap: onOpenLive,
         ),
       ];
 
@@ -167,14 +170,6 @@ class LobbyPage extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  void _openComingSoon(BuildContext context, String title, IconData icon) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ComingSoonPage(title: title, icon: icon),
       ),
     );
   }
