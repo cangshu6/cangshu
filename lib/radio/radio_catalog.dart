@@ -12,7 +12,7 @@ import 'radio_models.dart';
 /// SHA-256 校验 → 切换），GitHub / jsDelivr 双线路，数据存 radio/
 /// 目录物理分开。pack 为 gzip SQLite，解压后用 sqflite 只读查询。
 class RadioCatalog {
-  RadioCatalog._();
+  RadioCatalog();
 
   static const _roots = [
     'https://cdn.jsdelivr.net/gh/TheHandsomeCatWantsACuteFish/WanderDial@airdial-data/',
