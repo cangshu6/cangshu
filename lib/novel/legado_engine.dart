@@ -104,6 +104,12 @@ class LegadoEngine {
   HttpClient? _client;
   final Map<String, Map<String, String>> _headerCache = {};
 
+  /// 最近一次详情页抓取结果。Legado 语义：tocUrl 为空或等于
+  /// bookUrl 时目录就在详情页 body 里解析（不少 API 源详情 JSON
+  /// 直接带全量章节），缓存下来避免 toc() 再抓一遍详情页，
+  /// 也避免 POST 详情/一次性链接二次请求失效。
+  ({String bookUrl, _Fetched fetched, int at})? _lastDetail;
+
   HttpClient get _http {
     final existing = _client;
     if (existing != null) return existing;
@@ -716,6 +722,69 @@ class LegadoEngine {
           ? parsed.url
           : trimmed;
     }
+  }
+
+  /// 校验一条规则求值结果能不能当 URL 规格用，能则返回补全后的
+  /// 规格，不能返回空。tocUrl/chapterUrl/bookUrl 的规则结果并不
+  /// 总是 URL：@js: 返回 result 对象、JSONPath 取到整个对象时
+  /// 结果是整段 JSON，init 作用域不对时也可能回整页内容——
+  /// 这些在 Legado 里等价于「没有独立目录地址」，绝不能当 URL
+  /// 请求（真机报过 URL 不合法：{"data":{...}} 整段详情 JSON）。
+  /// 相对路径、?query、//host、带 ,{options} 的规格都放行。
+  static String _validUrlSpec(String base, String candidate) {
+    final trimmed = candidate.trim();
+    if (trimmed.isEmpty || trimmed.length > 4096) return '';
+    // JSON / HTML / 未替换模板，一眼不是 URL。
+    if (trimmed.startsWith('{') ||
+        trimmed.startsWith('[') ||
+        trimmed.startsWith('<')) {
+      return '';
+    }
+    final parsed = _parseUrlSpec(trimmed);
+    var url = parsed.url.trim();
+    if (url.isEmpty) return '';
+    if (RegExp(r'''["'<>\\^`{|}]''').hasMatch(url)) return '';
+    // 空格只放行长得像 URL 的（路径含空格会被编码），
+    // 纯文本标题之类带空格的直接拒。
+    final urlish = url.startsWith('http://') ||
+        url.startsWith('https://') ||
+        url.startsWith('//') ||
+        url.startsWith('/') ||
+        url.startsWith('./') ||
+        url.startsWith('../') ||
+        url.startsWith('?');
+    if (url.contains(RegExp(r'\s')) && !urlish) return '';
+    // 没写协议头的域名写法 www.x.com/toc 补 https://，
+    // toc.html 这类相对文件名不在域名后缀表里，不误伤。
+    if (!urlish &&
+        RegExp(
+          r'^[\w-]+(\.[\w-]+)*\.(com|cn|net|org|io|cc|top|xyz|vip|me|info|site|online|fun|club|shop|tv|mobi|asia|wang|ren|link|live|pro|biz)(/.*)?$',
+          caseSensitive: false,
+        ).hasMatch(url)) {
+      url = 'https://$url';
+    }
+    final resolved = _resolveUrl(
+      base,
+      parsed.options.isEmpty
+          ? url
+          : '$url,${jsonEncode(parsed.options)}',
+    );
+    final uri = _safeUri(_parseUrlSpec(resolved).url);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return '';
+    }
+    return resolved;
+  }
+
+  /// 两条 URL 规格是否指向同一页（选项不同视为不同页：
+  /// 同地址 POST 不同 body 是两个请求，不能合并）。
+  static bool _sameUrlSpec(String a, String b) {
+    if (a.trim().isEmpty || b.trim().isEmpty) return false;
+    if (_pageKey(a) != _pageKey(b)) return false;
+    return jsonEncode(_parseUrlSpec(a.trim()).options) ==
+        jsonEncode(_parseUrlSpec(b.trim()).options);
   }
 
   /// 宽松 JSON：容忍单引号字符串、无引号键、尾逗号。
@@ -6302,7 +6371,7 @@ var Jsoup = __JsoupClass;
       }
 
       final name = _cleanField(await field('name'));
-      final bookUrl = _resolveUrl(
+      final bookUrl = _validUrlSpec(
         fetched.finalUrl,
         (await field('bookUrl')).trim(),
       );
@@ -6321,7 +6390,9 @@ var Jsoup = __JsoupClass;
         lastChapter: _cleanField(await field('lastChapter')),
         wordCount: _cleanField(await field('wordCount')),
         bookUrl: bookUrl,
-        tocUrl: _resolveUrl(
+        // tocUrl 求值结果不是 URL（整段 JSON 等）时存空，
+        // 目录回退到详情页 body 解析，见 toc()。
+        tocUrl: _validUrlSpec(
           fetched.finalUrl,
           (await field('tocUrl')).trim(),
         ),
@@ -6391,10 +6462,34 @@ var Jsoup = __JsoupClass;
 
     String pick(String value, String fallback) =>
         value.trim().isEmpty ? fallback : value;
-    final tocUrl = _resolveUrl(
+    // 缓存详情页 body：tocUrl 为空/不合法/等于详情页时，
+    // toc() 直接在这份内容上解析目录（Legado 语义）。
+    _lastDetail = (
+      bookUrl: book.bookUrl,
+      fetched: fetched,
+      at: DateTime.now().millisecondsSinceEpoch,
+    );
+    // tocUrl 规则结果校验：@js: 返回 result、JSONPath 取到对象
+    // 时结果是整段详情 JSON，不是 URL，按「无独立目录地址」
+    // 处理；等于详情页地址同理。旧书架里已存的坏 tocUrl
+    // 也在这里清掉，不再回退保留。
+    var tocUrl = _validUrlSpec(
       fetched.finalUrl,
       (await field('tocUrl')).trim(),
     );
+    if (tocUrl.isNotEmpty &&
+        (_sameUrlSpec(tocUrl, fetched.finalUrl) ||
+            _sameUrlSpec(tocUrl, book.bookUrl))) {
+      tocUrl = '';
+    }
+    if (tocUrl.isEmpty) {
+      final kept = _validUrlSpec(fetched.finalUrl, book.tocUrl);
+      if (kept.isNotEmpty &&
+          !_sameUrlSpec(kept, fetched.finalUrl) &&
+          !_sameUrlSpec(kept, book.bookUrl)) {
+        tocUrl = kept;
+      }
+    }
     return book.copyWith(
       name: pick(_cleanField(await field('name')), book.name),
       author: pick(_stripLabel(_cleanField(await field('author'))), book.author),
@@ -6411,7 +6506,7 @@ var Jsoup = __JsoupClass;
       lastChapter:
           pick(_cleanField(await field('lastChapter')), book.lastChapter),
       wordCount: pick(_cleanField(await field('wordCount')), book.wordCount),
-      tocUrl: tocUrl.isEmpty ? book.tocUrl : tocUrl,
+      tocUrl: tocUrl,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
@@ -6429,18 +6524,125 @@ var Jsoup = __JsoupClass;
       chapterList = chapterList.trimLeft().substring(1);
     }
     var effectiveBook = book;
+    // 已存的 tocUrl 先消毒：旧版可能把整段详情 JSON 存成了
+    // tocUrl（规则结果不是 URL），这种一律清掉走详情页解析。
+    final storedToc = _validUrlSpec(
+      _sourceBaseUrl(source),
+      effectiveBook.tocUrl,
+    );
+    if (storedToc != effectiveBook.tocUrl) {
+      effectiveBook = effectiveBook.copyWith(tocUrl: storedToc);
+    }
     // tocUrl 常只写在 ruleBookInfo 里（@js: 拼 API 地址等），
-    // 调用方没先拉详情时这里补拉，别拿详情页当目录页硬解析。
+    // 调用方没先拉详情时这里补拉。补拉后 tocUrl 仍为空，
+    // 说明目录就在详情页 body 里（Legado 语义），下面直接
+    // 用缓存的详情内容解析，不再请求。
     if (effectiveBook.tocUrl.isEmpty &&
         (source.ruleBookInfo['tocUrl'] ?? '').trim().isNotEmpty) {
       try {
-        final info = await bookInfo(effectiveBook);
-        if (info.tocUrl.isNotEmpty) effectiveBook = info;
+        effectiveBook = await bookInfo(effectiveBook);
       } catch (_) {}
     }
-    var pageUrl = effectiveBook.tocUrl.isNotEmpty
+    // 独立目录页优先；没有（空/不合法/等于详情页）就解析
+    // 详情页 body。独立目录页抓取失败或匹配 0 章时，
+    // 再回退详情页 body 试一次——不少源详情 JSON 直接带
+    // 全量章节，tocUrl 只是摆设或已失效。
+    final detailUrl = effectiveBook.bookUrl;
+    final primaryUrl = effectiveBook.tocUrl.isNotEmpty &&
+            !_sameUrlSpec(effectiveBook.tocUrl, detailUrl)
         ? effectiveBook.tocUrl
-        : effectiveBook.bookUrl;
+        : detailUrl;
+    ({List<NovelChapterRef> chapters, int matched, String firstPage})
+        result;
+    Object? primaryError;
+    try {
+      result = await _tocPages(
+        source,
+        effectiveBook,
+        rule,
+        chapterList,
+        reverse,
+        primaryUrl,
+        firstFetched:
+            primaryUrl == detailUrl ? _cachedDetail(detailUrl) : null,
+      );
+    } catch (error) {
+      if (primaryUrl == detailUrl) rethrow;
+      primaryError = error;
+      result = (chapters: const [], matched: 0, firstPage: primaryUrl);
+    }
+    var usedDetailBody = primaryUrl == detailUrl;
+    if (result.chapters.isEmpty && primaryUrl != detailUrl) {
+      try {
+        final fallback = await _tocPages(
+          source,
+          effectiveBook,
+          rule,
+          chapterList,
+          reverse,
+          detailUrl,
+          firstFetched: _cachedDetail(detailUrl),
+        );
+        if (fallback.chapters.isNotEmpty) {
+          result = fallback;
+          usedDetailBody = true;
+          primaryError = null;
+        }
+      } catch (_) {}
+    }
+    final chapters = result.chapters;
+    lastTocDebug = '目录页 ${result.firstPage}'
+        '${usedDetailBody ? '（详情页内容）' : ''}，'
+        '匹配 ${result.matched} 项，章节 ${chapters.length}';
+    if (chapters.isEmpty) {
+      if (primaryError != null) throw primaryError;
+      throw FormatException(
+        '目录为空（规则未匹配到章节，$lastTocDebug）',
+      );
+    }
+    // 在书架上则顺带更新已知章节数/更新标记。
+    final shelved = store.bookById(book.id);
+    if (shelved != null) {
+      store.updateBook(shelved.copyWith(
+        knownChapterCount: chapters.length,
+        hasUpdate: shelved.knownChapterCount > 0 &&
+            chapters.length > shelved.knownChapterCount,
+        lastChapter: chapters.last.title,
+      ));
+    }
+    return chapters;
+  }
+
+  /// 缓存的详情页 body（15 分钟内、同一 bookUrl 才用）。
+  _Fetched? _cachedDetail(String bookUrl) {
+    final cached = _lastDetail;
+    if (cached == null) return null;
+    if (DateTime.now().millisecondsSinceEpoch - cached.at >
+        15 * 60 * 1000) {
+      return null;
+    }
+    if (cached.bookUrl != bookUrl &&
+        !_sameUrlSpec(cached.bookUrl, bookUrl)) {
+      return null;
+    }
+    return cached.fetched;
+  }
+
+  /// 从 [firstUrl] 起逐页解析目录（nextTocUrl 跟页，上限 20 页）。
+  /// [firstFetched] 非空时第一页直接用这份内容（详情页 body），
+  /// 不发请求。匹配 0 章不抛错、返回空表，由调用方决定回退；
+  /// 第一页抓取/解析抛错则上抛，后续页失败保留已抓章节。
+  Future<({List<NovelChapterRef> chapters, int matched, String firstPage})>
+      _tocPages(
+    BookSource source,
+    NovelBook effectiveBook,
+    Map<String, String> rule,
+    String chapterList,
+    bool reverse,
+    String firstUrl, {
+    _Fetched? firstFetched,
+  }) async {
+    var pageUrl = firstUrl;
     final chapters = <NovelChapterRef>[];
     final seenUrls = <String>{};
     final visitedPages = <String>{};
@@ -6450,16 +6652,20 @@ var Jsoup = __JsoupClass;
       if (pageUrl.isEmpty || !visitedPages.add(pageUrl)) break;
       if (page == 0) firstPageUrl = pageUrl;
       final _Fetched fetched;
-      try {
-        fetched = await _fetchSpec(
-          source,
-          pageUrl,
-          baseUrl: _sourceBaseUrl(source),
-        );
-      } catch (_) {
-        // 后续目录页抓取失败保留已抓章节，不整表报错。
-        if (chapters.isNotEmpty) break;
-        rethrow;
+      if (page == 0 && firstFetched != null) {
+        fetched = firstFetched;
+      } else {
+        try {
+          fetched = await _fetchSpec(
+            source,
+            pageUrl,
+            baseUrl: _sourceBaseUrl(source),
+          );
+        } catch (_) {
+          // 后续目录页抓取失败保留已抓章节，不整表报错。
+          if (chapters.isNotEmpty) break;
+          rethrow;
+        }
       }
       final ctx = _Ctx(
         source: source,
@@ -6497,7 +6703,7 @@ var Jsoup = __JsoupClass;
           );
         } catch (_) {}
         try {
-          url = _resolveUrl(
+          url = _validUrlSpec(
             fetched.finalUrl,
             (await _evalFirstAsync(
               _substituteRegexGroups(rule['chapterUrl'] ?? '', item),
@@ -6511,7 +6717,7 @@ var Jsoup = __JsoupClass;
         // JSON 对象取常见键名。分卷标题常只有名字没有链接。
         if (title.isEmpty) title = _fallbackChapterTitle(item);
         if (url.isEmpty) {
-          url = _resolveUrl(fetched.finalUrl, _fallbackChapterUrl(item));
+          url = _validUrlSpec(fetched.finalUrl, _fallbackChapterUrl(item));
         }
         if (title.isEmpty) continue;
         if (url.isEmpty) url = fetched.finalUrl;
@@ -6527,7 +6733,7 @@ var Jsoup = __JsoupClass;
           await _evalItemsAsync(nextRule, fetched.text, ctx.fork()),
         );
         for (final candidate in candidates) {
-          final resolved = _resolveUrl(
+          final resolved = _validUrlSpec(
             fetched.finalUrl,
             _itemToString(candidate, ctx).trim(),
           );
@@ -6540,24 +6746,11 @@ var Jsoup = __JsoupClass;
       if (nextUrl.isEmpty || visitedPages.contains(nextUrl)) break;
       pageUrl = nextUrl;
     }
-    lastTocDebug = '目录页 $firstPageUrl，匹配 $matchedItems 项，'
-        '章节 ${chapters.length}';
-    if (chapters.isEmpty) {
-      throw FormatException(
-        '目录为空（规则未匹配到章节，$lastTocDebug）',
-      );
-    }
-    // 在书架上则顺带更新已知章节数/更新标记。
-    final shelved = store.bookById(book.id);
-    if (shelved != null) {
-      store.updateBook(shelved.copyWith(
-        knownChapterCount: chapters.length,
-        hasUpdate: shelved.knownChapterCount > 0 &&
-            chapters.length > shelved.knownChapterCount,
-        lastChapter: chapters.last.title,
-      ));
-    }
-    return chapters;
+    return (
+      chapters: chapters,
+      matched: matchedItems,
+      firstPage: firstPageUrl,
+    );
   }
 
   /// 最近一次目录抓取的诊断（目录页地址/匹配项数/章节数），
