@@ -1147,7 +1147,8 @@ Future<(String, String)?> _showCountrySheet(
                             onTap: () =>
                                 Navigator.of(context).pop(('CN', '')),
                           ),
-                          for (final (area, an) in cnAreas ?? const [])
+                          for (final (area, an)
+                               in cnAreas ?? const <(String, int)>[])
                             row(
                               area,
                               '',
