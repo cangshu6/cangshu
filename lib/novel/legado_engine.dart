@@ -2364,7 +2364,7 @@ class LegadoEngine {
     if (inner.startsWith("'") || inner.startsWith('"')) {
       final names = [
         for (final match
-            in RegExp('["\\']([^"\\']*)["\\']').allMatches(inner))
+            in RegExp(r'''["']([^"']*)["']''').allMatches(inner))
           match.group(1)!,
       ];
       return [
@@ -2489,7 +2489,7 @@ class LegadoEngine {
     for (final segment in RegExp(r'\.([^\.\[]+)|\[([^\]]*)\]')
         .allMatches(pathPart)) {
       final key = (segment.group(1) ??
-              (segment.group(2) ?? '').replaceAll(RegExp('^["\\']|["\\']$'), ''))
+              (segment.group(2) ?? '').replaceAll(RegExp(r'''^["']|["']$'''), ''))
           .trim();
       if (actual is Map && actual.containsKey(key)) {
         actual = actual[key];
