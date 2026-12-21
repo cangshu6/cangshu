@@ -24,6 +24,9 @@ class RadioPlayerController extends ChangeNotifier {
   RadioStore? _store;
 
   RadioStation? current;
+
+  /// 上一台/下一台的队列（点台时传入所在列表）。
+  List<RadioStation> queue = const [];
   int sourceIndex = 0;
   bool loading = false;
   String? error;
@@ -67,7 +70,8 @@ class RadioPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> playStation(RadioStation station, {int? source}) async {
+  Future<void> playStation(RadioStation station, {int? source, List<RadioStation>? queue}) async {
+    if (queue != null && queue.isNotEmpty) this.queue = queue;
     final store = _store;
     current = station;
     error = null;
@@ -171,6 +175,19 @@ class RadioPlayerController extends ChangeNotifier {
     } finally {
       _switching = false;
     }
+  }
+
+  /// 上一台/下一台（队列内循环；无队列返回 false 由 UI 随机听兜底）。
+  Future<bool> playSibling(int delta) async {
+    final station = current;
+    if (station == null || queue.length < 2) return false;
+    var index = queue.indexWhere((s) => s.key == station.key);
+    if (index < 0) index = 0;
+    final next = queue[(index + delta) % queue.length < 0
+        ? (index + delta) % queue.length + queue.length
+        : (index + delta) % queue.length];
+    await playStation(next);
+    return true;
   }
 
   /// 手动切线路。

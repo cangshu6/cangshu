@@ -216,6 +216,38 @@ class RadioCatalog {
     return rows.map(RadioStation.fromRow).where((s) => s.sources.isNotEmpty).toList();
   }
 
+  /// 当前筛选下电台总数（发现页标题计数）。
+  Future<int> count({String code = '', String area = '', String genre = ''}) async {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (code.isNotEmpty) { where.add('code = ?'); args.add(code); }
+    if (area.isNotEmpty) { where.add('area = ?'); args.add(area); }
+    if (genre.isNotEmpty) { where.add('genre = ?'); args.add(genre); }
+    final rows = await _query(
+      'SELECT COUNT(*) AS n FROM stations'
+      '${where.isEmpty ? '' : ' WHERE ${where.join(' AND ')}'}',
+      args,
+    );
+    return rows.isEmpty ? 0 : (rows.first['n'] as num?)?.toInt() ?? 0;
+  }
+
+  /// 随机一个台（随机听），可带国家/类型筛选。
+  Future<RadioStation?> random({String code = '', String genre = ''}) async {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (code.isNotEmpty) { where.add('code = ?'); args.add(code); }
+    if (genre.isNotEmpty) { where.add('genre = ?'); args.add(genre); }
+    final rows = await _query(
+      'SELECT name, code, area, genre, sources FROM stations'
+      '${where.isEmpty ? '' : ' WHERE ${where.join(' AND ')}'}'
+      ' ORDER BY RANDOM() LIMIT 1',
+      args,
+    );
+    if (rows.isEmpty) return null;
+    final station = RadioStation.fromRow(rows.first);
+    return station.sources.isEmpty ? null : station;
+  }
+
   /// 关键词搜索：空格分词，每词都要命中 keywords（台名/地区/类型/别名）。
   Future<List<RadioStation>> search(String query, {int limit = 80}) async {
     final tokens = query

@@ -7,6 +7,72 @@ import 'package:path_provider/path_provider.dart';
 
 import 'radio_models.dart';
 
+
+/// 仓鼠电台外观：主题模式/主色/背景壁纸/字体与字号/播放器背景，
+/// 存 radio/store.json 的 appearance 键，文件存 radio/backgrounds/
+/// 与 radio/fonts/，只作用电台子软件（照直播外观划分）。
+class RadioAppearance {
+  String themeMode = 'system'; // system/light/dark
+  int seedColor = 0; // 0 = 电台默认深青
+  String bgType = 'none'; // none/image/video
+  String bgFile = '';
+  double bgBlur = 0;
+  String fontName = '';
+  String fontFile = '';
+  double fontScale = 1.0;
+
+  /// 播放器卡背景图文件名（radio/backgrounds/ 下），空 = 内置仓鼠山景图。
+  String playerBgFile = '';
+
+  static String _baseName(Object? v) =>
+      '${v ?? ''}'.replaceAll('\\', '/').split('/').last.trim();
+
+  void normalize() {
+    if (themeMode != 'light' && themeMode != 'dark') themeMode = 'system';
+    if (bgType != 'image' && bgType != 'video') bgType = 'none';
+    bgFile = _baseName(bgFile);
+    fontFile = _baseName(fontFile);
+    playerBgFile = _baseName(playerBgFile);
+    fontName = fontName.trim();
+    if (bgType == 'none') bgFile = '';
+    if (bgFile.isEmpty) bgType = 'none';
+    if (fontFile.isEmpty) fontName = '';
+    if (!bgBlur.isFinite) bgBlur = 0;
+    bgBlur = bgBlur.clamp(0, 30).toDouble();
+    if (!fontScale.isFinite) fontScale = 1.0;
+    fontScale = fontScale.clamp(0.85, 1.3).toDouble();
+  }
+
+  static RadioAppearance fromJson(Object? raw) {
+    final a = RadioAppearance();
+    if (raw is Map) {
+      a.themeMode = '${raw['themeMode'] ?? 'system'}';
+      a.seedColor = (raw['seedColor'] as num?)?.toInt() ?? 0;
+      a.bgType = '${raw['bgType'] ?? 'none'}';
+      a.bgFile = '${raw['bgFile'] ?? ''}';
+      a.bgBlur = (raw['bgBlur'] as num?)?.toDouble() ?? 0;
+      a.fontName = '${raw['fontName'] ?? ''}';
+      a.fontFile = '${raw['fontFile'] ?? ''}';
+      a.fontScale = (raw['fontScale'] as num?)?.toDouble() ?? 1.0;
+      a.playerBgFile = '${raw['playerBgFile'] ?? ''}';
+    }
+    a.normalize();
+    return a;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'themeMode': themeMode,
+        'seedColor': seedColor,
+        'bgType': bgType,
+        'bgFile': bgFile,
+        'bgBlur': bgBlur,
+        'fontName': fontName,
+        'fontFile': fontFile,
+        'fontScale': fontScale,
+        'playerBgFile': playerBgFile,
+      };
+}
+
 /// 仓鼠电台个人库：收藏 / 最近收听 / 自建电台，存 radio/store.json，
 /// 与其他子软件物理分开。原子写（tmp+rename），串行落盘。
 class RadioStore extends ChangeNotifier {
@@ -19,7 +85,38 @@ class RadioStore extends ChangeNotifier {
   /// 上次播通的线路下标（station.key -> index），下次优先连。
   Map<String, int> lastSourceIndex = {};
 
+  RadioAppearance appearance = RadioAppearance();
+
+  /// 设定：发现页返回大厅时停止播放（默认开，hao 要求加的设定；
+  /// 关掉则回大厅后电台继续后台播）。
+  bool stopOnBackToLobby = true;
+
   Directory? _dir;
+
+  Directory get rootDir => _dir ?? Directory.systemTemp;
+  Directory get fontsDir => Directory(p.join(rootDir.path, 'fonts'));
+  Directory get backgroundsDir => Directory(p.join(rootDir.path, 'backgrounds'));
+
+  /// 播放器背景图文件（null = 用内置图）。
+  File? get playerBgImage {
+    final name = appearance.playerBgFile;
+    if (name.isEmpty) return null;
+    final file = File(p.join(backgroundsDir.path, name));
+    return file.existsSync() ? file : null;
+  }
+
+  Future<void> updateAppearance(void Function(RadioAppearance) mutate) async {
+    mutate(appearance);
+    appearance.normalize();
+    notifyListeners();
+    _save();
+  }
+
+  void setStopOnBackToLobby(bool value) {
+    stopOnBackToLobby = value;
+    notifyListeners();
+    _save();
+  }
   Future<void> _writeChain = Future.value();
 
   bool isFavorite(RadioStation s) => favorites.any((f) => f.key == s.key);
@@ -41,6 +138,8 @@ class RadioStore extends ChangeNotifier {
           store.favorites = parseList(decoded['favorites']);
           store.recent = parseList(decoded['recent']);
           store.custom = parseList(decoded['custom']);
+          store.appearance = RadioAppearance.fromJson(decoded['appearance']);
+          store.stopOnBackToLobby = decoded['stopOnBackToLobby'] != false;
           final last = decoded['lastSourceIndex'];
           if (last is Map) {
             store.lastSourceIndex = last.map(
@@ -63,6 +162,8 @@ class RadioStore extends ChangeNotifier {
       'recent': recent.map((s) => s.toJson()).toList(),
       'custom': custom.map((s) => s.toJson()).toList(),
       'lastSourceIndex': lastSourceIndex,
+      'appearance': appearance.toJson(),
+      'stopOnBackToLobby': stopOnBackToLobby,
     });
     _writeChain = _writeChain.then((_) async {
       try {
