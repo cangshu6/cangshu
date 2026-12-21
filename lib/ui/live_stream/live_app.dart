@@ -12,6 +12,7 @@ import '../../live_stream/sites/huya_site.dart';
 import '../../live_stream/sites/kuaishou_site.dart';
 import '../../zh_script.dart';
 import '../widgets/glass.dart';
+import 'live_appearance_pages.dart';
 import 'live_pages.dart';
 
 /// 仓鼠直播子软件：大厅点「仓鼠直播」进入，底部悬浮胶囊页签
@@ -63,6 +64,19 @@ class _LiveAppPageState extends State<LiveAppPage> {
     _loading = true;
     try {
       final store = await LiveStore.load();
+      // 进入直播先注册已选字体；文件丢失/损坏降级默认字体并清掉设置。
+      final appearance = store.appearance;
+      if (appearance.fontName.isNotEmpty &&
+          !await registerLiveFont(
+            store,
+            appearance.fontName,
+            appearance.fontFile,
+          )) {
+        await store.updateAppearance((a) {
+          a.fontName = '';
+          a.fontFile = '';
+        });
+      }
       if (!mounted) return;
       // 每平台一份 LiveHttp，cookie map 与 store 共享引用：
       // 手动填入立即生效，请求吸收的 Set-Cookie 也能落盘。
@@ -166,46 +180,53 @@ class _LiveAppPageState extends State<LiveAppPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _selectTab(0);
       },
-      child: Scaffold(
-        extendBody: true,
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              _header(context),
-              // 关注/我的跨平台，不显示平台页签。
-              AnimatedSize(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                alignment: Alignment.topCenter,
-                child: _tab <= 2
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 4),
-                        child: LivePlatformTabs(
-                          platform: _platform,
-                          onChanged: _selectPlatform,
-                        ),
-                      )
-                    : const SizedBox(width: double.infinity),
+      // 外观作用域（主题/主色/背景/字体/字号，只作用直播）；
+      // Builder 取作用域内 context，页头与底栏才跟随主题。
+      child: LiveAppearanceScope(
+        store: store,
+        child: Builder(
+          builder: (context) => Scaffold(
+            extendBody: true,
+            body: SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  _header(context),
+                  // 关注/我的跨平台，不显示平台页签。
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    alignment: Alignment.topCenter,
+                    child: _tab <= 2
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 6, bottom: 4),
+                            child: LivePlatformTabs(
+                              platform: _platform,
+                              onChanged: _selectPlatform,
+                            ),
+                          )
+                        : const SizedBox(width: double.infinity),
+                  ),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        for (final key in _visited)
+                          Offstage(
+                            offstage: key != currentKey,
+                            child: TickerMode(
+                              enabled: key == currentKey,
+                              child: _pageFor(key),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              Expanded(
-                child: Stack(
-                  children: [
-                    for (final key in _visited)
-                      Offstage(
-                        offstage: key != currentKey,
-                        child: TickerMode(
-                          enabled: key == currentKey,
-                          child: _pageFor(key),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
+            ),
+            bottomNavigationBar: _bottomBar(context, store),
           ),
         ),
-        bottomNavigationBar: _bottomBar(context, store),
       ),
     );
   }

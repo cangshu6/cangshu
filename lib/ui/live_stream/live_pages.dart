@@ -9,6 +9,7 @@ import '../../live_stream/live_models.dart';
 import '../../live_stream/live_store.dart';
 import '../../zh_script.dart';
 import '../widgets/glass.dart';
+import 'live_appearance_pages.dart';
 import 'live_player_page.dart';
 
 /// 仓鼠直播五页（推荐/分类/搜索/关注/我的）+ 共用房间卡/网格。
@@ -1616,6 +1617,58 @@ class LiveMinePage extends StatelessWidget {
                 onTap: store.history.isEmpty
                     ? null
                     : () => _clearHistory(context),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              child: Text(
+                zh('外观与主题'),
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            GlassCard(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.palette_outlined),
+                    title: Text(zh('主题定制')),
+                    subtitle: Text(zh('自定义应用皮肤、夜间模式与主色调')),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => LiveThemePage(store: store),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 56),
+                  ListTile(
+                    leading: const Icon(Icons.image_outlined),
+                    title: Text(zh('背景设置')),
+                    subtitle: Text(zh('图片/视频壁纸与模糊强度')),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => LiveBackgroundPage(store: store),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 56),
+                  ListTile(
+                    leading: const Icon(Icons.text_fields),
+                    title: Text(zh('字体与字号')),
+                    subtitle: Text(zh('全局字体样式与文字大小')),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => LiveFontPage(store: store),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

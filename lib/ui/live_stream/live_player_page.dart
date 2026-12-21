@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../live_stream/live_dlna.dart';
 import '../../live_stream/live_models.dart';
 import '../../live_stream/live_store.dart';
 import '../../zh_script.dart';
@@ -71,8 +77,32 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   var _notLive = false;
   var _playing = false;
   var _buffering = false;
-  var _muted = false;
+
+  /// 房间音量 0..100（默认 100）；静音由音量派生，
+  /// 取消静音恢复 [_volumeBeforeMute]。
+  var _volume = 100.0;
+  var _volumeBeforeMute = 100.0;
+  bool get _muted => _volume <= 0;
   var _fullscreen = false;
+
+  /// ⋮ 菜单/弹层打开中：控制条不自动隐藏。
+  var _menuOpen = false;
+
+  /// 定时关闭：所选分钟数与截止时间（null = 已关闭）。
+  Timer? _sleepTimer;
+  int? _sleepMinutes;
+  DateTime? _sleepDeadline;
+
+  /// 正在投屏的 DLNA 设备（null = 未投屏）。
+  DlnaDevice? _castingDevice;
+
+  /// 遮挡块 1/2/3：默认位置错开（左上/中部/右下），
+  /// 进房从 appSupport/live/masks.json 恢复。
+  final _masks = <_MaskBlock>[
+    _MaskBlock(x: 0.04, y: 0.06),
+    _MaskBlock(x: 0.35, y: 0.41),
+    _MaskBlock(x: 0.66, y: 0.76),
+  ];
   var _userPaused = false;
   var _controlsVisible = true;
   Timer? _controlsTimer;
@@ -151,6 +181,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       }),
     ]);
     _watchdog = Timer.periodic(const Duration(seconds: 2), (_) => _tick());
+    unawaited(_loadMasks());
     _loadRoom();
     _armControlsTimer();
   }
@@ -160,6 +191,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _generation++;
     _watchdog?.cancel();
     _controlsTimer?.cancel();
+    _sleepTimer?.cancel();
     _failureTimer?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
@@ -552,7 +584,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   void _armControlsTimer() {
     _controlsTimer?.cancel();
     _controlsTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted && _playing && _error == null) {
+      if (mounted && !_menuOpen && _playing && _error == null) {
         setState(() => _controlsVisible = false);
       }
     });
@@ -576,8 +608,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   }
 
   Future<void> _toggleMute() async {
-    setState(() => _muted = !_muted);
-    await _player.setVolume(_muted ? 0 : 100);
+    if (_muted) {
+      _setVolume(_volumeBeforeMute > 0 ? _volumeBeforeMute : 100);
+    } else {
+      _volumeBeforeMute = _volume;
+      _setVolume(0);
+    }
   }
 
   Future<void> _setFullscreen(bool value) async {
@@ -858,6 +894,562 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     return _room.liveDurationText
         .trim()
         .replaceFirst(RegExp(r'^已开播[:：]?\s*'), '');
+  }
+
+  // ------------------------------------------- 右上角菜单（⋮）
+
+  /// 平台原房间页地址（打开直播间 / 分享共用）。
+  String get _roomPageUrl {
+    final id = Uri.encodeComponent(_room.roomId);
+    return switch (_room.platform) {
+      LivePlatform.bilibili => 'https://live.bilibili.com/$id',
+      LivePlatform.douyu => 'https://www.douyu.com/$id',
+      LivePlatform.huya => 'https://www.huya.com/$id',
+      LivePlatform.douyin => 'https://live.douyin.com/$id',
+      LivePlatform.kuaishou => 'https://live.kuaishou.com/u/$id',
+    };
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(zh(message))),
+    );
+  }
+
+  /// 所有弹层统一走这里：打开期间控制条保持可见（暂停自动隐藏计时），
+  /// 关闭后重新计时。
+  Future<T?> _showSheet<T>(WidgetBuilder builder) async {
+    _controlsTimer?.cancel();
+    if (!_controlsVisible) setState(() => _controlsVisible = true);
+    _menuOpen = true;
+    try {
+      return await showModalBottomSheet<T>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: builder,
+      );
+    } finally {
+      _menuOpen = false;
+      if (mounted) _armControlsTimer();
+    }
+  }
+
+  String get _sleepStatusText {
+    final deadline = _sleepDeadline;
+    if (deadline == null) return '已关闭';
+    final remain = deadline.difference(DateTime.now());
+    if (remain <= Duration.zero) return '已关闭';
+    final minutes = (remain.inSeconds / 60).ceil();
+    return '剩余 $minutes 分钟';
+  }
+
+  /// ⋮ 菜单：打开直播间 / 投屏 / 定时关闭 / 房间音量 / 分享 /
+  /// 遮挡块 1/2/3（遮挡块在菜单内直接开关，不关菜单）。
+  Future<void> _openPlayerMenu() async {
+    String? action;
+    await _showSheet<void>(
+      (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          void pick(String value) {
+            action = value;
+            Navigator.of(context).pop();
+          }
+
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _menuItem(
+                    icon: Icons.open_in_new_rounded,
+                    title: '打开直播间',
+                    onTap: () => pick('open'),
+                  ),
+                  _menuItem(
+                    icon: Icons.cast_rounded,
+                    title: '投屏',
+                    trailing: _castingDevice == null ? null : '投屏中',
+                    onTap: () => pick('cast'),
+                  ),
+                  _menuItem(
+                    icon: Icons.schedule_rounded,
+                    title: '定时关闭',
+                    trailing: _sleepStatusText,
+                    onTap: () => pick('sleep'),
+                  ),
+                  _menuItem(
+                    icon: _muted
+                        ? Icons.volume_off_rounded
+                        : Icons.volume_up_rounded,
+                    title: '房间音量',
+                    trailing: '${_volume.round()}%',
+                    onTap: () => pick('volume'),
+                  ),
+                  _menuItem(
+                    icon: Icons.share_rounded,
+                    title: '分享',
+                    onTap: () => pick('share'),
+                  ),
+                  const Divider(height: 16),
+                  for (var i = 0; i < _masks.length; i++)
+                    _menuItem(
+                      icon: Icons.visibility_off_rounded,
+                      title: '遮挡块 ${i + 1}',
+                      trailingWidget: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            zh(_masks[i].enabled ? '已开启' : '已关闭'),
+                            style: TextStyle(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                              fontSize: 13,
+                            ),
+                          ),
+                          Switch(
+                            value: _masks[i].enabled,
+                            onChanged: (_) {
+                              _toggleMask(i);
+                              setSheetState(() {});
+                            },
+                          ),
+                        ],
+                      ),
+                      onTap: () {
+                        _toggleMask(i);
+                        setSheetState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'open':
+        await _openRoomPage();
+      case 'cast':
+        await _showCastSheet();
+      case 'sleep':
+        await _showSleepSheet();
+      case 'volume':
+        await _showVolumeSheet();
+      case 'share':
+        await _shareRoom();
+    }
+  }
+
+  Widget _menuItem({
+    required IconData icon,
+    required String title,
+    String? trailing,
+    Widget? trailingWidget,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(zh(title)),
+      trailing:
+          trailingWidget ??
+          (trailing == null
+              ? null
+              : Text(
+                  zh(trailing),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 13,
+                  ),
+                )),
+      onTap: onTap,
+    );
+  }
+
+  Future<void> _openRoomPage() async {
+    var opened = false;
+    try {
+      opened = await launchUrl(
+        Uri.parse(_roomPageUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened) _snack('无法打开直播间');
+  }
+
+  Future<void> _shareRoom() async {
+    final nick = _room.nick.isEmpty ? '主播' : _room.nick;
+    final title = _room.title.isEmpty ? '直播间' : _room.title;
+    final box = context.findRenderObject() as RenderBox?;
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          text: '$nick 正在${_room.platform.label}直播：$title\n$_roomPageUrl',
+          subject: zh('分享直播间'),
+          sharePositionOrigin: box == null
+              ? null
+              : box.localToGlobal(Offset.zero) & box.size,
+        ),
+      );
+    } catch (_) {
+      _snack('分享失败');
+    }
+  }
+
+  // -------------------------------------------------------------- 投屏
+
+  /// 投屏弹层：优先选 .m3u8 的 HLS 线路（电视多不支持 FLV），
+  /// 没有 HLS 用当前线路并在弹层注明；无流地址时说明先等取流。
+  Future<void> _showCastSheet() async {
+    String? castUrl;
+    var isHls = false;
+    for (final stream in _urls) {
+      if (stream.url.toLowerCase().contains('.m3u8')) {
+        castUrl = stream.url;
+        isHls = true;
+        break;
+      }
+    }
+    if (castUrl == null && _urls.isNotEmpty) {
+      castUrl = _urls[_urlIndex.clamp(0, _urls.length - 1)].url;
+    }
+    final nick = _room.nick.isEmpty ? '主播' : _room.nick;
+    final title = _room.title.isEmpty ? '$nick 的直播间' : _room.title;
+    await _showSheet<void>(
+      (_) => _CastSheet(
+        castUrl: castUrl,
+        isHls: isHls,
+        title: title,
+        currentDevice: _castingDevice,
+        onCasted: (device) {
+          if (mounted) setState(() => _castingDevice = device);
+        },
+        onStopped: () {
+          if (mounted) setState(() => _castingDevice = null);
+        },
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------- 定时关闭
+
+  Future<void> _showSleepSheet() async {
+    const options = <int?>[null, 15, 30, 45, 60, 90, 120];
+    await _showSheet<void>((sheetContext) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.9,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  zh('定时关闭'),
+                  style: Theme.of(sheetContext).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              for (final minutes in options)
+                ListTile(
+                  leading: Icon(
+                    minutes == null
+                        ? Icons.timer_off_rounded
+                        : Icons.schedule_rounded,
+                  ),
+                  title: Text(
+                    zh(minutes == null ? '关闭' : '$minutes 分钟'),
+                  ),
+                  trailing: _sleepMinutes == minutes
+                      ? const Icon(Icons.check_rounded)
+                      : null,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _setSleepTimer(minutes);
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  /// 设置/取消定时关闭：重复设置覆盖旧 timer；到时暂停播放，
+  /// 置 _userPaused 防看门狗误判换线。
+  void _setSleepTimer(int? minutes) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (minutes == null) {
+      setState(() {
+        _sleepMinutes = null;
+        _sleepDeadline = null;
+      });
+      _snack('定时关闭已取消');
+      return;
+    }
+    final duration = Duration(minutes: minutes);
+    setState(() {
+      _sleepMinutes = minutes;
+      _sleepDeadline = DateTime.now().add(duration);
+    });
+    _sleepTimer = Timer(duration, () {
+      _sleepTimer = null;
+      if (!mounted) return;
+      setState(() {
+        _sleepMinutes = null;
+        _sleepDeadline = null;
+      });
+      _userPaused = true;
+      unawaited(_player.pause());
+      _snack('定时关闭：已暂停播放');
+    });
+    _snack('将在 $minutes 分钟后暂停播放');
+  }
+
+  // ---------------------------------------------------------- 房间音量
+
+  void _setVolume(double value) {
+    final volume = value.clamp(0.0, 100.0);
+    setState(() {
+      _volume = volume;
+      if (volume > 0) _volumeBeforeMute = volume;
+    });
+    unawaited(_player.setVolume(volume));
+  }
+
+  Future<void> _showVolumeSheet() async {
+    await _showSheet<void>(
+      (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  zh('房间音量'),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: zh(_muted ? '取消静音' : '静音'),
+                      icon: Icon(
+                        _muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                      ),
+                      onPressed: () {
+                        unawaited(_toggleMute());
+                        setSheetState(() {});
+                      },
+                    ),
+                    Expanded(
+                      child: Slider(
+                        value: _volume,
+                        min: 0,
+                        max: 100,
+                        divisions: 100,
+                        label: '${_volume.round()}%',
+                        onChanged: (value) {
+                          _setVolume(value);
+                          setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                      width: 48,
+                      child: Text(
+                        '${_volume.round()}%',
+                        textAlign: TextAlign.end,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ 遮挡块
+
+  void _toggleMask(int index) {
+    setState(() => _masks[index].enabled = !_masks[index].enabled);
+    unawaited(_saveMasks());
+  }
+
+  Future<File> _masksFile() async {
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory('${support.path}/live');
+    await dir.create(recursive: true);
+    return File('${dir.path}/masks.json');
+  }
+
+  /// 进房恢复遮挡块开关与位置（归一化坐标，存 appSupport/live/masks.json，
+  /// 不动 LiveStore）。文件缺失/损坏用默认位置。
+  Future<void> _loadMasks() async {
+    try {
+      final file = await _masksFile();
+      if (!await file.exists()) return;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return;
+      final list = decoded['masks'];
+      if (list is! List) return;
+      if (!mounted) return;
+      setState(() {
+        for (var i = 0; i < _masks.length && i < list.length; i++) {
+          final item = list[i];
+          if (item is! Map) continue;
+          final mask = _masks[i];
+          mask.enabled = item['enabled'] == true;
+          mask.w = _maskNum(item['w'], mask.w).clamp(0.08, 1.0);
+          mask.h = _maskNum(item['h'], mask.h).clamp(0.06, 1.0);
+          mask.x = _maskNum(item['x'], mask.x).clamp(0.0, 1.0 - mask.w);
+          mask.y = _maskNum(item['y'], mask.y).clamp(0.0, 1.0 - mask.h);
+        }
+      });
+    } catch (_) {
+      // 读不到就用默认位置，不挡播放。
+    }
+  }
+
+  double _maskNum(Object? value, double fallback) =>
+      value is num ? value.toDouble() : fallback;
+
+  Future<void> _saveMasks() async {
+    try {
+      final file = await _masksFile();
+      await file.writeAsString(
+        jsonEncode({
+          'masks': [
+            for (final mask in _masks)
+              {
+                'enabled': mask.enabled,
+                'x': mask.x,
+                'y': mask.y,
+                'w': mask.w,
+                'h': mask.h,
+              },
+          ],
+        }),
+      );
+    } catch (_) {
+      // 存不下只影响下次恢复，不打扰用户。
+    }
+  }
+
+  /// 单个遮挡块：黑块盖住视频区一块，可拖动移动、右下角手柄缩放，
+  /// 边界钳制在视频区内。控制条显示时带描边+标签+手柄，隐藏时纯黑。
+  /// 点按/双击与视频区一致（切控制条/播放暂停），不挡其余区域手势。
+  Widget _maskWidget(int index, double areaWidth, double areaHeight) {
+    final mask = _masks[index];
+    return Positioned(
+      left: mask.x * areaWidth,
+      top: mask.y * areaHeight,
+      width: mask.w * areaWidth,
+      height: mask.h * areaHeight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggleControls,
+        onDoubleTap: _togglePlay,
+        onPanUpdate: (details) {
+          if (areaWidth <= 0 || areaHeight <= 0) return;
+          setState(() {
+            mask.x = (mask.x + details.delta.dx / areaWidth).clamp(
+              0.0,
+              1.0 - mask.w,
+            );
+            mask.y = (mask.y + details.delta.dy / areaHeight).clamp(
+              0.0,
+              1.0 - mask.h,
+            );
+          });
+        },
+        onPanEnd: (_) => unawaited(_saveMasks()),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.black,
+            border: _controlsVisible
+                ? Border.all(color: Colors.white54, width: 1)
+                : null,
+          ),
+          child: _controlsVisible
+              ? Stack(
+                  children: [
+                    Positioned(
+                      left: 6,
+                      top: 4,
+                      child: Text(
+                        zh('遮挡块 ${index + 1}'),
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onPanUpdate: (details) {
+                          if (areaWidth <= 0 || areaHeight <= 0) return;
+                          setState(() {
+                            mask.w =
+                                (mask.w + details.delta.dx / areaWidth).clamp(
+                                  0.08,
+                                  1.0 - mask.x,
+                                );
+                            mask.h =
+                                (mask.h + details.delta.dy / areaHeight).clamp(
+                                  0.06,
+                                  1.0 - mask.y,
+                                );
+                          });
+                        },
+                        onPanEnd: (_) => unawaited(_saveMasks()),
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          alignment: Alignment.bottomRight,
+                          padding: const EdgeInsets.all(3),
+                          child: const Icon(
+                            Icons.open_in_full_rounded,
+                            size: 15,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : null,
+        ),
+      ),
+    );
   }
 
   // -------------------------------------------------------------- UI
@@ -1264,60 +1856,68 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         _error == null && !_notLive && (_loading || _buffering);
     return ColoredBox(
       color: Colors.black,
-      child: Stack(
-        fit: expand ? StackFit.expand : StackFit.loose,
-        children: [
-          Positioned.fill(
-            child: Video(
-              controller: _videoController,
-              controls: NoVideoControls,
-              fill: Colors.black,
-              fit: BoxFit.contain,
-              pauseUponEnteringBackgroundMode: false,
-            ),
-          ),
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _toggleControls,
-              onDoubleTap: _togglePlay,
-            ),
-          ),
-          if (showSpinner)
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 10,
-                children: [
-                  const CircularProgressIndicator(color: Colors.white),
-                  if (_loading)
-                    Text(
-                      zh(_loadingText),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final areaWidth = constraints.maxWidth;
+          final areaHeight = constraints.maxHeight;
+          return Stack(
+            fit: expand ? StackFit.expand : StackFit.loose,
+            children: [
+              Positioned.fill(
+                child: Video(
+                  controller: _videoController,
+                  controls: NoVideoControls,
+                  fill: Colors.black,
+                  fit: BoxFit.contain,
+                  pauseUponEnteringBackgroundMode: false,
+                ),
               ),
-            ),
-          if (_notLive) _centerMessage('主播未开播', retryLabel: '刷新状态'),
-          if (_error != null) _centerMessage(_error!, retryLabel: '重试'),
-          if (_controlsVisible) ...[
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: _topBar(),
-            ),
-            Positioned(
-              bottom: 0,
-              left: 0,
-              right: 0,
-              child: _bottomBar(),
-            ),
-          ],
-        ],
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _toggleControls,
+                  onDoubleTap: _togglePlay,
+                ),
+              ),
+              if (showSpinner)
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 10,
+                    children: [
+                      const CircularProgressIndicator(color: Colors.white),
+                      if (_loading)
+                        Text(
+                          zh(_loadingText),
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              if (_notLive) _centerMessage('主播未开播', retryLabel: '刷新状态'),
+              if (_error != null) _centerMessage(_error!, retryLabel: '重试'),
+              for (var i = 0; i < _masks.length; i++)
+                if (_masks[i].enabled) _maskWidget(i, areaWidth, areaHeight),
+              if (_controlsVisible) ...[
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: _topBar(),
+                ),
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: _bottomBar(),
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1418,6 +2018,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               );
             },
           ),
+          IconButton(
+            tooltip: zh('更多'),
+            icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+            onPressed: _openPlayerMenu,
+          ),
         ],
       ),
     );
@@ -1490,6 +2095,276 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             onPressed: () => _setFullscreen(!_fullscreen),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 遮挡块状态：归一化坐标（相对视频区 0..1），持久化到
+/// appSupport/live/masks.json。
+class _MaskBlock {
+  _MaskBlock({
+    this.enabled = false,
+    required this.x,
+    required this.y,
+    this.w = 0.30,
+    this.h = 0.18,
+  });
+
+  bool enabled;
+  double x;
+  double y;
+  double w;
+  double h;
+}
+
+/// 投屏弹层：搜索 DLNA 设备 → 点设备投放 → 成功后可结束投屏。
+/// 无流地址时只说明先等取流（已有投屏时仍可结束）。
+class _CastSheet extends StatefulWidget {
+  const _CastSheet({
+    required this.castUrl,
+    required this.isHls,
+    required this.title,
+    required this.currentDevice,
+    required this.onCasted,
+    required this.onStopped,
+  });
+
+  final String? castUrl;
+  final bool isHls;
+  final String title;
+  final DlnaDevice? currentDevice;
+  final ValueChanged<DlnaDevice> onCasted;
+  final VoidCallback onStopped;
+
+  @override
+  State<_CastSheet> createState() => _CastSheetState();
+}
+
+class _CastSheetState extends State<_CastSheet> {
+  var _searching = false;
+  var _searched = false;
+  List<DlnaDevice> _devices = const [];
+  DlnaDevice? _casting;
+  DlnaDevice? _busyDevice;
+  var _stopping = false;
+  String? _message;
+  var _messageIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _casting = widget.currentDevice;
+    if (widget.castUrl != null && _casting == null) {
+      unawaited(_search());
+    }
+  }
+
+  Future<void> _search() async {
+    setState(() {
+      _searching = true;
+      _message = null;
+    });
+    final devices = await LiveDlna.discover();
+    if (!mounted) return;
+    setState(() {
+      _searching = false;
+      _searched = true;
+      _devices = devices;
+    });
+  }
+
+  Future<void> _cast(DlnaDevice device) async {
+    final url = widget.castUrl;
+    if (url == null || _busyDevice != null) return;
+    setState(() {
+      _busyDevice = device;
+      _message = null;
+    });
+    try {
+      await LiveDlna.cast(device, url: url, title: widget.title);
+      if (!mounted) return;
+      setState(() {
+        _casting = device;
+        _message = '已投放到 ${device.name}';
+        _messageIsError = false;
+      });
+      widget.onCasted(device);
+    } on DlnaException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _message = e.message;
+        _messageIsError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _busyDevice = null);
+    }
+  }
+
+  Future<void> _stop() async {
+    final device = _casting;
+    if (device == null || _stopping) return;
+    setState(() {
+      _stopping = true;
+      _message = null;
+    });
+    try {
+      await LiveDlna.stop(device);
+      if (!mounted) return;
+      setState(() {
+        _casting = null;
+        _message = '已结束投屏';
+        _messageIsError = false;
+      });
+      widget.onStopped();
+    } on DlnaException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _message = e.message;
+        _messageIsError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _stopping = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              zh('投屏'),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (_casting != null) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.cast_connected_rounded),
+                title: Text(zh('正在投屏到 ${_casting!.name}')),
+                subtitle: Text(zh('手机与电视需保持同一 Wi-Fi')),
+                trailing: FilledButton.tonal(
+                  onPressed: _stopping ? null : _stop,
+                  child: Text(zh(_stopping ? '结束中…' : '结束投屏')),
+                ),
+              ),
+            ] else if (widget.castUrl == null) ...[
+              Text(
+                zh('正在取流，等直播画面出来后再投屏'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ] else ...[
+              if (!widget.isHls)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: scheme.error,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          zh('当前线路不是 HLS（可能是 FLV），电视可能播不了'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_searching)
+                Row(
+                  children: [
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(zh('正在搜索同一 Wi-Fi 下的电视…'))),
+                  ],
+                )
+              else if (_devices.isEmpty)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      zh(
+                        _searched
+                            ? '没找到可投屏的设备，请确认电视与手机在同一 Wi-Fi，'
+                                  '且电视已开启投屏/DLNA'
+                            : '尚未搜索',
+                      ),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: _search,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: Text(zh('重新搜索')),
+                    ),
+                  ],
+                )
+              else ...[
+                for (final device in _devices)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.tv_rounded),
+                    title: Text(device.name),
+                    subtitle: Text(device.controlUrl.host),
+                    trailing: _busyDevice == device
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2.4),
+                          )
+                        : const Icon(Icons.cast_rounded),
+                    onTap: _busyDevice == null ? () => _cast(device) : null,
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _search,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: Text(zh('重新搜索')),
+                  ),
+                ),
+              ],
+            ],
+            if (_message != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                zh(_message!),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: _messageIsError
+                      ? scheme.error
+                      : scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
