@@ -3552,7 +3552,7 @@ var java = {
     }
     return __need('DIGEST', payload);
   },
-  HMacHex: function(data, key, algo) {
+  HMacHex: function(data, algo, key) {
     var payload = JSON.stringify({algo: String(algo || 'HmacSHA256'),
       data: String(data == null ? '' : data),
       key: String(key == null ? '' : key)});
@@ -3562,22 +3562,59 @@ var java = {
     }
     return __need('DIGEST', payload);
   },
-  HMacBase64: function(data, key, algo) {
-    var hex = java.HMacHex(data, key, algo);
+  HMacBase64: function(data, algo, key) {
+    var hex = java.HMacHex(data, algo, key);
     return hex ? __bytesToB64(__hexToBytes(hex)) : hex;
   },
-  aesBase64DecodeToString: function(data, key, transformation, iv) {
-    return __symCrypto(transformation, key, iv).decryptStr(data);
+  aesBase64DecodeToString: function(data, key, transformation, iv, keyEncode) {
+    return __symCrypto(transformation, __keyBytes(key, keyEncode), iv)
+      .decryptStr(data);
   },
-  aesDecodeToString: function(data, key, transformation, iv) {
+  aesDecodeToString: function(data, key, transformation, iv, keyEncode) {
     var bytes = Array.isArray(data) ? __toBytes(data) : __hexToBytes(data);
-    return __bytesToStr(__aesCrypt(bytes, __toBytes(key),
+    return __bytesToStr(__aesCrypt(bytes, __keyBytes(key, keyEncode),
       iv == null ? null : __toBytes(iv), transformation, true));
+  },
+  aesDecodeToByteArray: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).decrypt(data);
+  },
+  aesBase64DecodeToByteArray: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).decrypt(data);
+  },
+  aesEncodeToByteArray: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).encrypt(data);
+  },
+  aesEncodeToString: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).encryptBase64(data);
+  },
+  aesEncodeToBase64String: function(data, key, transformation, iv) {
+    return __symCrypto(transformation, key, iv).encryptBase64(data);
+  },
+  aesEncodeToBase64ByteArray: function(data, key, transformation, iv) {
+    return __utf8Bytes(__symCrypto(transformation, key, iv)
+      .encryptBase64(data));
+  },
+  aesDecodeArgsBase64Str: function(data, key, mode, padding, iv) {
+    return __symCrypto('AES/' + mode + '/' + padding,
+      __b64ToBytes(key), __b64ToBytes(iv)).decryptStr(data);
+  },
+  aesEncodeArgsBase64Str: function(data, key, mode, padding, iv) {
+    return __symCrypto('AES/' + mode + '/' + padding,
+      __b64ToBytes(key), __b64ToBytes(iv)).encryptBase64(data);
+  },
+  digestBase64Str: function(data, algo) {
+    var hex = java.digestHex(data, algo);
+    return hex ? __bytesToB64(__hexToBytes(hex)) : hex;
   },
   createSymmetricCrypto: function(transformation, key, iv) {
     return __symCrypto(transformation, key, iv);
   },
   hexDecodeToString: function(s) { return __bytesToStr(__hexToBytes(s)); },
+  hexDecodeToByteArray: function(s) { return __hexToBytes(s); },
+  hexEncodeToString: function(s) {
+    return __bytesToHex(Array.isArray(s) ? __toBytes(s) : __utf8Bytes(s));
+  },
+  base64DecodeToByteArray: function(s) { return __b64ToBytes(s); },
   strToBytes: function(s) { return __utf8Bytes(s); },
   bytesToStr: function(bytes) { return __bytesToStr(__toBytes(bytes)); },
   base64EncodeToString: function(s) { return __b64enc(s); },
@@ -3687,13 +3724,44 @@ function __toBytes(v) {
   if (Array.isArray(v)) return v.map(function (x) { return x & 255; });
   return __utf8Bytes(String(v));
 }
+function __keyBytes(key, keyEncode) {
+  if (Array.isArray(key)) return __toBytes(key);
+  var enc = String(keyEncode || '').toLowerCase();
+  if (enc === 'hex') return __hexToBytes(key);
+  if (enc === 'base64') return __b64ToBytes(key);
+  return __toBytes(key);
+}
 function __bytesToStr(bytes) {
   var e = '';
   for (var i = 0; i < bytes.length; i++) {
     var h = (bytes[i] & 255).toString(16);
     e += '%' + (h.length < 2 ? '0' : '') + h;
   }
-  try { return decodeURIComponent(e); } catch (err) { return e; }
+  try { return decodeURIComponent(e); } catch (err) {
+    // Java String(bytes, UTF-8)：非法序列替换为 U+FFFD，不回退百分号串
+    var out = '', i2 = 0;
+    while (i2 < bytes.length) {
+      var b0 = bytes[i2] & 255, need = 0, cp = 0;
+      if (b0 < 128) { out += String.fromCharCode(b0); i2++; continue; }
+      if ((b0 & 224) === 192) { need = 1; cp = b0 & 31; }
+      else if ((b0 & 240) === 224) { need = 2; cp = b0 & 15; }
+      else if ((b0 & 248) === 240) { need = 3; cp = b0 & 7; }
+      else { out += '\uFFFD'; i2++; continue; }
+      var ok = i2 + need < bytes.length;
+      for (var j = 1; ok && j <= need; j++) {
+        var bj = bytes[i2 + j] & 255;
+        if ((bj & 192) !== 128) ok = false;
+        else cp = (cp << 6) | (bj & 63);
+      }
+      if (!ok) { out += '\uFFFD'; i2++; continue; }
+      i2 += need + 1;
+      if (cp > 65535) {
+        cp -= 65536;
+        out += String.fromCharCode(55296 + (cp >> 10), 56320 + (cp & 1023));
+      } else out += String.fromCharCode(cp);
+    }
+    return out;
+  }
 }
 function __b64ToBytes(s) {
   s = String(s).replace(/[^A-Za-z0-9+/=]/g, '');
@@ -6213,7 +6281,7 @@ var __JMac = {
           : buffer.concat(__toBytes(data));
         buffer = [];
         var hex = java.HMacHex(__bytesToStr(bytes),
-          __bytesToStr(key), String(algo));
+          String(algo), __bytesToStr(key));
         return hex ? __hexToBytes(hex) : [];
       },
       reset: function () { buffer = []; },
