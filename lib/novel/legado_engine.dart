@@ -718,8 +718,16 @@ class LegadoEngine {
 
   /// 宽松 JSON：容忍单引号字符串、无引号键、尾逗号。
   static Object? _looseJson(String text) {
-    final trimmed = text.trim();
+    var trimmed = text.trim();
+    if (trimmed.startsWith('\uFEFF')) trimmed = trimmed.substring(1).trim();
     if (trimmed.isEmpty) return null;
+    // JSONP 包裹：callback({...}); / callback([...])，目录/搜索 API 常见。
+    final jsonp = RegExp(r'^[\w$.]+\s*\(([\s\S]*)\)\s*;?$')
+        .firstMatch(trimmed);
+    if (jsonp != null &&
+        (trimmed.contains('{') || trimmed.contains('['))) {
+      trimmed = jsonp.group(1)!.trim();
+    }
     try {
       return jsonDecode(trimmed);
     } catch (_) {}
@@ -919,6 +927,65 @@ class LegadoEngine {
     final items = await _evalItemsAsync(rule, content, ctx);
     if (items.isEmpty) return '';
     return _itemToString(items.first, ctx);
+  }
+
+  /// 列表规则结果展开：Legado 里 chapterList/bookList 用 JSONPath
+  /// （$.data.chapters，没写 [*]）时结果是整个 JSONArray，逐元素
+  /// 才是章节/书籍；@js: 返回 JSON 数组字符串同理。嵌套数组递归展开。
+  static List<dynamic> _flattenListItems(List<dynamic> items) {
+    final out = <dynamic>[];
+    void add(dynamic item, int depth) {
+      if (depth > 4) {
+        out.add(item);
+        return;
+      }
+      if (item is List) {
+        for (final element in item) {
+          add(element, depth + 1);
+        }
+        return;
+      }
+      if (item is String) {
+        final trimmed = item.trim();
+        if (trimmed.startsWith('[')) {
+          final parsed = _looseJson(trimmed);
+          if (parsed is List) {
+            for (final element in parsed) {
+              add(element, depth + 1);
+            }
+            return;
+          }
+        }
+      }
+      out.add(item);
+    }
+
+    for (final item in items) {
+      add(item, 0);
+    }
+    return out;
+  }
+
+  /// 正则模式（chapterList 以 : 开头）下，字段规则里的 $1/$2 组引用
+  /// 先替换再求值：chapterUrl 常见写法是模板 https://…/$2.html 或
+  /// @js:'https://…'+'$2'，不替换 JS 里 $2 是未定义变量。
+  /// 只替换 ## 之前的部分（## 后是替换串，$n 是反向引用语义）。
+  static String _substituteRegexGroups(String rule, dynamic item) {
+    if (item is! Map) return rule;
+    if (!item.keys.any((key) => RegExp(r'^\$\d+$').hasMatch('$key'))) {
+      return rule;
+    }
+    final hashIndex = rule.indexOf('##');
+    final head = hashIndex < 0 ? rule : rule.substring(0, hashIndex);
+    final tail = hashIndex < 0 ? '' : rule.substring(hashIndex);
+    final replaced = head.replaceAllMapped(
+      RegExp(r'\$(\d+)'),
+      (match) {
+        final value = item['\$${match.group(1)}'];
+        return value == null ? match.group(0)! : '$value';
+      },
+    );
+    return replaced + tail;
   }
 
   Future<void> _fulfill(_JsNeed need, _Ctx ctx) async {
@@ -1976,9 +2043,15 @@ class LegadoEngine {
         final name = _readPathName(text, i);
         if (name.isEmpty) break;
         i += name.length;
+        // Jayway 不定路径语义：当前节点是数组时逐元素取字段
+        // （$.data.chapters.name 这类写法）。
         current = [
           for (final node in current)
-            if (node is Map && node[name] != null) node[name],
+            if (node is Map && node[name] != null)
+              node[name]
+            else if (node is List)
+              for (final element in node)
+                if (element is Map && element[name] != null) element[name],
         ];
       } else if (text[i] == '[') {
         final close = _matchingBracket(text, i);
@@ -2031,7 +2104,11 @@ class LegadoEngine {
       final name = quoted.group(1)!;
       return [
         for (final node in current)
-          if (node is Map && node[name] != null) node[name],
+          if (node is Map && node[name] != null)
+            node[name]
+          else if (node is List)
+            for (final element in node)
+              if (element is Map && element[name] != null) element[name],
       ];
     }
     if (inner.startsWith('?(') && inner.endsWith(')')) {
@@ -2784,7 +2861,9 @@ var cache = {
       key: key,
       page: page,
     );
-    var items = await _evalItemsAsync(bookList, fetched.text, ctx);
+    var items = _flattenListItems(
+      await _evalItemsAsync(bookList, fetched.text, ctx),
+    );
     if (reverse) items = items.reversed.toList();
     final books = <NovelBook>[];
     for (final item in items.take(200)) {
@@ -2793,7 +2872,11 @@ var cache = {
         final fieldRule = rule[name] ?? '';
         if (fieldRule.trim().isEmpty) return '';
         try {
-          return await _evalFirstAsync(fieldRule, item, itemCtx);
+          return await _evalFirstAsync(
+            _substituteRegexGroups(fieldRule, item),
+            item,
+            itemCtx,
+          );
         } catch (_) {
           return '';
         }
@@ -2926,17 +3009,43 @@ var cache = {
       reverse = true;
       chapterList = chapterList.trimLeft().substring(1);
     }
-    var pageUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
+    var effectiveBook = book;
+    // tocUrl 常只写在 ruleBookInfo 里（@js: 拼 API 地址等），
+    // 调用方没先拉详情时这里补拉，别拿详情页当目录页硬解析。
+    if (effectiveBook.tocUrl.isEmpty &&
+        (source.ruleBookInfo['tocUrl'] ?? '').trim().isNotEmpty) {
+      try {
+        final info = await bookInfo(effectiveBook);
+        if (info.tocUrl.isNotEmpty) effectiveBook = info;
+      } catch (_) {}
+    }
+    var pageUrl = effectiveBook.tocUrl.isNotEmpty
+        ? effectiveBook.tocUrl
+        : effectiveBook.bookUrl;
     final chapters = <NovelChapterRef>[];
     final seenUrls = <String>{};
     final visitedPages = <String>{};
+    var matchedItems = 0;
+    var firstPageUrl = pageUrl;
     for (var page = 0; page < 20; page++) {
       if (pageUrl.isEmpty || !visitedPages.add(pageUrl)) break;
-      final fetched = await _fetchSpec(source, pageUrl, baseUrl: _sourceBaseUrl(source));
+      if (page == 0) firstPageUrl = pageUrl;
+      final _Fetched fetched;
+      try {
+        fetched = await _fetchSpec(
+          source,
+          pageUrl,
+          baseUrl: _sourceBaseUrl(source),
+        );
+      } catch (_) {
+        // 后续目录页抓取失败保留已抓章节，不整表报错。
+        if (chapters.isNotEmpty) break;
+        rethrow;
+      }
       final ctx = _Ctx(
         source: source,
         baseUrl: fetched.finalUrl,
-        bookMap: book.toJson(),
+        bookMap: effectiveBook.toJson(),
       );
       final preUpdateJs = rule['preUpdateJs'] ?? '';
       if (preUpdateJs.trim().isNotEmpty) {
@@ -2944,7 +3053,16 @@ var cache = {
           await _evalItemsAsync(preUpdateJs, fetched.text, ctx);
         } catch (_) {}
       }
-      var items = await _evalItemsAsync(chapterList, fetched.text, ctx);
+      List<dynamic> items;
+      try {
+        items = _flattenListItems(
+          await _evalItemsAsync(chapterList, fetched.text, ctx),
+        );
+      } catch (_) {
+        if (chapters.isNotEmpty) break;
+        rethrow;
+      }
+      matchedItems += items.length;
       if (reverse) items = items.reversed.toList();
       for (final item in items) {
         final itemCtx = ctx.fork();
@@ -2952,16 +3070,30 @@ var cache = {
         var url = '';
         try {
           title = _cleanField(
-            await _evalFirstAsync(rule['chapterName'] ?? '', item, itemCtx),
+            await _evalFirstAsync(
+              _substituteRegexGroups(rule['chapterName'] ?? '', item),
+              item,
+              itemCtx,
+            ),
           );
         } catch (_) {}
         try {
           url = _resolveUrl(
             fetched.finalUrl,
-            (await _evalFirstAsync(rule['chapterUrl'] ?? '', item, itemCtx))
+            (await _evalFirstAsync(
+              _substituteRegexGroups(rule['chapterUrl'] ?? '', item),
+              item,
+              itemCtx,
+            ))
                 .trim(),
           );
         } catch (_) {}
+        // 字段规则缺失/没取到时的通用兜底：元素取文本与链接，
+        // JSON 对象取常见键名。分卷标题常只有名字没有链接。
+        if (title.isEmpty) title = _fallbackChapterTitle(item);
+        if (url.isEmpty) {
+          url = _resolveUrl(fetched.finalUrl, _fallbackChapterUrl(item));
+        }
         if (title.isEmpty) continue;
         if (url.isEmpty) url = fetched.finalUrl;
         if (seenUrls.add('$url|$title')) {
@@ -2972,16 +3104,29 @@ var cache = {
       if (nextRule.trim().isEmpty) break;
       var nextUrl = '';
       try {
-        nextUrl = _resolveUrl(
-          fetched.finalUrl,
-          (await _evalFirstAsync(nextRule, fetched.text, ctx.fork())).trim(),
+        final candidates = _flattenListItems(
+          await _evalItemsAsync(nextRule, fetched.text, ctx.fork()),
         );
+        for (final candidate in candidates) {
+          final resolved = _resolveUrl(
+            fetched.finalUrl,
+            _itemToString(candidate, ctx).trim(),
+          );
+          if (resolved.isNotEmpty && !visitedPages.contains(resolved)) {
+            nextUrl = resolved;
+            break;
+          }
+        }
       } catch (_) {}
       if (nextUrl.isEmpty || visitedPages.contains(nextUrl)) break;
       pageUrl = nextUrl;
     }
+    lastTocDebug = '目录页 $firstPageUrl，匹配 $matchedItems 项，'
+        '章节 ${chapters.length}';
     if (chapters.isEmpty) {
-      throw const FormatException('目录为空（规则未匹配到章节）');
+      throw FormatException(
+        '目录为空（规则未匹配到章节，$lastTocDebug）',
+      );
     }
     // 在书架上则顺带更新已知章节数/更新标记。
     final shelved = store.bookById(book.id);
@@ -2994,6 +3139,59 @@ var cache = {
       ));
     }
     return chapters;
+  }
+
+  /// 最近一次目录抓取的诊断（目录页地址/匹配项数/章节数），
+  /// 调试台与目录为空的错误信息里显示，排查目录规则用。
+  String lastTocDebug = '';
+
+  /// chapterName 没取到时的兜底：元素文本 / JSON 常见键名。
+  String _fallbackChapterTitle(dynamic item) {
+    if (item is dom.Element) return _cleanField(_elementText(item));
+    if (item is Map) {
+      for (final key in const [
+        'chapterName',
+        'chapter_name',
+        'title',
+        'name',
+        'chapterTitle',
+      ]) {
+        final value = item[key];
+        if (value != null && '$value'.trim().isNotEmpty) {
+          return _cleanField('$value');
+        }
+      }
+    }
+    return '';
+  }
+
+  /// chapterUrl 没取到时的兜底：元素自身/后代 a 的 href，
+  /// JSON 常见键名。
+  String _fallbackChapterUrl(dynamic item) {
+    if (item is dom.Element) {
+      final own = item.attributes['href'] ?? '';
+      if (own.trim().isNotEmpty) return own.trim();
+      for (final anchor in item.querySelectorAll('a')) {
+        final href = anchor.attributes['href'] ?? '';
+        if (href.trim().isNotEmpty) return href.trim();
+      }
+      return '';
+    }
+    if (item is Map) {
+      for (final key in const [
+        'chapterUrl',
+        'chapter_url',
+        'url',
+        'href',
+        'link',
+      ]) {
+        final value = item[key];
+        if (value != null && '$value'.trim().isNotEmpty) {
+          return '$value'.trim();
+        }
+      }
+    }
+    return '';
   }
 
   /// 最近一次正文抓取跟了几页子页、每页挑了哪个下一页链接
@@ -3556,7 +3754,8 @@ var cache = {
     onStep?.call('目录', 'running', '');
     try {
       chapters = await toc(book);
-      result['目录'] = '成功：${chapters.length} 章，首章「${chapters.first.title}」';
+      result['目录'] =
+          '成功：${chapters.length} 章，首章「${chapters.first.title}」（$lastTocDebug）';
       onStep?.call('目录', 'ok', result['目录']!);
     } catch (e) {
       result['目录'] = '失败：$e';
