@@ -1,13 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -97,13 +94,11 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   /// 正在投屏的 DLNA 设备（null = 未投屏）。
   DlnaDevice? _castingDevice;
 
-  /// 遮挡块 1/2/3：默认画面中部横向长条、纵向错开（照 Focus Live），
-  /// 进房从 appSupport/live/masks.json 恢复已保存的位置/大小。
-  final _masks = <_MaskBlock>[
-    _MaskBlock(x: 0.28, y: 0.16),
-    _MaskBlock(x: 0.28, y: 0.42),
-    _MaskBlock(x: 0.28, y: 0.68),
-  ];
+  /// 遮挡块 1/2/3：状态在 LiveStore 内存单例里（+store.json 落盘），
+  /// 进房同步恢复、拖动直接改这份状态，返回列表再进任意房间
+  /// 位置/大小/开关都保持。不要再在播放页自己异步读写 masks 文件：
+  /// 真机出现过返回列表再进房回初始位置。
+  List<LiveMask> get _masks => widget.store.masks;
   var _userPaused = false;
   var _controlsVisible = true;
   Timer? _controlsTimer;
@@ -182,7 +177,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       }),
     ]);
     _watchdog = Timer.periodic(const Duration(seconds: 2), (_) => _tick());
-    unawaited(_loadMasks());
     _loadRoom();
     _armControlsTimer();
   }
@@ -199,8 +193,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
     _tabController.dispose();
     _minuteTick.dispose();
-    // 站点请求中吸收的 cookie 落盘。
+    // 站点请求中吸收的 cookie 与遮挡块位置落盘。
     unawaited(widget.store.persistCookies());
+    unawaited(widget.store.saveMasks());
     unawaited(_player.dispose());
     if (_fullscreen) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -1299,67 +1294,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   void _toggleMask(int index) {
     setState(() => _masks[index].enabled = !_masks[index].enabled);
-    unawaited(_saveMasks());
-  }
-
-  Future<File> _masksFile() async {
-    final support = await getApplicationSupportDirectory();
-    final dir = Directory('${support.path}/live');
-    await dir.create(recursive: true);
-    return File('${dir.path}/masks.json');
-  }
-
-  /// 进房恢复遮挡块开关与位置（归一化坐标，存 appSupport/live/masks.json，
-  /// 不动 LiveStore）。文件缺失/损坏用默认位置。
-  Future<void> _loadMasks() async {
-    try {
-      final file = await _masksFile();
-      if (!await file.exists()) return;
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map) return;
-      final list = decoded['masks'];
-      if (list is! List) return;
-      if (!mounted) return;
-      setState(() {
-        for (var i = 0; i < _masks.length && i < list.length; i++) {
-          final item = list[i];
-          if (item is! Map) continue;
-          final mask = _masks[i];
-          mask.enabled = item['enabled'] == true;
-          mask.w = _maskNum(item['w'], mask.w).clamp(0.12, 1.0);
-          mask.h = _maskNum(item['h'], mask.h).clamp(0.08, 1.0);
-          mask.x = _maskNum(item['x'], mask.x).clamp(0.0, 1.0 - mask.w);
-          mask.y = _maskNum(item['y'], mask.y).clamp(0.0, 1.0 - mask.h);
-        }
-      });
-    } catch (_) {
-      // 读不到就用默认位置，不挡播放。
-    }
-  }
-
-  double _maskNum(Object? value, double fallback) =>
-      value is num ? value.toDouble() : fallback;
-
-  Future<void> _saveMasks() async {
-    try {
-      final file = await _masksFile();
-      await file.writeAsString(
-        jsonEncode({
-          'masks': [
-            for (final mask in _masks)
-              {
-                'enabled': mask.enabled,
-                'x': mask.x,
-                'y': mask.y,
-                'w': mask.w,
-                'h': mask.h,
-              },
-          ],
-        }),
-      );
-    } catch (_) {
-      // 存不下只影响下次恢复，不打扰用户。
-    }
+    unawaited(widget.store.saveMasks());
   }
 
   /// 单个遮挡块（照 Focus Live 样式借鉴）：半透明毛玻璃圆角矩形。
@@ -1418,13 +1353,18 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                   });
                 },
                 onPanEnd: (_) {
-                  unawaited(_saveMasks());
+                  unawaited(widget.store.saveMasks());
                   _armControlsTimer();
                 },
-                onPanCancel: _armControlsTimer,
+                onPanCancel: () {
+                  // 取消也要存：拖动中位置已改内存状态，
+                  // 只存 end 会出现返回列表后位置丢失。
+                  unawaited(widget.store.saveMasks());
+                  _armControlsTimer();
+                },
                 child: Container(
-                  width: 76,
-                  height: 34,
+                  width: 64,
+                  height: 28,
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(999),
@@ -1447,23 +1387,28 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                   if (areaWidth <= 0 || areaHeight <= 0) return;
                   setState(() {
                     mask.w = (mask.w + details.delta.dx / areaWidth).clamp(
-                      0.12,
+                      0.08,
                       1.0 - mask.x,
                     );
                     mask.h = (mask.h + details.delta.dy / areaHeight).clamp(
-                      0.08,
+                      0.05,
                       1.0 - mask.y,
                     );
                   });
                 },
                 onPanEnd: (_) {
-                  unawaited(_saveMasks());
+                  unawaited(widget.store.saveMasks());
                   _armControlsTimer();
                 },
-                onPanCancel: _armControlsTimer,
+                onPanCancel: () {
+                  // 取消也要存：拖动中位置已改内存状态，
+                  // 只存 end 会出现返回列表后位置丢失。
+                  unawaited(widget.store.saveMasks());
+                  _armControlsTimer();
+                },
                 child: Container(
-                  width: 36,
-                  height: 36,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.45),
                     shape: BoxShape.circle,
@@ -2155,24 +2100,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       ),
     );
   }
-}
-
-/// 遮挡块状态：归一化坐标（相对视频区 0..1），持久化到
-/// appSupport/live/masks.json。
-class _MaskBlock {
-  _MaskBlock({
-    this.enabled = false,
-    required this.x,
-    required this.y,
-    this.w = 0.44,
-    this.h = 0.16,
-  });
-
-  bool enabled;
-  double x;
-  double y;
-  double w;
-  double h;
 }
 
 /// 投屏弹层：搜索 DLNA 设备 → 点设备投放 → 成功后可结束投屏。
