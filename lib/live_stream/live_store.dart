@@ -79,6 +79,79 @@ class LiveAppearance {
   };
 }
 
+/// 遮挡块 1/2/3 状态：归一化坐标（相对视频区 0..1）。
+/// 存在 LiveStore 内存单例 + store.json：进房同步读内存恢复，
+/// 不再走播放页自己的 masks.json 异步读写（真机出现返回列表
+/// 再进房位置回初始：异步 load/save 与页面生命周期竞态，
+/// 且写失败被静默吞掉无从察觉）。
+class LiveMask {
+  LiveMask({
+    this.enabled = false,
+    required this.x,
+    required this.y,
+    this.w = defaultW,
+    this.h = defaultH,
+  });
+
+  /// 默认尺寸：宽 30% / 高 11%（旧版 44%×16% 太大，hao 要求小一点）。
+  static const defaultW = 0.30;
+  static const defaultH = 0.11;
+
+  bool enabled;
+  double x;
+  double y;
+  double w;
+  double h;
+
+  static List<LiveMask> defaults() => [
+    LiveMask(x: 0.35, y: 0.20),
+    LiveMask(x: 0.35, y: 0.45),
+    LiveMask(x: 0.35, y: 0.70),
+  ];
+
+  static double _num(Object? v, double fallback) =>
+      v is num && v.isFinite ? v.toDouble() : fallback;
+
+  /// 从 JSON 恢复。[shrinkLegacy] 为 true 时（旧版无版本标记的数据）
+  /// 把旧大尺寸一次性缩到新默认上限并保持中心不变，之后用户
+  /// 手动拉大不再受限（靠 masksVersion 区分，只缩一次）。
+  static List<LiveMask> fromJsonList(Object? raw, {required bool shrinkLegacy}) {
+    final masks = defaults();
+    if (raw is! List) return masks;
+    for (var i = 0; i < masks.length && i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! Map) continue;
+      final m = masks[i];
+      m.enabled = item['enabled'] == true;
+      m.w = _num(item['w'], m.w).clamp(0.08, 1.0);
+      m.h = _num(item['h'], m.h).clamp(0.05, 1.0);
+      m.x = _num(item['x'], m.x);
+      m.y = _num(item['y'], m.y);
+      if (shrinkLegacy) {
+        if (m.w > defaultW) {
+          m.x += (m.w - defaultW) / 2;
+          m.w = defaultW;
+        }
+        if (m.h > defaultH) {
+          m.y += (m.h - defaultH) / 2;
+          m.h = defaultH;
+        }
+      }
+      m.x = m.x.clamp(0.0, 1.0 - m.w);
+      m.y = m.y.clamp(0.0, 1.0 - m.h);
+    }
+    return masks;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'enabled': enabled,
+    'x': x,
+    'y': y,
+    'w': w,
+    'h': h,
+  };
+}
+
 /// 仓鼠直播本地数据：关注 / 历史 / 各平台 cookie，物理存 live/ 目录，
 /// 与影视/漫画/音乐/小说完全分开。
 class LiveStore extends ChangeNotifier {
@@ -89,6 +162,9 @@ class LiveStore extends ChangeNotifier {
   final List<LiveRoom> history = [];
   final Map<String, Map<String, String>> cookies = {};
   LiveAppearance appearance = LiveAppearance();
+
+  /// 遮挡块 1/2/3（播放页直接读写这份内存状态，进房同步恢复）。
+  List<LiveMask> masks = LiveMask.defaults();
 
   /// 导入字体目录 live/fonts/、背景壁纸目录 live/backgrounds/。
   Directory get fontsDir => Directory('${rootDir.path}/fonts');
@@ -101,6 +177,7 @@ class LiveStore extends ChangeNotifier {
     final dir = Directory('${support.path}/live');
     await dir.create(recursive: true);
     final store = LiveStore._(dir);
+    var masksFromStore = false;
     try {
       if (await store._file.exists()) {
         final j = jsonDecode(await store._file.readAsString());
@@ -127,10 +204,32 @@ class LiveStore extends ChangeNotifier {
           }
           // 旧 store.json 无 appearance 时走默认值。
           store.appearance = LiveAppearance.fromJson(j['appearance']);
+          if (j['masks'] is List) {
+            masksFromStore = true;
+            // masksVersion<2 的是旧大尺寸数据，一次性缩小。
+            store.masks = LiveMask.fromJsonList(
+              j['masks'],
+              shrinkLegacy: (j['masksVersion'] as num? ?? 0) < 2,
+            );
+          }
         }
       }
     } catch (_) {
       // 损坏的 store 不阻断启动；下次保存覆盖。
+    }
+    // 旧版遮挡块存独立 masks.json：store.json 里还没有时迁移过来
+    // （含旧大尺寸一次性缩小），之后统一走 store.json。
+    try {
+      final legacy = File('${dir.path}/masks.json');
+      if (await legacy.exists()) {
+        final decoded = jsonDecode(await legacy.readAsString());
+        final list = decoded is Map ? decoded['masks'] : null;
+        if (list is List && list.isNotEmpty && !masksFromStore) {
+          store.masks = LiveMask.fromJsonList(list, shrinkLegacy: true);
+        }
+      }
+    } catch (_) {
+      // 迁移失败用默认位置，不阻断启动。
     }
     return store;
   }
@@ -151,6 +250,8 @@ class LiveStore extends ChangeNotifier {
         'history': history.map((e) => e.toJson()).toList(),
         'cookies': cookies,
         'appearance': appearance.toJson(),
+        'masks': masks.map((e) => e.toJson()).toList(),
+        'masksVersion': 2,
       }), flush: true);
       await tmp.rename(_file.path);
     } catch (_) {}
@@ -264,6 +365,10 @@ class LiveStore extends ChangeNotifier {
       cookies.putIfAbsent(p.id, () => {});
 
   Future<void> persistCookies() => _save();
+
+  /// 遮挡块开关/拖动/缩放后落盘（与 store.json 同一条串行原子写链，
+  /// flush+rename）。内存状态本身就是恢复来源，落盘只为重启后保留。
+  Future<void> saveMasks() => _save();
 
   /// 修改外观设置：原地改字段后校验、通知界面实时生效并落盘。
   Future<void> updateAppearance(void Function(LiveAppearance) mutate) async {
