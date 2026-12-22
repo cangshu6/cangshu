@@ -12,9 +12,11 @@ import '../../tv/tv_store.dart';
 import '../../zh_script.dart';
 
 /// 仓鼠电视子软件：大厅进入，底部页签只有 2 个——
-/// 「直播源切换」照参考截图：上方 16:9 播放器，下方当前频道卡
+/// 首页照参考截图：上方 16:9 播放器，下方当前频道卡
 /// （台名 + 当前节目 + 节目预告日历图标），左频道分类、右频道列表
 /// （编号 + 台名，选中高亮），点频道切换，可搜索频道；
+/// 点底部「直播源切换」弹出底部弹层（标题「选择直播源」+ 搜索 +
+/// 双列源卡片，选中灰底对勾，齿轮进源管理刷新/删除）；
 /// 「直播源导入」：M3U/TXT 地址与文件导入、多源保存/切换/删除。
 /// 零内置源，数据存 tv/ 物理分开；播放 media_kit（HLS/FLV）。
 /// 仓鼠图标只作标识不可点；首页系统返回回大厅，导入页先回首页。
@@ -905,7 +907,14 @@ class _TvAppPageState extends State<TvAppPage> {
             for (var i = 0; i < items.length; i++)
               Expanded(
                 child: InkWell(
-                  onTap: () => setState(() => _tab = i),
+                  // 「直播源切换」不切整页：回播放首页并弹出选源弹层；
+                  // 「直播源导入」才切到导入页。
+                  onTap: i == 0
+                      ? () {
+                          if (_tab != 0) setState(() => _tab = 0);
+                          _showSourceSheet();
+                        }
+                      : () => setState(() => _tab = i),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 7),
                     child: Column(
@@ -940,6 +949,45 @@ class _TvAppPageState extends State<TvAppPage> {
         ),
       ),
     );
+  }
+
+  // ---------------------------------------------------------- 选直播源弹层
+
+  /// 点底部「直播源切换」：底部弹层选源（照 hao 截图），
+  /// 点卡片切源并关弹层；齿轮在弹层里进管理（刷新/删除）。
+  void _showSourceSheet() {
+    final store = _store;
+    if (store == null) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) => _TvSourceSheet(
+        store: store,
+        onPick: _pickSource,
+        onGoImport: () {
+          if (mounted) setState(() => _tab = 1);
+        },
+        onSourceReady: _onSourceReady,
+        onSourcesChanged: _onSourcesChanged,
+      ),
+    );
+  }
+
+  /// 弹层里点了某个源：切过去播它的台；点的就是当前源则什么都不做
+  /// （弹层已关，播放不打断）。
+  Future<void> _pickSource(TvSource source) async {
+    final store = _store;
+    if (store == null || source.id == store.activeSourceId) return;
+    try {
+      await store.setActive(source.id);
+      if (mounted) _onSourceReady();
+    } catch (e) {
+      if (mounted) _toast(context, '切换直播源失败：$e');
+    }
   }
 
   // ---------------------------------------------------------- 节目预告
@@ -1171,6 +1219,425 @@ void _toast(BuildContext context, String text) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(zh(text))),
   );
+}
+
+/// 「选择直播源」底部弹层（照 hao 截图）：标题居中、右上齿轮、
+/// 搜索框实时过滤、双列卡片网格（选中灰底 + 右下对勾），
+/// 点卡片切源并关闭。齿轮切到弹层内的源管理（刷新/删除/去导入），
+/// 左上返回箭头回选源，不留死按钮。
+class _TvSourceSheet extends StatefulWidget {
+  const _TvSourceSheet({
+    required this.store,
+    required this.onPick,
+    required this.onGoImport,
+    required this.onSourceReady,
+    required this.onSourcesChanged,
+  });
+
+  final TvStore store;
+
+  /// 点了源卡片（弹层先关，再由首页切源播放）。
+  final Future<void> Function(TvSource source) onPick;
+
+  /// 去直播源导入页签（弹层先关）。
+  final VoidCallback onGoImport;
+
+  /// 管理里刷新成功后回首页播放。
+  final VoidCallback onSourceReady;
+
+  /// 管理里删源后让首页同步当前频道。
+  final VoidCallback onSourcesChanged;
+
+  @override
+  State<_TvSourceSheet> createState() => _TvSourceSheetState();
+}
+
+class _TvSourceSheetState extends State<_TvSourceSheet> {
+  final _searchController = TextEditingController();
+  var _query = '';
+  var _managing = false;
+  String? _busyId;
+
+  TvStore get store => widget.store;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        // 搜索键盘弹起时按剩余高度缩，避免弹层溢出屏幕。
+        final available = MediaQuery.sizeOf(context).height -
+            MediaQuery.viewInsetsOf(context).bottom;
+        return SizedBox(
+          height: available * 0.82,
+          child: Column(
+            children: [
+              _titleRow(scheme),
+              if (!_managing) _searchField(scheme),
+              Expanded(
+                child: _managing ? _manageList(scheme) : _sourceGrid(scheme),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _titleRow(ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Text(
+            zh(_managing ? '直播源管理' : '选择直播源'),
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          ),
+          Row(
+            children: [
+              if (_managing)
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded, size: 26),
+                  tooltip: zh('返回选择直播源'),
+                  onPressed: () => setState(() => _managing = false),
+                ),
+              const Spacer(),
+              if (!_managing)
+                IconButton(
+                  icon: const Icon(Icons.settings_outlined, size: 27),
+                  tooltip: zh('直播源管理'),
+                  onPressed: () => setState(() => _managing = true),
+                )
+              else
+                IconButton(
+                  icon: const Icon(Icons.add_rounded, size: 27),
+                  tooltip: zh('导入直播源'),
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onGoImport();
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchField(ColorScheme scheme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 14),
+      child: TextField(
+        controller: _searchController,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: zh('搜索 直播源'),
+          prefixIcon: const Icon(Icons.search_rounded, size: 26),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.clear_rounded),
+                  onPressed: () => setState(() {
+                    _query = '';
+                    _searchController.clear();
+                  }),
+                ),
+          filled: true,
+          fillColor: scheme.surfaceContainerHighest,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide.none,
+          ),
+          contentPadding: const EdgeInsets.symmetric(vertical: 14),
+        ),
+        onChanged: (value) => setState(() => _query = value.trim()),
+      ),
+    );
+  }
+
+  Widget _sourceGrid(ColorScheme scheme) {
+    if (store.sources.isEmpty) {
+      return _sheetEmpty(
+        scheme,
+        '还没有直播源',
+        '仓鼠电视不带内置源，先导入你自己的 M3U/TXT 直播源',
+        showImportButton: true,
+      );
+    }
+    final query = _query.toLowerCase();
+    final sources = query.isEmpty
+        ? store.sources
+        : store.sources
+              .where((s) => s.name.toLowerCase().contains(query))
+              .toList();
+    if (sources.isEmpty) {
+      return _sheetEmpty(scheme, '没找到这个直播源', '换个关键词试试');
+    }
+    return GridView.builder(
+      padding: EdgeInsets.fromLTRB(
+        18,
+        0,
+        18,
+        18 + MediaQuery.paddingOf(context).bottom,
+      ),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+        mainAxisExtent: 92,
+      ),
+      itemCount: sources.length,
+      itemBuilder: (context, index) => _sourceCard(scheme, sources[index]),
+    );
+  }
+
+  Widget _sourceCard(ColorScheme scheme, TvSource source) {
+    final selected = source.id == store.activeSourceId;
+    final dark = scheme.brightness == Brightness.dark;
+    // 照截图：未选近白底细边框，选中整卡灰底、右下对勾。
+    final fill = selected
+        ? (dark ? const Color(0xFF4D4D4D) : const Color(0xFFDBDBDB))
+        : (dark ? const Color(0xFF2B2B2B) : const Color(0xFFF8F8F8));
+    final border = dark ? const Color(0xFF3D3D3D) : const Color(0xFFE2E2E2);
+    return Material(
+      color: fill,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).pop();
+          unawaited(widget.onPick(source));
+        },
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Text(
+                  source.name,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16.5, height: 1.35),
+                ),
+              ),
+            ),
+            if (selected)
+              const Positioned(
+                right: 10,
+                bottom: 8,
+                child: Icon(Icons.check_rounded, size: 24),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sheetEmpty(
+    ColorScheme scheme,
+    String title,
+    String subtitle, {
+    bool showImportButton = false,
+  }) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              zh(title),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              zh(subtitle),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            if (showImportButton) ...[
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  widget.onGoImport();
+                },
+                icon: const Icon(Icons.download_rounded),
+                label: Text(zh('去导入直播源')),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------- 源管理
+
+  Widget _manageList(ColorScheme scheme) {
+    if (store.sources.isEmpty) {
+      return _sheetEmpty(
+        scheme,
+        '还没有直播源',
+        '先导入你自己的 M3U/TXT 直播源',
+        showImportButton: true,
+      );
+    }
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        18,
+        2,
+        18,
+        18 + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        for (final source in store.sources) _manageRow(scheme, source),
+        const SizedBox(height: 6),
+        OutlinedButton.icon(
+          onPressed: () {
+            Navigator.of(context).pop();
+            widget.onGoImport();
+          },
+          icon: const Icon(Icons.download_rounded),
+          label: Text(zh('去直播源导入')),
+        ),
+      ],
+    );
+  }
+
+  Widget _manageRow(ColorScheme scheme, TvSource source) {
+    final active = source.id == store.activeSourceId;
+    final busy = _busyId == source.id;
+    final subtitle = [
+      source.fromFile ? zh('本地文件') : source.url,
+      zh('${source.channelCount} 个频道'),
+      if (active) zh('使用中'),
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.live_tv_rounded,
+              size: 27,
+              color: active ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    source.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (!source.fromFile)
+              IconButton(
+                icon: busy
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded),
+                tooltip: zh('刷新这个源'),
+                onPressed: _busyId == null
+                    ? () => unawaited(_refresh(source))
+                    : null,
+              ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded),
+              tooltip: zh('删除'),
+              onPressed: _busyId == null
+                  ? () => unawaited(_delete(source))
+                  : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refresh(TvSource source) async {
+    setState(() => _busyId = source.id);
+    try {
+      final refreshed = await store.refreshSource(source);
+      if (!mounted) return;
+      _toast(context, '已刷新「${refreshed.name}」，共 ${refreshed.channelCount} 个频道');
+      Navigator.of(context).pop();
+      widget.onSourceReady();
+    } catch (e) {
+      if (mounted) _toast(context, '刷新失败：$e');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _delete(TvSource source) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(zh('删除直播源')),
+        content: Text(zh('确定删除「${source.name}」吗？它的频道和节目单缓存会一起删掉。')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(zh('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(zh('删除')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busyId = source.id);
+    try {
+      await store.removeSource(source.id);
+      if (!mounted) return;
+      _toast(context, '已删除「${source.name}」');
+      widget.onSourcesChanged();
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
 }
 
 /// 直播源导入页签：地址/文件导入、源列表切换/刷新/删除。
