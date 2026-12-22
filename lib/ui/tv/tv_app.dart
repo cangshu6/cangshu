@@ -24,11 +24,11 @@ import '../../zh_script.dart';
 /// 「直播源导入」：M3U/TXT 地址与文件导入、多源保存/切换/删除。
 /// 零内置源，数据存 tv/ 物理分开；播放 media_kit（HLS/FLV）。
 /// 仓鼠图标只作标识不可点；首页系统返回回大厅，导入页先回首页。
-/// 播放器照参考截图：左上画中画、右上比例图标（单独出比例菜单）+
+/// 播放器照参考截图：最左中间锁屏、右上比例图标（单独出比例菜单）+
 /// … 菜单（投屏/播放信息/字幕/音轨/画中画/播放设置/静音/
 /// 软件解码优先/片名标识）、右下横屏全屏；播放设置里还有内核
 /// （mpv / Media3 ExoPlayer 真切换）、屏显（标题/网速/时间/
-/// 迷你进度条多选）、片名标识（常显/关闭/左上/右上/左下）三组，
+/// 迷你进度条多选）、片名标识（常显/关闭/左上/右上/左下/右下）三组，
 /// 设置存 tv/store.json 记住。
 class TvAppPage extends StatefulWidget {
   const TvAppPage({super.key});
@@ -83,6 +83,9 @@ class _TvAppPageState extends State<TvAppPage> {
   Timer? _osdTimer;
   var _speedText = '0 KB/s';
   var _fullscreen = false;
+  // 锁屏：锁定后隐藏全部控制图标只留锁按钮，点画面不唤出控制，防误触。
+  // 一次性状态，不落盘，进电视默认未锁。
+  var _locked = false;
   DlnaDevice? _castDevice;
   final _pip = PictureInPicture.instance;
 
@@ -570,6 +573,7 @@ class _TvAppPageState extends State<TvAppPage> {
     ('topLeft', '左上'),
     ('topRight', '右上'),
     ('bottomLeft', '左下'),
+    ('bottomRight', '右下'),
   ];
 
   String get _nameTagLabel => _nameTagOptions
@@ -860,7 +864,7 @@ class _TvAppPageState extends State<TvAppPage> {
     );
   }
 
-  /// 片名标识二级菜单：常显/关闭/左上/右上/左下单选。
+  /// 片名标识二级菜单：常显/关闭/左上/右上/左下/右下单选。
   void _showNameTagMenu() {
     unawaited(
       _showPlayerMenu(
@@ -1697,6 +1701,9 @@ class _TvAppPageState extends State<TvAppPage> {
       'topRight' => Positioned(top: 54, right: 10, child: _nameTagChip()),
       'bottomLeft' =>
         Positioned(bottom: 54, left: 10, child: _nameTagChip()),
+      // 右下避开右下角全屏图标（bottom 54 与左下同高）。
+      'bottomRight' =>
+        Positioned(bottom: 54, right: 10, child: _nameTagChip()),
       _ => Positioned(
         top: 10,
         left: 0,
@@ -1807,13 +1814,14 @@ class _TvAppPageState extends State<TvAppPage> {
           if (!pip)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: _togglePlay,
+              // 锁屏时点画面不暂停也不唤出控制。
+              onTap: _locked ? null : _togglePlay,
             ),
           if (_buffering && _error == null)
             const Center(
               child: CircularProgressIndicator(color: Colors.white),
             ),
-          if (_tapIcon != null && !pip)
+          if (_tapIcon != null && !pip && !_locked)
             Center(
               child: Container(
                 padding: const EdgeInsets.all(14),
@@ -1842,35 +1850,45 @@ class _TvAppPageState extends State<TvAppPage> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white70),
                     ),
-                    const SizedBox(height: 14),
-                    FilledButton(
-                      onPressed: () {
-                        final channel = _current;
-                        if (channel != null) _play(channel);
-                      },
-                      child: Text(zh('重试')),
-                    ),
+                    if (!_locked) ...[
+                      const SizedBox(height: 14),
+                      FilledButton(
+                        onPressed: () {
+                          final channel = _current;
+                          if (channel != null) _play(channel);
+                        },
+                        child: Text(zh('重试')),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
-          // 片名标识：常显=顶部居中一直显示；左上/右上/左下=对应角落；
+          // 片名标识：常显=顶部居中一直显示；左上/右上/左下/右下=对应角落；
           // 关闭=不显示。播放设置「片名标识」里选。
           if (_nameTagMode != 'off' && _current != null && !pip)
             _nameTag(),
           // 屏显：标题（左上台名）/ 网速+时间（右上）/ 迷你进度条（底部）。
           if (!pip) ..._osdWidgets(),
           if (!pip) ...[
-            // 左上画中画；右上比例图标（单独入口）+ … 菜单；右下全屏。
+            // 最左中间锁屏：锁定后只留这个按钮，再点解锁恢复全部控制。
+            // 画中画入口在 … 功能菜单里，播放器左上不再单独放图标。
             Positioned(
-              top: 6,
               left: 6,
-              child: _playerIcon(
-                Icons.picture_in_picture_alt_rounded,
-                '画中画',
-                () => unawaited(_enterPip()),
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: _playerIcon(
+                  _locked
+                      ? Icons.lock_rounded
+                      : Icons.lock_open_rounded,
+                  _locked ? '解锁' : '锁屏',
+                  () => setState(() => _locked = !_locked),
+                ),
               ),
             ),
+            if (!_locked) ...[
+            // 右上比例图标（单独入口）+ … 菜单；左下播放/暂停；右下全屏。
             Positioned(
               top: 6,
               right: 6,
@@ -1938,6 +1956,7 @@ class _TvAppPageState extends State<TvAppPage> {
                   ),
                 ),
               ),
+            ],
           ],
         ],
       ),
@@ -2325,7 +2344,7 @@ class _TvAppPageState extends State<TvAppPage> {
       await store.setActive(source.id);
       if (mounted) _onSourceReady();
     } catch (e) {
-      if (mounted) _toast('切换直播源失败：$e');
+      if (mounted) _toast(context, '切换直播源失败：$e');
     }
   }
 
@@ -2714,7 +2733,7 @@ class _TvCastSheetState extends State<_TvCastSheet> {
               ),
             ] else ...[
               if (_searching)
-                Padding(
+                const Padding(
                   padding: EdgeInsets.symmetric(vertical: 18),
                   child: Row(
                     children: [
@@ -3256,14 +3275,20 @@ class _TvImportPageState extends State<_TvImportPage> {
       return;
     }
     await _run(() async {
-      final source = await store.addFromUrl(
+      final summary = await store.addFromUrl(
         name: _nameController.text,
         url: url,
       );
       if (!mounted) return;
       _urlController.clear();
       _nameController.clear();
-      _toast(context, '已导入「${source.name}」，共 ${source.channelCount} 个频道');
+      _toast(
+        context,
+        summary.sources.length == 1
+            ? '已导入「${summary.sources.first.name}」，共 ${summary.channelCount} 个频道'
+            : '已导入 ${summary.sources.length} 个直播源，共 ${summary.channelCount} 个频道'
+                  '${summary.failed > 0 ? '，${summary.failed} 个失败' : ''}',
+      );
       widget.onSourceReady();
     });
   }
@@ -3273,7 +3298,7 @@ class _TvImportPageState extends State<_TvImportPage> {
     try {
       files = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['m3u', 'm3u8', 'txt'],
+        allowedExtensions: ['m3u', 'm3u8', 'txt', 'json'],
       );
     } catch (error) {
       if (mounted) _toast(context, '导入失败：$error');
@@ -3293,11 +3318,12 @@ class _TvImportPageState extends State<_TvImportPage> {
               ? await File(file.path!).readAsBytes()
               : await file.readAsBytes();
           final name = file.name.replaceAll(
-            RegExp(r'\.(m3u8?|txt)$', caseSensitive: false),
+            RegExp(r'\.(m3u8?|txt|json)$', caseSensitive: false),
             '',
           );
-          await store.addFromBytes(name: name, bytes: bytes);
-          added++;
+          final summary = await store.addFromBytes(name: name, bytes: bytes);
+          added += summary.sources.length;
+          failed += summary.failed;
         } catch (_) {
           failed++;
         }
@@ -3310,7 +3336,7 @@ class _TvImportPageState extends State<_TvImportPage> {
         );
         widget.onSourceReady();
       } else {
-        _toast(context, '导入失败，没解析到频道，确认是 M3U/TXT 直播源');
+        _toast(context, '导入失败，没解析到频道，确认是 M3U/TXT/JSON 直播源');
       }
     });
   }
@@ -3415,7 +3441,7 @@ class _TvImportPageState extends State<_TvImportPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            zh('支持 M3U（带分类/台标/节目单）和 TXT（分类,#genre# + 台名,地址）'),
+            zh('支持 M3U、TXT（分类,#genre# + 台名,地址）和 JSON（多源一起导入），无扩展名地址按内容识别'),
             style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 14),
