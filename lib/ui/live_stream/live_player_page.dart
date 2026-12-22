@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../live_stream/live_dlna.dart';
+import '../../live_stream/live_flv_relay.dart';
 import '../../live_stream/live_models.dart';
 import '../../live_stream/live_store.dart';
 import '../../zh_script.dart';
@@ -21,10 +22,13 @@ import 'live_pages.dart' show liveCoverHeaders, livePlatformColor;
 /// 下方信息卡（头像/主播/平台、标题、分区/房间号/人气/粉丝/已开播
 /// chips）与简介卡。粉丝/热度/开播时间等可选字段缺失时不显示对应 chip。
 ///
-/// 自动换线刻意做钝（虎牙多线路曾来回切）：有画面后报错先观察、
-/// 停摆判定放宽、起播后有最短停留、换线有冷却与次数上限；
-/// 手动选线后锁定，只有彻底断流（连续报错/长时间无帧/EOS 后无恢复）
-/// 才自动切走，且锁定转移到新线路防连环切换。
+/// 抗断流借鉴 Focus Live 的阈值思路（代码自有实现）：EOS 约
+/// 0.25 秒确认无恢复就换线、播放停摆 8 秒/卡缓冲 12 秒换线、
+/// 7 秒无画面（疑似 HEVC 线路）换线且该线路后置、整批线路失败
+/// 重新签名再来一轮、连接满 4 分钟预签下一批地址、切画质前
+/// 预取各档地址。斗鱼 FLV 走本地中继（live_flv_relay.dart）
+/// 过期前无缝接流。手动选线锁定仍保留（阈值放宽），彻底断流
+/// 才切走且锁定转移，防虎牙多线路来回切。
 class LivePlayerPage extends StatefulWidget {
   const LivePlayerPage({
     super.key,
@@ -43,15 +47,20 @@ class LivePlayerPage extends StatefulWidget {
 
 class _LivePlayerPageState extends State<LivePlayerPage>
     with SingleTickerProviderStateMixin {
-  // 自动换线阈值（放宽版，宁可多等几秒也不来回切）。
-  static const _connectTimeout = Duration(seconds: 30);
-  static const _manualConnectTimeout = Duration(seconds: 45);
-  static const _stallTimeout = Duration(seconds: 25);
-  static const _manualStallTimeout = Duration(seconds: 35);
-  static const _minDwellAfterFrames = Duration(seconds: 25);
-  static const _autoSwitchCooldown = Duration(seconds: 12);
-  static const _severeNoProgress = Duration(seconds: 12);
-  static const _maxAutoSwitches = 6;
+  // 抗断流阈值（借鉴 Focus Live：EOS 0.25s 换流、停摆 8s/卡缓冲
+  // 12s 换线、7s 无画面换线、连接 4 分钟预签下一批地址）。
+  // 手动锁定线路整体放宽，防来回切；彻底断流仍会切走。
+  static const _connectTimeout = Duration(seconds: 12);
+  static const _manualConnectTimeout = Duration(seconds: 20);
+  static const _noPictureTimeout = Duration(seconds: 7);
+  static const _manualNoPictureTimeout = Duration(seconds: 12);
+  static const _stallTimeout = Duration(seconds: 8);
+  static const _manualStallTimeout = Duration(seconds: 15);
+  static const _bufferingStallTimeout = Duration(seconds: 12);
+  static const _manualBufferingStallTimeout = Duration(seconds: 20);
+  static const _autoSwitchCooldown = Duration(seconds: 4);
+  static const _preSignAfter = Duration(minutes: 4);
+  static const _qualityCacheMaxAge = Duration(minutes: 3);
 
   late final Player _player;
   late final VideoController _videoController;
@@ -113,7 +122,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   DateTime _lastProgress = DateTime.now();
   Duration _lastPosition = Duration.zero;
   var _hasFrames = false;
-  DateTime? _firstFrameAt;
 
   // 自动换线防抖状态。
   var _manualLineLock = false;
@@ -121,6 +129,24 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   DateTime? _lastAutoSwitchAt;
   var _errorStreak = 0;
   DateTime? _eosAt;
+
+  // 地址预签/预取：当前批签发时间、4 分钟预签的下一批、
+  // 各画质预取缓存（切画质直接用，省一次取流等待）。
+  DateTime _urlsSignedAt = DateTime.now();
+  List<LiveStreamUrl>? _freshUrls;
+  DateTime? _freshSignedAt;
+  var _preSigning = false;
+  DateTime? _lastPreSignAttempt;
+  final _qualityCache = <int, (List<LiveStreamUrl>, DateTime)>{};
+  var _prefetchingQualities = false;
+
+  /// 出过声/进度却长时间无画面的线路（疑似 HEVC 无画面），
+  /// 后续轮次排到最后，不再优先试。
+  final _noPictureUrls = <String>{};
+
+  /// 斗鱼 FLV 本地中继（仅斗鱼 FLV 线路启用，其余直连）。
+  LiveFlvRelay? _relay;
+  var _usingRelay = false;
 
   @override
   void initState() {
@@ -158,6 +184,16 @@ class _LivePlayerPageState extends State<LivePlayerPage>
           // 真有进度推进 = 流活着，清掉报错计数与 EOS 标记。
           _errorStreak = 0;
           _eosAt = null;
+          // 稳定播放一阵后，自动换线轮次重新计数：
+          // 长时间观看里偶发断流不该被历史次数耗尽上限。
+          final lastSwitch = _lastAutoSwitchAt;
+          if (_autoSwitchCount > 0 &&
+              lastSwitch != null &&
+              DateTime.now().difference(lastSwitch) >
+                  const Duration(seconds: 90)) {
+            _autoSwitchCount = 0;
+            _resigned = false;
+          }
         }
       }),
       _player.stream.videoParams.listen((params) {
@@ -166,7 +202,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         if (w > 0 && h > 0) {
           if (!_hasFrames) {
             _hasFrames = true;
-            _firstFrameAt = DateTime.now();
             _errorStreak = 0;
             _eosAt = null;
           }
@@ -179,7 +214,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         if (completed) _onEos();
       }),
     ]);
-    _watchdog = Timer.periodic(const Duration(seconds: 2), (_) => _tick());
+    _watchdog = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     _loadRoom();
     _armControlsTimer();
   }
@@ -201,6 +236,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _minuteTick.dispose();
     // 站点请求中吸收的 cookie 落盘。遮挡块不落盘，退出即还原。
     unawaited(widget.store.persistCookies());
+    final relay = _relay;
+    _relay = null;
+    if (relay != null) unawaited(relay.stop());
     unawaited(_player.dispose());
     if (_fullscreen) {
       SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -226,6 +264,10 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       _errorStreak = 0;
       _eosAt = null;
       _userPaused = false;
+      _freshUrls = null;
+      _freshSignedAt = null;
+      _qualityCache.clear();
+      _noPictureUrls.clear();
     });
     try {
       final detail = await widget.site.roomDetail(widget.room.roomId);
@@ -277,7 +319,21 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       _eosAt = null;
     });
     try {
-      final urls = await widget.site.playUrls(detail, _qualities[index]);
+      // 预取缓存新鲜就直接用（打开画质菜单时已后台取好），
+      // 切画质不再等一次取流请求。
+      final cached = _qualityCache[index];
+      final List<LiveStreamUrl> urls;
+      if (cached != null &&
+          DateTime.now().difference(cached.$2) < _qualityCacheMaxAge) {
+        urls = cached.$1;
+        _urlsSignedAt = cached.$2;
+      } else {
+        urls = await widget.site.playUrls(detail, _qualities[index]);
+        _urlsSignedAt = DateTime.now();
+        if (urls.isNotEmpty) {
+          _qualityCache[index] = (urls, _urlsSignedAt);
+        }
+      }
       if (!mounted || generation != _generation) return;
       if (urls.isEmpty) {
         setState(() {
@@ -286,7 +342,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         });
         return;
       }
-      _urls = urls;
+      _urls = _deprioritizeNoPicture(urls);
+      _freshUrls = null;
+      _freshSignedAt = null;
       await _openUrl(0, generation);
     } catch (e) {
       if (!mounted || generation != _generation) return;
@@ -310,25 +368,59 @@ class _LivePlayerPageState extends State<LivePlayerPage>
       _error = null;
     });
     _hasFrames = false;
-    _firstFrameAt = null;
     _errorStreak = 0;
     _eosAt = null;
     _attemptStarted = DateTime.now();
     _lastProgress = DateTime.now();
     _lastPosition = Duration.zero;
+    // 斗鱼 FLV 走本地中继：地址约 5 分钟过期，中继在过期前预签
+    // 新地址无缝接流；中继起不来回退直连（断流后页面层重签）。
+    Uri? relayUri;
+    if (widget.site.platform == LivePlatform.douyu &&
+        stream.url.toLowerCase().contains('.flv')) {
+      _relay ??= LiveFlvRelay(resign: _resignForRelay);
+      relayUri = await _relay!.start(_urls, index, _urlsSignedAt);
+      if (!mounted || generation != _generation) return;
+    }
+    _usingRelay = relayUri != null;
+    if (!_usingRelay && _relay != null) {
+      final relay = _relay;
+      _relay = null;
+      unawaited(relay!.stop());
+    }
     await _applyUserAgent(stream.headers);
     if (!mounted || generation != _generation) return;
     try {
       await _player.open(
-        Media(
-          stream.url,
-          httpHeaders: stream.headers.isEmpty ? null : stream.headers,
-        ),
+        relayUri != null
+            ? Media(relayUri.toString())
+            : Media(
+                stream.url,
+                httpHeaders: stream.headers.isEmpty ? null : stream.headers,
+              ),
       );
     } catch (_) {
       // open 本身抛错是确凿失败，不走防抖观察，直接换线（仍受上限约束）。
       _autoAdvance('线路连接失败');
     }
+  }
+
+  /// 中继重签回调：按当前画质现取一批新地址。
+  Future<List<LiveStreamUrl>> _resignForRelay() async {
+    final detail = _detail;
+    if (detail == null || _qualities.isEmpty) return const [];
+    return widget.site.playUrls(detail, _qualities[_qualityIndex]);
+  }
+
+  /// 无画面线路排到最后（其余顺序不变）。
+  List<LiveStreamUrl> _deprioritizeNoPicture(List<LiveStreamUrl> urls) {
+    if (_noPictureUrls.isEmpty) return urls;
+    return [
+      for (final u in urls)
+        if (!_noPictureUrls.contains(u.url)) u,
+      for (final u in urls)
+        if (_noPictureUrls.contains(u.url)) u,
+    ];
   }
 
   /// mpv 会用自己的 user-agent 覆盖 http-header-fields 里的 UA，
@@ -355,100 +447,94 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     } catch (_) {}
   }
 
-  // ---------------------------------------------------- 自动换线（防抖版）
+  // ---------------------------------------------------- 抗断流自动换线
 
   bool get _failureGuarded =>
       !mounted || _notLive || _error != null || _urls.isEmpty || _userPaused;
 
-  /// 播放器报错：先观察，不立刻换线。
-  /// - 有画面且进度刚推进过：伪错误，忽略（position 推进会清计数）。
-  /// - 有画面：连续 ≥3 次且 ≥10 秒无进度才算彻底断流换线；
-  ///   否则挂一个延迟复查，期间恢复就作罢。
-  /// - 无画面（连接中）：给足连接时间，报错多次/超时才换；
-  ///   手动锁定线路给更久（45 秒量级）。
+  /// 播放器报错：果断但防伪错误。
+  /// - 有画面且进度刚推进：多半伪错误，挂 3 秒复查，期间恢复作罢；
+  ///   已 ≥4 秒无进度则立即换线。
+  /// - 连接中无画面：报错 ≥2 次或已等 ≥7 秒立即换下一条。
   void _onPlayerError() {
     if (_failureGuarded) return;
     final now = DateTime.now();
     _errorStreak++;
     final attemptElapsed = now.difference(_attemptStarted);
-    // 刚切线 3 秒内的报错多为上一条流的残留，先攒计数不动作。
-    if (attemptElapsed < const Duration(seconds: 3) && _errorStreak < 3) {
+    // 刚切线 2 秒内的单次报错多为上一条流的残留，先攒计数不动作。
+    if (attemptElapsed < const Duration(seconds: 2) && _errorStreak < 2) {
       return;
     }
     if (_hasFrames) {
-      final noProgress = now.difference(_lastProgress);
-      if (_playing && noProgress < const Duration(seconds: 8)) return;
-      if (_errorStreak >= 3 &&
-          noProgress >= const Duration(seconds: 10)) {
+      if (now.difference(_lastProgress) >= const Duration(seconds: 4)) {
         _autoAdvance('播放出错'); // 彻底断流：手动锁定也切
-        return;
+      } else {
+        _scheduleFailureRecheck('播放出错', delay: const Duration(seconds: 3));
       }
-      _scheduleFailureRecheck('播放出错');
       return;
     }
-    // 连接中无画面。
-    if (_manualLineLock) {
-      if (attemptElapsed < const Duration(seconds: 20) &&
-          _errorStreak < 5) {
-        return;
-      }
-    } else if (attemptElapsed < const Duration(seconds: 8) &&
-        _errorStreak < 3) {
-      return;
+    if (_errorStreak >= 2 ||
+        attemptElapsed >= const Duration(seconds: 7)) {
+      _autoAdvance('线路连接失败');
+    } else {
+      _scheduleFailureRecheck(
+        '线路连接失败',
+        delay: const Duration(seconds: 7) - attemptElapsed,
+      );
     }
-    _autoAdvance('线路连接失败');
   }
 
-  /// EOS（断流/被踢线）：不立刻切，先等几秒确认无恢复再换线；
-  /// 手动锁定/刚起播时等更久。期间有新进度则作罢。
+  /// EOS（断流/被踢线）：0.25 秒确认无新进度就立即换线
+  /// （借鉴 Focus Live 的 EOS 0.25s 换流）；期间进度恢复则作罢。
+  /// 手动锁定同样切——EOS 是确凿断流，锁定转移到新线路。
   void _onEos() {
     if (_failureGuarded) return;
     final now = DateTime.now();
-    if (now.difference(_attemptStarted) < const Duration(seconds: 3) &&
+    if (now.difference(_attemptStarted) < const Duration(seconds: 2) &&
         !_hasFrames) {
       return; // 切线残留
     }
     _eosAt = now;
     _errorStreak += 2;
-    if (!_hasFrames) {
-      _autoAdvance('直播流中断');
-      return;
-    }
-    final dwell = _firstFrameAt == null
-        ? _minDwellAfterFrames
-        : now.difference(_firstFrameAt!);
-    final wait = (_manualLineLock || dwell < _minDwellAfterFrames)
-        ? const Duration(seconds: 8)
-        : const Duration(seconds: 4);
-    _scheduleFailureRecheck('直播流中断', delay: wait);
+    _scheduleFailureRecheck(
+      '直播流中断',
+      delay: const Duration(milliseconds: 250),
+    );
   }
 
-  /// 延迟复查：到期仍长时间无进度才换线；已恢复（进度推进）则作罢。
+  /// 延迟复查：到期仍无进度推进才换线；已恢复（进度推进清计数）作罢。
   void _scheduleFailureRecheck(
     String reason, {
-    Duration delay = const Duration(seconds: 6),
+    Duration delay = const Duration(seconds: 3),
   }) {
     _failureTimer?.cancel();
     _failureTimer = Timer(delay, () {
       if (_failureGuarded) return;
-      final noProgress = DateTime.now().difference(_lastProgress);
-      if (noProgress >= _severeNoProgress ||
-          (_eosAt != null && noProgress >= const Duration(seconds: 8))) {
+      final now = DateTime.now();
+      final noProgress = now.difference(_lastProgress);
+      final eosAt = _eosAt;
+      if (eosAt != null && !_lastProgress.isAfter(eosAt)) {
         _autoAdvance(reason);
-      } else if (_errorStreak > 0 &&
-          noProgress >= const Duration(seconds: 6)) {
-        // 还没到彻底断流线，再观察一轮（恢复了 position 会清计数）。
-        _scheduleFailureRecheck(reason, delay: const Duration(seconds: 5));
+      } else if (_hasFrames && noProgress >= const Duration(seconds: 4)) {
+        _autoAdvance(reason);
+      } else if (!_hasFrames &&
+          now.difference(_attemptStarted) >= const Duration(seconds: 7)) {
+        _autoAdvance(reason);
+      } else if (_errorStreak > 0 && noProgress >= const Duration(seconds: 2)) {
+        // 还没到断流线，再观察一轮（恢复了 position 会清计数）。
+        _scheduleFailureRecheck(reason, delay: const Duration(seconds: 3));
       }
     });
   }
 
-  /// 真正执行自动换线：受冷却与次数上限约束，逐条试完后重签一次。
+  /// 真正执行自动换线：逐条试完一轮后重新签名再来一轮，
+  /// 两轮都失败才报错（另有总次数安全上限防死循环）。
   /// 手动锁定时只有调用方判定「彻底断流」才会走到这里，
   /// 锁定转移到新线路，防止切过去又连环自动切。
   void _autoAdvance(String reason) {
     if (_failureGuarded) return;
-    if (_autoSwitchCount >= _maxAutoSwitches) {
+    final cap = _urls.length * 2 + 2 < 8 ? 8 : _urls.length * 2 + 2;
+    if (_autoSwitchCount >= cap) {
       setState(() {
         _loading = false;
         _error = '$reason，自动换线已达上限，请手动选线或重试';
@@ -461,6 +547,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         now.difference(lastSwitch) < _autoSwitchCooldown &&
         _hasFrames) {
       // 冷却内不切：挂复查，冷却后若仍无进度再切，恢复则作罢。
+      // 连接中无画面不冷却，坏线路快速逐条试过去。
       _scheduleFailureRecheck(
         reason,
         delay: _autoSwitchCooldown - now.difference(lastSwitch),
@@ -471,12 +558,22 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     _lastAutoSwitchAt = now;
     _failureTimer?.cancel();
     final generation = _generation;
-    if (_urlIndex + 1 < _urls.length) {
-      unawaited(_openUrl(_urlIndex + 1, generation));
+    // 下一条优先选没被标记无画面的线路。
+    var next = _urlIndex + 1;
+    while (next < _urls.length && _noPictureUrls.contains(_urls[next].url)) {
+      next++;
+    }
+    if (next >= _urls.length) {
+      // 只剩无画面线路没试过时也试（总比直接报错强）。
+      next = _urlIndex + 1;
+    }
+    if (next < _urls.length) {
+      unawaited(_openUrl(next, generation));
       return;
     }
     if (!_resigned && _detail != null && _qualities.isNotEmpty) {
-      // 地址可能过期（斗鱼约 5 分钟）：重签一次再逐条试。
+      // 整批失败：地址可能过期（斗鱼约 5 分钟），重签再来一轮。
+      // 有 4 分钟预签好的新鲜批就直接用，不再等请求。
       _resigned = true;
       unawaited(_resignUrls(generation));
       return;
@@ -490,6 +587,19 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   Future<void> _resignUrls(int generation) async {
     final detail = _detail;
     if (detail == null) return;
+    final fresh = _freshUrls;
+    final freshAt = _freshSignedAt;
+    _freshUrls = null;
+    _freshSignedAt = null;
+    if (fresh != null &&
+        freshAt != null &&
+        fresh.isNotEmpty &&
+        DateTime.now().difference(freshAt) < _qualityCacheMaxAge) {
+      _urls = _deprioritizeNoPicture(fresh);
+      _urlsSignedAt = freshAt;
+      await _openUrl(0, generation);
+      return;
+    }
     setState(() {
       _loading = true;
       _loadingText = '线路失效，正在重新取流…';
@@ -507,7 +617,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         });
         return;
       }
-      _urls = urls;
+      _urls = _deprioritizeNoPicture(urls);
+      _urlsSignedAt = DateTime.now();
+      _qualityCache[_qualityIndex] = (urls, _urlsSignedAt);
       await _openUrl(0, generation);
     } catch (e) {
       if (!mounted || generation != _generation) return;
@@ -518,30 +630,118 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
   }
 
-  /// 看门狗：连接 30 秒无画面（手动锁定 45 秒）、播放中 25 秒无进度
-  /// （手动锁定 35 秒）才换线。位置只要还在推进就永不触发。
+  /// 连接满 4 分钟预签下一批地址（借鉴 Focus Live）：断流换线
+  /// 时直接用新鲜批，省一次取流等待。斗鱼中继内部自己预签，
+  /// 这里跳过；预签失败静默，断流时现签兜底。
+  void _maybePreSign() {
+    if (_usingRelay || _preSigning || _freshUrls != null) return;
+    if (!_hasFrames || _detail == null || _qualities.isEmpty) return;
+    if (DateTime.now().difference(_urlsSignedAt) < _preSignAfter) return;
+    final lastAttempt = _lastPreSignAttempt;
+    if (lastAttempt != null &&
+        DateTime.now().difference(lastAttempt) <
+            const Duration(seconds: 30)) {
+      return; // 预签失败 30 秒后再试，不每秒打接口。
+    }
+    _preSigning = true;
+    _lastPreSignAttempt = DateTime.now();
+    final qualityIndex = _qualityIndex;
+    unawaited(() async {
+      try {
+        final urls = await widget.site.playUrls(
+          _detail!,
+          _qualities[qualityIndex],
+        );
+        if (mounted && urls.isNotEmpty && qualityIndex == _qualityIndex) {
+          _freshUrls = urls;
+          _freshSignedAt = DateTime.now();
+        }
+      } catch (_) {
+        // 静默：30 秒后看门狗再试（_freshUrls 仍为空）。
+      } finally {
+        _preSigning = false;
+      }
+    }());
+  }
+
+  /// 打开画质/线路菜单时后台预取相邻档地址（上一档/下一档，
+  /// 最可能的切换目标；只取相邻档防斗鱼一档多请求打爆接口），
+  /// 用户点选画质时直接开流。失败静默，点选时现取。
+  void _prefetchQualities() {
+    final detail = _detail;
+    if (detail == null || _prefetchingQualities || _qualities.length < 2) {
+      return;
+    }
+    _prefetchingQualities = true;
+    unawaited(() async {
+      try {
+        for (final i in [_qualityIndex - 1, _qualityIndex + 1]) {
+          if (!mounted) return;
+          if (i < 0 || i >= _qualities.length) continue;
+          final cached = _qualityCache[i];
+          if (cached != null &&
+              DateTime.now().difference(cached.$2) < _qualityCacheMaxAge) {
+            continue;
+          }
+          try {
+            final urls = await widget.site.playUrls(detail, _qualities[i]);
+            if (urls.isNotEmpty) {
+              _qualityCache[i] = (urls, DateTime.now());
+            }
+          } catch (_) {
+            // 单档预取失败不影响其他档。
+          }
+        }
+      } finally {
+        _prefetchingQualities = false;
+      }
+    }());
+  }
+
+  /// 看门狗（每秒）：连接 12 秒无画面、7 秒有进度无画面（疑似
+  /// HEVC 线路，标记后置）、播放停摆 8 秒、卡缓冲 12 秒换线；
+  /// 手动锁定整体放宽。位置只要还在推进就永不触发。
   void _tick() {
-    if (++_tickCount % 15 == 0) _minuteTick.value++;
+    if (++_tickCount % 30 == 0) _minuteTick.value++;
     if (_failureGuarded) return;
+    _maybePreSign();
     final now = DateTime.now();
-    if (_loading && !_hasFrames) {
-      // 位置在推进（哪怕视频参数还没报）说明流活着，不算连接超时。
-      if (now.difference(_lastProgress) < const Duration(seconds: 10) &&
-          _lastPosition > Duration.zero) {
+    final noProgress = now.difference(_lastProgress);
+    if (!_hasFrames) {
+      final attemptElapsed = now.difference(_attemptStarted);
+      final progressing =
+          _lastPosition > Duration.zero &&
+          noProgress < const Duration(seconds: 3);
+      if (progressing) {
+        // 有声音/进度却不出画面：等满无画面阈值判定该线路无画面。
+        final timeout =
+            _manualLineLock ? _manualNoPictureTimeout : _noPictureTimeout;
+        if (attemptElapsed > timeout) {
+          if (_urlIndex < _urls.length) {
+            _noPictureUrls.add(_urls[_urlIndex].url);
+          }
+          // 全部线路都无画面（纯音频房）就别再轮换，留着听声音。
+          if (_urls.every((u) => _noPictureUrls.contains(u.url))) return;
+          _autoAdvance('线路无画面');
+        }
         return;
       }
       final timeout =
           _manualLineLock ? _manualConnectTimeout : _connectTimeout;
-      if (now.difference(_attemptStarted) > timeout) {
+      if (attemptElapsed > timeout) {
         _autoAdvance('线路连接超时');
       }
       return;
     }
-    if (_playing || _buffering) {
+    if (_playing && !_buffering) {
       final timeout = _manualLineLock ? _manualStallTimeout : _stallTimeout;
-      if (now.difference(_lastProgress) > timeout) {
-        _autoAdvance('直播停摆');
-      }
+      if (noProgress > timeout) _autoAdvance('直播停摆');
+    } else {
+      // 卡缓冲或播放器自停：放宽到缓冲阈值再换。
+      final timeout = _manualLineLock
+          ? _manualBufferingStallTimeout
+          : _bufferingStallTimeout;
+      if (noProgress > timeout) _autoAdvance('直播停摆');
     }
   }
 
@@ -652,6 +852,8 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   /// 横屏（高度小）也能完整看到全部 6 条线路（网格 6 列 + 滚动兜底）。
   Future<void> _pickQualityOrLine() async {
     if (_qualities.isEmpty && _urls.isEmpty) return;
+    // 打开菜单即后台预取各档地址，点选画质时直接开流少等一轮。
+    _prefetchQualities();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
