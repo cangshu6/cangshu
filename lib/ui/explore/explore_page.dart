@@ -437,6 +437,23 @@ class ExplorePageState extends State<ExplorePage> {
       _paged = _swipes(form);
       if (!_paged) _resetScroll(explore, deferred: false);
       if (source == null) {
+        // 空状态照漫画页那种：大图标+标题+说明+按钮居中，文案按
+        // 子软件 scope 分开（scopeKey: comic/anime/shortdrama，
+        // 无 scopeKey 即影视）。scoped 分頁以本 scope 的源清单
+        // 是否为空判定「还没导入」，不看全域有没有别的子软件的源；
+        // 清单非空但当前源不可用（全被停用等）才出「暂无可用」。
+        final scopeLabel = switch (widget.scopeKey) {
+          'comic' => '漫画',
+          'anime' => '动漫',
+          'shortdrama' => '短剧',
+          _ => '影视',
+        };
+        // 只有模块 scope 分頁（comic/anime/shortdrama）按本 scope
+        // 清单判定；影视库（maccms）等其他 scoped 分頁沿用旧判定。
+        final noScopedSources =
+            const {'comic', 'anime', 'shortdrama'}.contains(widget.scopeKey)
+            ? (widget.sourceScope?.isEmpty ?? SourceSite.values.isEmpty)
+            : SourceSite.values.isEmpty;
         return Scaffold(
           body: SafeArea(
             bottom: false,
@@ -444,23 +461,18 @@ class ExplorePageState extends State<ExplorePage> {
               children: [
                 if (!television) const PageHeader(title: '发现'),
                 Expanded(
-                  child: SourceSite.values.isEmpty
+                  child: noScopedSources
                       ? StatusView(
-                          title: widget.scopeKey == 'comic'
-                                  ? '还没有漫画源'
-                                  : '还没有影视源',
-                          message: widget.scopeKey == 'comic'
-                                  ? '在「我的 › 模块」里导入漫画模块后，这里就能看漫画了。'
-                                  : '在「我的 › 模块」里导入影视模块后，这里就能看影视了。',
+                          title: '还没有$scopeLabel源',
+                          message:
+                              '在「我的 › 模块」里导入$scopeLabel模块后，这里就能看$scopeLabel了。',
                           icon: Icons.extension_off_rounded,
-                          action: widget.scopeKey == 'comic'
-                                  ? '导入漫画源'
-                                  : '导入影视源',
+                          action: '导入$scopeLabel源',
                           onAction: () => openPage<void>(
                             context,
                             (_) => ModulesPage(
                               store: widget.store,
-                              comicOnly: widget.scopeKey == 'comic',
+                              scope: widget.scopeKey,
                             ),
                           ),
                         )
@@ -473,7 +485,7 @@ class ExplorePageState extends State<ExplorePage> {
                             context,
                             (_) => ModulesPage(
                               store: widget.store,
-                              comicOnly: widget.scopeKey == 'comic',
+                              scope: widget.scopeKey,
                             ),
                           ),
                         ),
