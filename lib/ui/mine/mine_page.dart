@@ -26,8 +26,14 @@ class MinePage extends StatelessWidget {
     required this.entryFocus,
     required this.onExitUp,
     this.onBackToLobby,
+    this.moduleScope = 'video',
   });
   final LocalStore store;
+
+  /// 仓鼠：当前子软件 scope（video/anime/shortdrama）。
+  /// 「模块」与「设置 › 代理」按它隔离，只列/只导入本子软件的源；
+  /// 下载/登录与验证仍是全局共享（按 source id，不分 scope）。
+  final String moduleScope;
   final DownloadOverview downloads;
   final DownloadConverter converter;
   final MergeQueue merges;
@@ -59,11 +65,15 @@ class MinePage extends StatelessWidget {
     ),
   );
 
-  void _openModules(BuildContext context) =>
-      openPage<void>(context, (_) => ModulesPage(store: store));
+  void _openModules(BuildContext context) => openPage<void>(
+    context,
+    (_) => ModulesPage(store: store, scope: moduleScope),
+  );
 
-  void _openSettings(BuildContext context) =>
-      openPage<void>(context, (_) => SettingsPage(store: store));
+  void _openSettings(BuildContext context) => openPage<void>(
+    context,
+    (_) => SettingsPage(store: store, scope: moduleScope),
+  );
 
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
