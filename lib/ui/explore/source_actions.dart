@@ -82,26 +82,36 @@ Future<void> pickSource(
     onTogglePin: store.togglePinnedSource,
     // Scoped panels (MacCMS tab) don't reorder: the order is global
     // and a scoped drag would shove the scoped sources to the front
-    // of the explore list.
-    onReorder: scoped
+    // of the explore list. Module-scope panels (comic/anime/
+    // shortdrama) do reorder: each scope has its own order key,
+    // so dragging here only rewrites that sub-app's order.
+    onReorder:
+        scoped &&
+            !const {'comic', 'anime', 'shortdrama'}.contains(scopeKey)
         ? null
         : (orderedIds) async {
-            final seen = orderedIds.toSet();
-            final merged = [
-              ...orderedIds,
-              for (final site in SourceSite.allValues)
-                if (!seen.contains(site.id)) site.id,
-            ];
             try {
-              await store.setSourceOrder(merged);
+              if (scoped) {
+                await store.setSourceOrder(orderedIds, scope: scopeKey);
+              } else {
+                final seen = orderedIds.toSet();
+                final merged = [
+                  ...orderedIds,
+                  for (final site in SourceSite.allValues)
+                    if (!seen.contains(site.id)) site.id,
+                ];
+                await store.setSourceOrder(merged);
+              }
             } catch (_) {}
           },
     action: (
       label: '管理站源',
       icon: Icons.tune_rounded,
+      // 仓鼠：导入/管理入口带当前子软件 scope，只进本边
+      // （scopeKey 非模块 scope 时 ModulesPage 内回退影视）。
       onPressed: () => openPage<void>(
         anchor,
-        (_) => ModulesPage(store: store, comicOnly: scopeKey == 'comic'),
+        (_) => ModulesPage(store: store, scope: scopeKey),
       ),
     ),
   );

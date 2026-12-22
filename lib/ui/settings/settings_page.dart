@@ -33,12 +33,22 @@ void openSyncAccount(BuildContext context, LocalStore store) =>
             ),
     );
 
-Future<void> openProxySettings(BuildContext context, LocalStore store) =>
-    openPage<void>(context, (_) => _ProxySettingsPage(store: store));
+/// 打开代理设置页。[scope] 为当前子软件 scope
+/// （video/comic/anime/shortdrama），代理列表按它隔离；
+/// 不传沿用影视（video）旧行为。
+Future<void> openProxySettings(
+  BuildContext context,
+  LocalStore store, {
+  String? scope,
+}) => openPage<void>(
+  context,
+  (_) => _ProxySettingsPage(store: store, scope: scope),
+);
 
 class _ProxySettingsPage extends StatefulWidget {
-  const _ProxySettingsPage({required this.store});
+  const _ProxySettingsPage({required this.store, this.scope});
   final LocalStore store;
+  final String? scope;
 
   @override
   State<_ProxySettingsPage> createState() => _ProxySettingsPageState();
@@ -73,6 +83,7 @@ class _ProxySettingsPageState extends State<_ProxySettingsPage> {
           store: widget.store,
           editor: _editor!,
           open: (title, body) => _openFullPage(context, title, body),
+          scope: widget.scope,
         ),
       ],
     ),
@@ -94,11 +105,28 @@ class SettingsPage extends StatefulWidget {
     required this.store,
     this.initialGroup = SettingsGroup.appearance,
     this.comic = false,
+    this.scope,
   });
   final LocalStore store;
   // 当前子软件上下文：true=仓鼠漫画，false=仓鼠影视。
   final bool comic;
+
+  /// 仓鼠：子软件 scope（video/comic/anime/shortdrama）。
+  /// 非空且合法时优先于 [comic]：代理列表按该 scope 隔离；
+  /// 分组可见性只有漫画隐藏播放/弹幕，动漫/短剧与影视一致。
+  /// 为空或不合法时回退旧 [comic] 语义。
+  final String? scope;
   final SettingsGroup initialGroup;
+
+  /// 当前子软件 scope（代理隔离用）。
+  String get effectiveScope {
+    final scope = this.scope;
+    if (scope != null &&
+        const {'video', 'comic', 'anime', 'shortdrama'}.contains(scope)) {
+      return scope;
+    }
+    return comic ? 'comic' : 'video';
+  }
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -176,7 +204,8 @@ class _SettingsPageState extends State<SettingsPage> {
     store: widget.store,
     editor: _editor!,
     open: _open,
-    comic: widget.comic,
+    comic: widget.effectiveScope == 'comic',
+    scope: widget.effectiveScope,
   );
 
   void _open(String title, WidgetBuilder body) {
@@ -262,7 +291,7 @@ class _SettingsPageState extends State<SettingsPage> {
           GroupCard(
             children: [
               for (final group in SettingsGroup.values)
-                if (group.visibleIn(comic: widget.comic))
+                if (group.visibleIn(comic: widget.effectiveScope == 'comic'))
                   SettingsTile(
                     icon: group.icon,
                     title: group.label,
@@ -387,7 +416,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<Widget> _groupItems(bool television) => [
     for (final group in SettingsGroup.values)
-      if (group.visibleIn(comic: widget.comic))
+      if (group.visibleIn(comic: widget.effectiveScope == 'comic'))
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: SettingsGroupItem(

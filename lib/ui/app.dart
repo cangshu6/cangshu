@@ -22,6 +22,7 @@ import 'comic/comic_app.dart';
 import 'music/music_app.dart';
 import 'live_stream/live_app.dart';
 import 'radio/radio_app.dart';
+import 'tv/tv_app.dart';
 import 'novel/novel_app.dart';
 import 'lobby/lobby_page.dart';
 import 'shell/app_shell.dart';
@@ -497,6 +498,33 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           onOpenRadio: () => _navigator.currentState?.push(
             MaterialPageRoute<void>(
               builder: (_) => const RadioAppPage(),
+            ),
+          ),
+          onOpenTv: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(builder: (_) => const TvAppPage()),
+          ),
+          onOpenAnime: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => DeviceRegistrationGate(
+                store: store,
+                child: AppShell(
+                  store: store,
+                  moduleScope: 'anime',
+                  onBackToLobby: () => _navigator.currentState?.pop(),
+                ),
+              ),
+            ),
+          ),
+          onOpenShortDrama: () => _navigator.currentState?.push(
+            MaterialPageRoute<void>(
+              builder: (_) => DeviceRegistrationGate(
+                store: store,
+                child: AppShell(
+                  store: store,
+                  moduleScope: 'shortdrama',
+                  onBackToLobby: () => _navigator.currentState?.pop(),
+                ),
+              ),
             ),
           ),
         ),

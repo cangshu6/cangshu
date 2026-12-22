@@ -42,7 +42,12 @@ part 'modules_cards.dart';
 part 'modules_dialogs.dart';
 
 class ModulesPage extends StatefulWidget {
-  const ModulesPage({super.key, required this.store, this.comicOnly = false});
+  const ModulesPage({
+    super.key,
+    required this.store,
+    this.comicOnly = false,
+    this.scope,
+  });
   final LocalStore store;
 
   /// 仓鼠漫画版模块页：true 只列漫画源，false（影视版）排除
@@ -50,6 +55,12 @@ class ModulesPage extends StatefulWidget {
   /// 在漫画版导入非漫画源会装上但不在此列表显示（去影视版看），
   /// 反之亦然。
   final bool comicOnly;
+
+  /// 仓鼠：子软件 scope（video/comic/anime/shortdrama）。
+  /// 非空且合法时优先于 [comicOnly]：只列/只导入到该 scope
+  /// （modules/<scope>/ 物理分开），排序也写该 scope 自己的键。
+  /// 为空或不合法时回退到 [comicOnly] 的旧语义。
+  final String? scope;
 
   @override
   State<ModulesPage> createState() => _ModulesPageState();
@@ -139,7 +150,30 @@ const _tabLabels = ['已安装', '手动'];
 
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
-  String get _scope => widget.comicOnly ? 'comic' : 'video';
+  /// 当前子软件 scope：[ModulesPage.scope] 非空且合法时优先，
+  /// 否则按旧 [ModulesPage.comicOnly] 推断（comic/video）。
+  String get _scope {
+    final scope = widget.scope;
+    if (scope != null &&
+        const {'video', 'comic', 'anime', 'shortdrama'}.contains(scope)) {
+      return scope;
+    }
+    return widget.comicOnly ? 'comic' : 'video';
+  }
+
+  /// 页标题：动漫/短剧显示动漫源/短剧源，影视/漫画沿用「模块」。
+  String get _title => switch (_scope) {
+    'anime' => '动漫源',
+    'shortdrama' => '短剧源',
+    _ => '模块',
+  };
+
+  /// 空列表文案：动漫/短剧点明导入只进本子软件，互不串台。
+  String get _emptyInstalledNote => switch (_scope) {
+    'anime' => '还没有安装动漫源。可以在「手动」里导入源地址或选择本地文件安装，导入的源只存在动漫这边。',
+    'shortdrama' => '还没有安装短剧源。可以在「手动」里导入源地址或选择本地文件安装，导入的源只存在短剧这边。',
+    _ => '还没有安装模块。站源以模块的形式提供，可以在「手动」里导入源地址或选择本地文件安装。',
+  };
   late final _tabs = TabController(length: _tabLabels.length, vsync: this)
     ..addListener(_tabChanged);
   List<SourceModule>? _modules;
@@ -831,7 +865,7 @@ class _ModulesPageState extends State<ModulesPage>
     });
   }
 
-  /// 已安裝 tab 頂部篩選列：chips（跟搜尋框一齊過濾）＋批量管理入口。
+  /// 已安裝 tab 頂部篩選列：分类 chips 整行（测速/批量管理在页签行）。
   Widget _filterBar(List<SourceModule> modules, Set<String> updateIds) {
     int count(_ModuleFilter filter) => modules
         .where(
@@ -846,6 +880,7 @@ class _ModulesPageState extends State<ModulesPage>
       selected: _effectiveFilter == filter,
       onTap: () => setState(() => _filter = filter),
     );
+    // 测速/批量管理已上移到页签行（手动后面），分类 chips 独占整行完整显示。
     return HorizontalScrollArrows(
       builder: (context, controller) => SingleChildScrollView(
         controller: controller,
@@ -928,11 +963,11 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
     final ids = [for (final module in modules) module.id];
     ids.insert(to, ids.removeAt(from));
-    // 仓鼠：排序按子软件分开存，只写本边顺序。
+    // 仓鼠：排序按子软件分开存，只写本边（scope）顺序。
     setState(() => _moving = ids);
     await saveSetting(
       context,
-      () => _store.setSourceOrder(ids, comic: widget.comicOnly),
+      () => _store.setSourceOrder(ids, scope: _scope),
     );
     if (mounted) setState(() => _moving = null);
   }
@@ -1024,7 +1059,13 @@ class _ModulesPageState extends State<ModulesPage>
             for (final module in loaded)
               if (module.scope == _scope) module,
           ],
-          _moving ?? [for (final site in SourceSite.allValues) site.id],
+          // 仓鼠：先按本 scope 自己的排序，未排过的按全域次序兜底
+          // （影视 scope 的排序键即旧 sourceOrder，行为不变）。
+          _moving ??
+              [
+                ..._store.sourceOrderForScope(_scope),
+                for (final site in SourceSite.allValues) site.id,
+              ],
         ),
         showAdultContent: _showAdult,
       ),
@@ -1110,13 +1151,7 @@ class _ModulesPageState extends State<ModulesPage>
       if (visible == null && _error == null)
         const _Loading()
       else if (visible != null && visible.isEmpty && modules!.isEmpty)
-        _Note(
-          zh(
-            hidesAdult
-                ? '没有符合的模块'
-                : '还没有安装模块。站源以模块的形式提供，可以在「手动」里导入源地址或选择本地文件安装。',
-          ),
-        )
+        _Note(zh(hidesAdult ? '没有符合的模块' : _emptyInstalledNote))
       else if (visible != null && visible.isEmpty)
         _Note(zh('没有符合的模块'))
       else if (visible != null)
@@ -1338,12 +1373,18 @@ class _ModulesPageState extends State<ModulesPage>
 
   Widget _manualTab() {
     final enabled = _canInstall;
+    // 仓鼠：动漫/短剧导入入口点明只进本子软件，不串台。
+    final scopeSuffix = switch (_scope) {
+      'anime' => '，只导入到动漫',
+      'shortdrama' => '，只导入到短剧',
+      _ => '',
+    };
     return _list([
       GroupCard(
         children: [
           SettingsTile(
             title: '选择本地文件',
-            subtitle: '可多选多个模块 zip 批量安装',
+            subtitle: '可多选多个模块 zip 批量安装$scopeSuffix',
             enabled: enabled,
             onTap: enabled ? _installFile : null,
           ),
@@ -1353,7 +1394,7 @@ class _ModulesPageState extends State<ModulesPage>
         children: [
           SettingsTile(
             title: '导入源地址',
-            subtitle: '粘贴模块 zip 地址，可多行批量导入',
+            subtitle: '粘贴模块 zip 地址，可多行批量导入$scopeSuffix',
             enabled: enabled,
             onTap: enabled ? _installAddress : null,
           ),
@@ -1366,6 +1407,8 @@ class _ModulesPageState extends State<ModulesPage>
   // 供已安装页的更新提示使用）。
   Widget? _refreshButton() => null;
 
+  /// 测速＋批量管理（原在已安装分类行，hao 要求上移到页签行、
+  /// 放在「手动」后面同一行；只在已安装页签显示）。
   Widget _speedBatchButtons() {
     final hasModules =
         _modules?.any((module) => module.scope == _scope) ?? false;
@@ -1507,7 +1550,7 @@ class _ModulesPageState extends State<ModulesPage>
             child: Padding(
               padding: const EdgeInsets.only(left: 8),
               child: Text(
-                zh('模块'),
+                zh(_title),
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
@@ -1621,7 +1664,7 @@ class _ModulesPageState extends State<ModulesPage>
         ? _television()
         : Scaffold(
             appBar: AppBar(
-              title: Text(zh('模块')),
+              title: Text(zh(_title)),
               actions: [
                 IconButton(
                   icon: _checkingHealth
