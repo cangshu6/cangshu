@@ -9,6 +9,7 @@ import 'diary_service.dart';
 import 'download_preferences.dart';
 import 'follow_state.dart';
 import 'hongguo_series.dart';
+import 'javbus.dart';
 import 'local_files.dart';
 import 'local_snapshot.dart';
 import 'models.dart';
@@ -923,6 +924,11 @@ class LocalStore extends ChangeNotifier {
   DateTime? verifiedAt(String source) => _authTime(source, 'verified');
   DateTime? loginSavedAt(String source) => _authTime(source, 'loginSaved');
 
+  /// 該站源曾登記 WebView 橋接（撞挑戰驗證）的時間；重啟後
+  /// restore 據此當 browserFetch 處理，唔再跌返直連撞牆。
+  DateTime? bridgeNeededAt(String source) =>
+      _authTime(source, 'bridgeNeeded');
+
   Future<void> _markAuthStatus(String source, String kind) {
     final all = {
       for (final entry in _authStatusAt.entries) entry.key: {...entry.value},
@@ -935,6 +941,9 @@ class LocalStore extends ChangeNotifier {
       _markAuthStatus(source, 'verified');
   Future<void> markLoginSaved(String source) =>
       _markAuthStatus(source, 'loginSaved');
+
+  Future<void> markBridgeNeeded(String source) =>
+      _markAuthStatus(source, 'bridgeNeeded');
 
   /// 清除 Cookie / 登出時清走該站源嘅本機登入/驗證時間。
   Future<void> clearAuthStatus(String source) {
@@ -1302,6 +1311,17 @@ class LocalStore extends ChangeNotifier {
     final value = _settings['themeMode'];
     return _themeModes.contains(value) ? value as String : 'system';
   }
+
+  /// 底部欄收納：各可收納 tab 係咪出現喺底部欄（預設出現），
+  /// 收納後改由「我的」頁入口行進入。存 settings 跟同步走。
+  bool get tabBarMaccms => _flag('tabBarMaccms', true);
+  bool get tabBarLive => _flag('tabBarLive', true);
+  bool get tabBarFollow => _flag('tabBarFollow', true);
+  bool get tabBarTmdb => _flag('tabBarTmdb', true);
+  bool get tabBarJavbus => _flag('tabBarJavbus', true);
+
+  Future<void> setTabBarShown(StowableTab tab, bool shown) =>
+      _setting(stowSettingKey(tab), shown);
 
   String get chineseScript {
     final value = _settings['chineseScript'];
@@ -2712,6 +2732,37 @@ class LocalStore extends ChangeNotifier {
 
   /// 全部安裝來源記錄（同步引擎解析可同步源集合用）。
   Map<String, String> get moduleOrigins => Map.unmodifiable(_moduleOrigins);
+
+  /// 成人旗標快照：安裝時記錄，之後卸載模組，綠色模式仍判斷
+  /// 到佢的記錄（下載/歷史等）。存 settings，裝置本地。
+  Map<String, bool> get _adultSnapshots => switch (_settings['adultSnapshots']) {
+    final Map raw => {
+      for (final entry in raw.entries)
+        if (entry.key is String && entry.value is bool)
+          entry.key as String: entry.value as bool,
+    },
+    _ => const {},
+  };
+
+  Future<void> recordAdultSnapshot(String id, bool adult) {
+    if (id.isEmpty || _adultSnapshots[id] == adult) return Future.value();
+    return _setting('adultSnapshots', {..._adultSnapshots, id: adult});
+  }
+
+  /// 綠色模式（showAdultContent 關）下該站源的記錄可唔可以
+  /// 顯示：成人源（連未申報 livePublic 的直播源）隱藏；源已
+  /// 卸載判斷唔到時用安裝時成人快照；再判斷唔到用
+  /// [unknownVisible]。綠色模式關閉時一律可見。
+  bool recordSourceVisible(String source, {bool unknownVisible = true}) {
+    if (showAdultContent) return true;
+    if (SourceSite.isKnown(source)) {
+      final site = SourceSite.byId(source);
+      return !(site.adult || (site.live && !site.livePublic));
+    }
+    final snapshot = _adultSnapshots[source];
+    if (snapshot != null) return !snapshot;
+    return unknownVisible;
+  }
 
   /// 模組清單變化時由引擎呼叫：以 payload JSON 做 diff，
   /// 有變才 touch（payload 存書記檔，下次 diff 用）。
