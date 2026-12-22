@@ -3,9 +3,12 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../live_stream/live_dlna.dart';
+import '../../picture_in_picture.dart';
 import '../../tv/tv_epg.dart';
 import '../../tv/tv_models.dart';
 import '../../tv/tv_store.dart';
@@ -20,6 +23,9 @@ import '../../zh_script.dart';
 /// 「直播源导入」：M3U/TXT 地址与文件导入、多源保存/切换/删除。
 /// 零内置源，数据存 tv/ 物理分开；播放 media_kit（HLS/FLV）。
 /// 仓鼠图标只作标识不可点；首页系统返回回大厅，导入页先回首页。
+/// 播放器照参考截图：左上画中画、右上比例图标（单独出比例菜单）+
+/// … 菜单（投屏/播放信息/字幕/音轨/画中画/播放设置/静音/
+/// 软件解码优先/片名标识）、右下横屏全屏；设置存 tv/store.json 记住。
 class TvAppPage extends StatefulWidget {
   const TvAppPage({super.key});
 
@@ -50,6 +56,15 @@ class _TvAppPageState extends State<TvAppPage> {
   Timer? _minuteTimer;
   IconData? _tapIcon;
   Timer? _tapIconTimer;
+
+  // 播放器设置（从 TvStore 读、改完落盘记住）。
+  var _aspect = 'adapt';
+  var _muted = false;
+  var _softwareDecode = false;
+  var _showNameTag = true;
+  var _fullscreen = false;
+  DlnaDevice? _castDevice;
+  final _pip = PictureInPicture.instance;
 
   var _searching = false;
   var _query = '';
@@ -97,11 +112,16 @@ class _TvAppPageState extends State<TvAppPage> {
           if (mounted && _error != null) setState(() => _error = null);
         }
       }),
+      _player.stream.tracks.listen((_) {
+        if (mounted) setState(() {});
+      }),
       _player.stream.error.listen((_) => _onPlayerTrouble()),
       _player.stream.completed.listen((completed) {
         if (completed) _onPlayerTrouble();
       }),
     ]);
+    _pip.addListener(_onPipChanged);
+    _pip.onAction = _onPipAction;
     // 当前节目随时间推进，每分钟刷新一次频道卡。
     _minuteTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted && _current != null) setState(() {});
@@ -116,7 +136,14 @@ class _TvAppPageState extends State<TvAppPage> {
       return;
     }
     store.addListener(_onStoreChanged);
-    setState(() => _store = store);
+    setState(() {
+      _store = store;
+      _aspect = store.playerAspect;
+      _muted = store.playerMuted;
+      _softwareDecode = store.playerSoftwareDecode;
+      _showNameTag = store.playerShowNameTag;
+    });
+    unawaited(_player.setVolume(_muted ? 0 : 100));
     // 进电视接着上次的台播（没有就播第一个台），并后台拉节目单。
     final channel = store.lastChannel ?? store.channels.firstOrNull;
     if (channel != null) _play(channel);
@@ -138,6 +165,17 @@ class _TvAppPageState extends State<TvAppPage> {
     _searchController.dispose();
     _channelScroll.dispose();
     _groupScroll.dispose();
+    _pip.removeListener(_onPipChanged);
+    if (_pip.onAction == _onPipAction) _pip.onAction = null;
+    _pip.clear();
+    if (_fullscreen) {
+      unawaited(
+        SystemChrome.setPreferredOrientations([
+          DeviceOrientation.portraitUp,
+        ]),
+      );
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     _store?.removeListener(_onStoreChanged);
     _store?.dispose();
     unawaited(_player.dispose());
@@ -155,6 +193,13 @@ class _TvAppPageState extends State<TvAppPage> {
       _error = null;
     });
     _store?.rememberChannel(channel);
+    final castDevice = _castDevice;
+    if (castDevice != null) {
+      unawaited(
+        LiveDlna.cast(castDevice, url: channel.url, title: channel.name)
+            .catchError((Object _) {}),
+      );
+    }
     unawaited(_open(channel));
     _scrollToCurrent();
   }
@@ -167,6 +212,7 @@ class _TvAppPageState extends State<TvAppPage> {
         _error = null;
       });
     }
+    await _applyDecoder();
     await _applyUserAgent(channel.headers);
     if (!mounted || _current?.key != channel.key) return;
     try {
@@ -223,6 +269,639 @@ class _TvAppPageState extends State<TvAppPage> {
         });
       }
     });
+  }
+
+
+  // ---------------------------------------------------- 播放器功能
+
+  static const _aspectOptions = <(String, String)>[
+    ('adapt', '适应屏幕'),
+    ('crop', '裁剪全屏'),
+    ('stretch', '拉伸全屏'),
+    ('4:3', '4:3'),
+    ('5:4', '5:4'),
+    ('16:9', '16:9'),
+    ('21:9', '21:9'),
+    ('2.39:1', '2.39:1'),
+  ];
+
+  String get _aspectLabel => _aspectOptions
+      .firstWhere((o) => o.$1 == _aspect, orElse: () => _aspectOptions.first)
+      .$2;
+
+  /// 比例模式 → Video 的 fit + aspectRatio：
+  /// 适应=完整显示留黑边，裁剪=铺满裁掉溢出，拉伸=变形铺满，
+  /// 固定比例=把画面显示比例强制成该比例（完整显示）。
+  (BoxFit, double?) get _videoFit => switch (_aspect) {
+    'crop' => (BoxFit.cover, null),
+    'stretch' => (BoxFit.fill, null),
+    '4:3' => (BoxFit.contain, 4 / 3),
+    '5:4' => (BoxFit.contain, 5 / 4),
+    '16:9' => (BoxFit.contain, 16 / 9),
+    '21:9' => (BoxFit.contain, 21 / 9),
+    '2.39:1' => (BoxFit.contain, 2.39),
+    _ => (BoxFit.contain, null),
+  };
+
+  double get _videoRatio {
+    final params = _player.state.videoParams;
+    final w = params.dw ?? params.w ?? 0;
+    final h = params.dh ?? params.h ?? 0;
+    return (w > 0 && h > 0) ? w / h : 16 / 9;
+  }
+
+  void _savePrefs() {
+    final store = _store;
+    if (store == null) return;
+    store
+      ..playerAspect = _aspect
+      ..playerMuted = _muted
+      ..playerSoftwareDecode = _softwareDecode
+      ..playerShowNameTag = _showNameTag
+      ..savePlayerPrefs();
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(zh(text)), duration: const Duration(seconds: 2)),
+      );
+  }
+
+  /// 软件解码优先：mpv hwdec=no；关掉恢复 auto-safe 硬解优先。
+  /// 开流前设置，切换时重开当前流立即生效。
+  Future<void> _applyDecoder() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty(
+        'hwdec',
+        _softwareDecode ? 'no' : 'auto-safe',
+        waitForInitialization: true,
+      );
+      await platform.setProperty('hwdec-codecs', 'all');
+    } catch (_) {}
+  }
+
+  void _setAspect(String value) {
+    setState(() => _aspect = value);
+    _savePrefs();
+  }
+
+  void _setMuted(bool value) {
+    setState(() => _muted = value);
+    _savePrefs();
+    unawaited(_player.setVolume(value ? 0 : 100));
+  }
+
+  void _setSoftwareDecode(bool value) {
+    setState(() => _softwareDecode = value);
+    _savePrefs();
+    final channel = _current;
+    if (channel != null) {
+      _toast(value ? '已切软件解码，正在重新起播' : '已切硬件解码，正在重新起播');
+      unawaited(_open(channel));
+    }
+  }
+
+  void _setShowNameTag(bool value) {
+    setState(() => _showNameTag = value);
+    _savePrefs();
+  }
+
+  Future<void> _setFullscreen(bool value) async {
+    setState(() => _fullscreen = value);
+    if (value) {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.immersiveSticky,
+      );
+    } else {
+      await SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
+  void _onPipChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onPipAction(String action) {
+    switch (action) {
+      case 'play':
+        if (!_player.state.playing) _togglePlay();
+      case 'pause':
+        if (_player.state.playing) _togglePlay();
+      case 'toggle':
+        _togglePlay();
+    }
+  }
+
+  /// 画中画：走全 app 已有的原生 PiP 通道（MainActivity 已支持，
+  /// AndroidManifest 已声明 supportsPictureInPicture），
+  /// 进小窗后 build 只渲染画面（见 build 顶部）。
+  Future<void> _enterPip() async {
+    if (_current == null) {
+      _toast('先选一个频道再开画中画');
+      return;
+    }
+    if (!_pip.available) {
+      _toast('这台设备不支持画中画');
+      return;
+    }
+    _pip.update(
+      aspectRatio: _videoRatio,
+      playing: _playing,
+      hasPrevious: false,
+      hasNext: false,
+      autoEnter: false,
+      iosPlayer: _player,
+    );
+    await _pip.enter(_videoRatio);
+    if (mounted && !_pip.shown) _toast('画中画没开起来，再试一次');
+  }
+
+  /// 深色半透明圆角浮层（照截图菜单样式），白字列表。
+  Future<void> _showPlayerMenu(Widget Function(StateSetter) builder) {
+    return showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.25),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setMenuState) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 36),
+          child: Container(
+            constraints: BoxConstraints(
+              maxWidth: 340,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.82,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFF14202E).withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: builder(setMenuState),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _menuItem(
+    String label, {
+    String? subtitle,
+    bool selected = false,
+    VoidCallback? onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    zh(label),
+                    style: const TextStyle(color: Colors.white, fontSize: 16),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      zh(subtitle),
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.6),
+                        fontSize: 12.5,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (selected)
+              const Icon(Icons.check_rounded, color: Colors.white, size: 22),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _menuSwitch(
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 5),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              zh(label),
+              style: const TextStyle(color: Colors.white, fontSize: 16),
+            ),
+          ),
+          Switch(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+
+  /// 右上 … 菜单（第一张截图）。
+  void _showMoreMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _menuItem(
+              '投屏到电视',
+              subtitle: _castDevice == null
+                  ? null
+                  : '正在投屏到 ${_castDevice!.name}',
+              onTap: () {
+                Navigator.of(context).pop();
+                _showCastMenu();
+              },
+            ),
+            _menuItem(
+              '播放信息',
+              onTap: () {
+                Navigator.of(context).pop();
+                unawaited(_showPlayInfo());
+              },
+            ),
+            _menuItem(
+              '字幕',
+              subtitle: _realSubtitleTracks.isEmpty ? '无字幕轨道' : null,
+              onTap: () {
+                Navigator.of(context).pop();
+                _showSubtitleMenu();
+              },
+            ),
+            _menuItem(
+              '音轨',
+              subtitle: _realAudioTracks.length <= 1 ? '单音轨' : null,
+              onTap: () {
+                Navigator.of(context).pop();
+                _showAudioMenu();
+              },
+            ),
+            _menuItem(
+              '画中画',
+              onTap: () {
+                Navigator.of(context).pop();
+                unawaited(_enterPip());
+              },
+            ),
+            _menuItem(
+              '播放设置',
+              onTap: () {
+                Navigator.of(context).pop();
+                _showSettingsMenu();
+              },
+            ),
+            _menuSwitch('静音', _muted, (value) {
+              _setMuted(value);
+              setMenuState(() {});
+            }),
+            _menuSwitch('软件解码优先', _softwareDecode, (value) {
+              Navigator.of(context).pop();
+              _setSoftwareDecode(value);
+            }),
+            _menuSwitch('片名标识', _showNameTag, (value) {
+              _setShowNameTag(value);
+              setMenuState(() {});
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 左边比例图标菜单（第二张截图，与 … 菜单分开两个入口）。
+  void _showAspectMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final option in _aspectOptions)
+              _menuItem(
+                option.$2,
+                selected: option.$1 == _aspect,
+                onTap: () {
+                  _setAspect(option.$1);
+                  Navigator.of(context).pop();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 播放设置：上述设置的集合弹层。
+  void _showSettingsMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _menuItem(
+              '画面比例',
+              subtitle: _aspectLabel,
+              onTap: () {
+                Navigator.of(context).pop();
+                _showAspectMenu();
+              },
+            ),
+            _menuSwitch('静音', _muted, (value) {
+              _setMuted(value);
+              setMenuState(() {});
+            }),
+            _menuSwitch('软件解码优先', _softwareDecode, (value) {
+              Navigator.of(context).pop();
+              _setSoftwareDecode(value);
+            }),
+            _menuSwitch('片名标识', _showNameTag, (value) {
+              _setShowNameTag(value);
+              setMenuState(() {});
+            }),
+            _menuItem(
+              '投屏到电视',
+              subtitle: _castDevice?.name,
+              onTap: () {
+                Navigator.of(context).pop();
+                _showCastMenu();
+              },
+            ),
+            _menuItem(
+              '画中画',
+              onTap: () {
+                Navigator.of(context).pop();
+                unawaited(_enterPip());
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // media_kit 轨道列表最前带 auto/no 两个伪轨道，剔除后才是真轨道。
+  List<AudioTrack> get _realAudioTracks {
+    final seen = <String>{};
+    return [
+      for (final track in _player.state.tracks.audio)
+        if (track.id != 'auto' && track.id != 'no' && seen.add(track.id))
+          track,
+    ];
+  }
+
+  List<SubtitleTrack> get _realSubtitleTracks {
+    final seen = <String>{};
+    return [
+      for (final track in _player.state.tracks.subtitle)
+        if (track.id != 'auto' && track.id != 'no' && seen.add(track.id))
+          track,
+    ];
+  }
+
+  String _trackLabel(String? title, String? language, String fallback) {
+    if (title != null && title.trim().isNotEmpty) return title.trim();
+    if (language != null && language.trim().isNotEmpty) {
+      return language.trim();
+    }
+    return fallback;
+  }
+
+  void _showSubtitleMenu() {
+    final tracks = _realSubtitleTracks;
+    final currentId = _player.state.track.subtitle.id;
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (tracks.isEmpty)
+              _menuItem('无字幕轨道', subtitle: '这个频道没有带字幕'),
+            if (tracks.isNotEmpty) ...[
+              _menuItem(
+                '关闭字幕',
+                selected: currentId == 'no',
+                onTap: () {
+                  unawaited(_player.setSubtitleTrack(SubtitleTrack.no()));
+                  Navigator.of(context).pop();
+                },
+              ),
+              for (var i = 0; i < tracks.length; i++)
+                _menuItem(
+                  _trackLabel(
+                    tracks[i].title,
+                    tracks[i].language,
+                    '字幕 ${i + 1}',
+                  ),
+                  selected: tracks[i].id == currentId,
+                  onTap: () {
+                    unawaited(_player.setSubtitleTrack(tracks[i]));
+                    Navigator.of(context).pop();
+                  },
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showAudioMenu() {
+    final tracks = _realAudioTracks;
+    var currentId = _player.state.track.audio.id;
+    if (currentId == 'auto' && tracks.isNotEmpty) {
+      currentId = tracks
+          .firstWhere((t) => t.isDefault == true, orElse: () => tracks.first)
+          .id;
+    }
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (tracks.isEmpty)
+              _menuItem('单音轨', subtitle: '这个频道只有一个音轨'),
+            for (var i = 0; i < tracks.length; i++)
+              _menuItem(
+                _trackLabel(tracks[i].title, tracks[i].language, '音轨 ${i + 1}'),
+                subtitle: tracks.length == 1 ? '单音轨' : null,
+                selected: tracks[i].id == currentId,
+                onTap: () {
+                  unawaited(_player.setAudioTrack(tracks[i]));
+                  Navigator.of(context).pop();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 播放信息：真实读播放器状态与 mpv 属性，读不到的写未知。
+  Future<void> _showPlayInfo() async {
+    final channel = _current;
+    final params = _player.state.videoParams;
+    final w = params.dw ?? params.w ?? 0;
+    final h = params.dh ?? params.h ?? 0;
+    final props = <String, String>{};
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      for (final name in [
+        'hwdec-current',
+        'video-codec',
+        'audio-codec',
+        'container-fps',
+        'video-bitrate',
+        'audio-bitrate',
+        'cache-speed',
+      ]) {
+        try {
+          props[name] = await platform.getProperty(name);
+        } catch (_) {}
+      }
+    }
+    if (!mounted) return;
+    String bitrate(String? raw) {
+      final value = double.tryParse(raw ?? '') ?? 0;
+      if (value <= 0) return '未知';
+      return value >= 1000000
+          ? '${(value / 1000000).toStringAsFixed(2)} Mbps'
+          : '${(value / 1000).round()} kbps';
+    }
+
+    final speed = double.tryParse(props['cache-speed'] ?? '') ?? 0;
+    final host = channel == null
+        ? '未知'
+        : (Uri.tryParse(channel.url)?.host ?? '未知');
+    final rows = <(String, String)>[
+      ('频道', channel?.name ?? '未选择频道'),
+      ('分类', channel?.group ?? '未知'),
+      ('直播源', _store?.activeSource?.name ?? '未知'),
+      ('流地址域名', host.isEmpty ? '未知' : host),
+      ('分辨率', (w > 0 && h > 0) ? '$w × $h' : '未知'),
+      (
+        '帧率',
+        (double.tryParse(props['container-fps'] ?? '') ?? 0) > 0
+            ? '${double.parse(props['container-fps']!).toStringAsFixed(0)} fps'
+            : '未知',
+      ),
+      ('视频编码', props['video-codec']?.isNotEmpty == true
+          ? props['video-codec']!
+          : '未知'),
+      ('音频编码', props['audio-codec']?.isNotEmpty == true
+          ? props['audio-codec']!
+          : '未知'),
+      ('视频码率', bitrate(props['video-bitrate'])),
+      ('音频码率', bitrate(props['audio-bitrate'])),
+      (
+        '下载速度',
+        speed > 0 ? '${(speed / 1024).round()} KB/s' : '未知',
+      ),
+      (
+        '解码方式',
+        _softwareDecode
+            ? '软件解码'
+            : '硬件解码${(props['hwdec-current'] ?? '').isNotEmpty && props['hwdec-current'] != 'no' ? '（${props['hwdec-current']}）' : ''}',
+      ),
+      ('画面比例', _aspectLabel),
+      ('状态', _error != null ? '播放失败' : (_playing ? '播放中' : '已暂停')),
+      ('声音', _muted ? '静音' : '正常'),
+      if (_castDevice != null) ('投屏', _castDevice!.name),
+    ];
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                zh('播放信息'),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final row in rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 86,
+                        child: Text(
+                          zh(row.$1),
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.6),
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          zh(row.$2),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 投屏到电视：复用仓鼠直播的 DLNA（SSDP 搜设备 + SOAP 推送）。
+  /// 流带自定义请求头时电视直连可能被 CDN 拒，弹层里明说。
+  void _showCastMenu() {
+    final channel = _current;
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => _TvCastSheet(
+          castUrl: channel?.url,
+          title: channel?.name ?? '仓鼠电视',
+          hasHeaders: channel?.headers.isNotEmpty ?? false,
+          currentDevice: _castDevice,
+          onCasted: (device) => setState(() => _castDevice = device),
+          onStopped: () => setState(() => _castDevice = null),
+        ),
+      ),
+    );
   }
 
   void _togglePlay() {
@@ -333,6 +1012,25 @@ class _TvAppPageState extends State<TvAppPage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     _ensureCache();
+    // 画中画小窗里只显示画面，不带频道列表。
+    if (_pip.shown) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        body: _playerArea(fullscreen: true, pip: true),
+      );
+    }
+    if (_fullscreen) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) unawaited(_setFullscreen(false));
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: _playerArea(fullscreen: true),
+        ),
+      );
+    }
     return PopScope(
       canPop: _tab == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -538,74 +1236,200 @@ class _TvAppPageState extends State<TvAppPage> {
     );
   }
 
-  Widget _playerArea() {
-    return AspectRatio(
-      aspectRatio: 16 / 9,
-      child: ColoredBox(
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Video(
-              controller: _videoController,
-              controls: NoVideoControls,
-              fill: Colors.black,
-              fit: BoxFit.contain,
-              pauseUponEnteringBackgroundMode: false,
-            ),
+  Widget _playerIcon(
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed,
+  ) {
+    return IconButton(
+      tooltip: zh(tooltip),
+      icon: Icon(icon, color: Colors.white, size: 26),
+      style: IconButton.styleFrom(
+        backgroundColor: Colors.black.withValues(alpha: 0.35),
+      ),
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _playerArea({bool fullscreen = false, bool pip = false}) {
+    final (fit, ratio) = _videoFit;
+    final area = ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Video(
+            controller: _videoController,
+            controls: NoVideoControls,
+            fill: Colors.black,
+            fit: fit,
+            aspectRatio: ratio,
+            pauseUponEnteringBackgroundMode: false,
+          ),
+          if (!pip)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: _togglePlay,
             ),
-            if (_buffering && _error == null)
-              const Center(
-                child: CircularProgressIndicator(color: Colors.white),
+          if (_buffering && _error == null)
+            const Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            ),
+          if (_tapIcon != null && !pip)
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(_tapIcon, size: 40, color: Colors.white),
               ),
-            if (_tapIcon != null)
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(_tapIcon, size: 40, color: Colors.white),
+            ),
+          if (_error != null && !pip)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.signal_wifi_off_rounded,
+                      size: 40,
+                      color: Colors.white70,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      zh(_error!),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton(
+                      onPressed: () {
+                        final channel = _current;
+                        if (channel != null) _play(channel);
+                      },
+                      child: Text(zh('重试')),
+                    ),
+                  ],
                 ),
               ),
-            if (_error != null)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.signal_wifi_off_rounded,
-                        size: 40,
-                        color: Colors.white70,
+            ),
+          // 片名标识：播放器上显示当前台名（… 菜单里可关）。
+          if (_showNameTag && _current != null && !pip)
+            Positioned(
+              top: 10,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    _current!.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (!pip) ...[
+            // 左上画中画；右上比例图标（单独入口）+ … 菜单；右下全屏。
+            Positioned(
+              top: 6,
+              left: 6,
+              child: _playerIcon(
+                Icons.picture_in_picture_alt_rounded,
+                '画中画',
+                () => unawaited(_enterPip()),
+              ),
+            ),
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _playerIcon(
+                    Icons.aspect_ratio_rounded,
+                    '画面比例',
+                    _showAspectMenu,
+                  ),
+                  const SizedBox(width: 6),
+                  _playerIcon(
+                    Icons.more_horiz_rounded,
+                    '播放器菜单',
+                    _showMoreMenu,
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              bottom: 6,
+              left: 6,
+              child: _playerIcon(
+                _playing
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                _playing ? '暂停' : '播放',
+                _togglePlay,
+              ),
+            ),
+            Positioned(
+              bottom: 6,
+              right: 6,
+              child: _playerIcon(
+                fullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                fullscreen ? '退出全屏' : '横屏全屏',
+                () => unawaited(_setFullscreen(!fullscreen)),
+              ),
+            ),
+            if (_castDevice != null)
+              Positioned(
+                bottom: 14,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      zh('正在投屏到 ${_castDevice!.name}'),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
                       ),
-                      const SizedBox(height: 10),
-                      Text(
-                        zh(_error!),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white70),
-                      ),
-                      const SizedBox(height: 14),
-                      FilledButton(
-                        onPressed: () {
-                          final channel = _current;
-                          if (channel != null) _play(channel);
-                        },
-                        child: Text(zh('重试')),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
           ],
-        ),
+        ],
       ),
     );
+    return fullscreen
+        ? SizedBox.expand(child: area)
+        : AspectRatio(aspectRatio: 16 / 9, child: area);
   }
 
   Widget _currentCard(TvStore store) {
@@ -1225,6 +2049,230 @@ void _toast(BuildContext context, String text) {
 /// 搜索框实时过滤、双列卡片网格（选中灰底 + 右下对勾），
 /// 点卡片切源并关闭。齿轮切到弹层内的源管理（刷新/删除/去导入），
 /// 左上返回箭头回选源，不留死按钮。
+
+/// 电视投屏弹层：复用仓鼠直播 DLNA 搜设备/推送/结束。
+class _TvCastSheet extends StatefulWidget {
+  const _TvCastSheet({
+    required this.castUrl,
+    required this.title,
+    required this.hasHeaders,
+    required this.currentDevice,
+    required this.onCasted,
+    required this.onStopped,
+  });
+
+  final String? castUrl;
+  final String title;
+  final bool hasHeaders;
+  final DlnaDevice? currentDevice;
+  final ValueChanged<DlnaDevice> onCasted;
+  final VoidCallback onStopped;
+
+  @override
+  State<_TvCastSheet> createState() => _TvCastSheetState();
+}
+
+class _TvCastSheetState extends State<_TvCastSheet> {
+  var _searching = false;
+  var _searched = false;
+  List<DlnaDevice> _devices = const [];
+  DlnaDevice? _casting;
+  DlnaDevice? _busy;
+  String? _message;
+  var _messageIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _casting = widget.currentDevice;
+    if (widget.castUrl != null && _casting == null) {
+      unawaited(_search());
+    }
+  }
+
+  Future<void> _search() async {
+    setState(() {
+      _searching = true;
+      _message = null;
+    });
+    final devices = await LiveDlna.discover();
+    if (!mounted) return;
+    setState(() {
+      _searching = false;
+      _searched = true;
+      _devices = devices;
+    });
+  }
+
+  Future<void> _cast(DlnaDevice device) async {
+    final url = widget.castUrl;
+    if (url == null || _busy != null) return;
+    setState(() {
+      _busy = device;
+      _message = null;
+    });
+    try {
+      await LiveDlna.cast(device, url: url, title: widget.title);
+      if (!mounted) return;
+      setState(() {
+        _casting = device;
+        _message = '已投放到 ${device.name}，换台会自动跟过去';
+        _messageIsError = false;
+      });
+      widget.onCasted(device);
+    } on DlnaException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _message = e.message;
+        _messageIsError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
+  Future<void> _stop() async {
+    final device = _casting;
+    if (device == null || _busy != null) return;
+    setState(() => _busy = device);
+    try {
+      await LiveDlna.stop(device);
+      if (!mounted) return;
+      setState(() {
+        _casting = null;
+        _message = '已结束投屏';
+        _messageIsError = false;
+      });
+      widget.onStopped();
+    } on DlnaException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _message = e.message;
+        _messageIsError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              zh('投屏到电视'),
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (widget.castUrl == null)
+              Text(
+                zh('先选一个正在播的频道再投屏'),
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              )
+            else if (_casting != null) ...[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.cast_connected_rounded),
+                title: Text(zh('正在投屏到 ${_casting!.name}')),
+                subtitle: Text(zh(widget.title)),
+                trailing: _busy != null
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: _stop,
+                        child: Text(zh('结束投屏')),
+                      ),
+              ),
+            ] else ...[
+              if (_searching)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 18),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      SizedBox(width: 12),
+                      Text(zh('正在搜索电视…')),
+                    ],
+                  ),
+                ),
+              if (!_searching && _searched && _devices.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Text(
+                    zh('没搜到电视，确认电视和手机在同一个 Wi-Fi，'
+                        '且电视开了 DLNA/投屏功能'),
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              for (final device in _devices)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.tv_rounded),
+                  title: Text(device.name),
+                  subtitle: Text(device.controlUrl.host),
+                  trailing: _busy == device
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : null,
+                  onTap: _busy == null ? () => _cast(device) : null,
+                ),
+              const SizedBox(height: 6),
+              OutlinedButton.icon(
+                onPressed: _searching ? null : _search,
+                icon: const Icon(Icons.refresh_rounded),
+                label: Text(zh('重新搜索')),
+              ),
+              if (widget.hasHeaders)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    zh('这个频道带自定义请求头，电视直连可能被拒，'
+                        '投过去黑屏就换个频道试'),
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+            ],
+            if (_message != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  zh(_message!),
+                  style: TextStyle(
+                    color: _messageIsError ? scheme.error : scheme.primary,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TvSourceSheet extends StatefulWidget {
   const _TvSourceSheet({
     required this.store,
