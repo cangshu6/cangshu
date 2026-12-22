@@ -1312,6 +1312,17 @@ class LocalStore extends ChangeNotifier {
     return _themeModes.contains(value) ? value as String : 'system';
   }
 
+  /// 主題風格：'classic' 原版 / 'neon' 霓虹（預設）。
+  String get themeStyle {
+    final value = _settings['themeStyle'];
+    return value == 'classic' || value == 'neon' ? value as String : 'neon';
+  }
+
+  Future<void> setThemeStyle(String value) =>
+      value == 'classic' || value == 'neon'
+      ? _setting('themeStyle', value)
+      : Future.value();
+
   /// 底部欄收納：各可收納 tab 係咪出現喺底部欄（預設出現），
   /// 收納後改由「我的」頁入口行進入。存 settings 跟同步走。
   bool get tabBarMaccms => _flag('tabBarMaccms', true);
@@ -2732,6 +2743,11 @@ class LocalStore extends ChangeNotifier {
 
   /// 全部安裝來源記錄（同步引擎解析可同步源集合用）。
   Map<String, String> get moduleOrigins => Map.unmodifiable(_moduleOrigins);
+
+  /// 已同步的模組 payload 記錄（同步引擎對賬用：已同步但本機
+  /// 未裝到的模組照留 payload，唔出墓碑刪其他裝置嗰份）。
+  Map<String, String> get syncedModulePayloads =>
+      Map.unmodifiable(_syncMeta.modulePayloads);
 
   /// 成人旗標快照：安裝時記錄，之後卸載模組，綠色模式仍判斷
   /// 到佢的記錄（下載/歷史等）。存 settings，裝置本地。
