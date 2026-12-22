@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../live_stream/live_dlna.dart';
 import '../../picture_in_picture.dart';
@@ -25,7 +26,10 @@ import '../../zh_script.dart';
 /// 仓鼠图标只作标识不可点；首页系统返回回大厅，导入页先回首页。
 /// 播放器照参考截图：左上画中画、右上比例图标（单独出比例菜单）+
 /// … 菜单（投屏/播放信息/字幕/音轨/画中画/播放设置/静音/
-/// 软件解码优先/片名标识）、右下横屏全屏；设置存 tv/store.json 记住。
+/// 软件解码优先/片名标识）、右下横屏全屏；播放设置里还有内核
+/// （mpv / Media3 ExoPlayer 真切换）、屏显（标题/网速/时间/
+/// 迷你进度条多选）、片名标识（常显/关闭/左上/右上/左下）三组，
+/// 设置存 tv/store.json 记住。
 class TvAppPage extends StatefulWidget {
   const TvAppPage({super.key});
 
@@ -61,7 +65,23 @@ class _TvAppPageState extends State<TvAppPage> {
   var _aspect = 'adapt';
   var _muted = false;
   var _softwareDecode = false;
-  var _showNameTag = true;
+  var _kernel = 'mpv'; // mpv = media_kit；exo = Media3 ExoPlayer
+  var _osdTitle = false;
+  var _osdSpeed = true;
+  var _osdTime = true;
+  var _osdProgress = false;
+  var _nameTagMode = 'always';
+
+  bool get _isExo => _kernel == 'exo';
+
+  // ExoPlayer 内核（video_player，Android 底层 Media3）：
+  // 切到 exo 时才建，换台重建，离开/切回 mpv 释放。
+  VideoPlayerController? _exo;
+  var _exoGeneration = 0;
+
+  // 屏显网速/时间每秒刷新。
+  Timer? _osdTimer;
+  var _speedText = '0 KB/s';
   var _fullscreen = false;
   DlnaDevice? _castDevice;
   final _pip = PictureInPicture.instance;
@@ -90,7 +110,7 @@ class _TvAppPageState extends State<TvAppPage> {
     _videoController = VideoController(_player);
     _subscriptions.addAll([
       _player.stream.playing.listen((value) {
-        if (!mounted) return;
+        if (!mounted || _isExo) return;
         setState(() {
           _playing = value;
           if (value) {
@@ -101,7 +121,7 @@ class _TvAppPageState extends State<TvAppPage> {
         });
       }),
       _player.stream.buffering.listen((value) {
-        if (!mounted) return;
+        if (!mounted || _isExo) return;
         setState(() => _buffering = value);
       }),
       _player.stream.videoParams.listen((params) {
@@ -115,9 +135,11 @@ class _TvAppPageState extends State<TvAppPage> {
       _player.stream.tracks.listen((_) {
         if (mounted) setState(() {});
       }),
-      _player.stream.error.listen((_) => _onPlayerTrouble()),
+      _player.stream.error.listen((_) {
+        if (!_isExo) _onPlayerTrouble();
+      }),
       _player.stream.completed.listen((completed) {
-        if (completed) _onPlayerTrouble();
+        if (completed && !_isExo) _onPlayerTrouble();
       }),
     ]);
     _pip.addListener(_onPipChanged);
@@ -141,8 +163,14 @@ class _TvAppPageState extends State<TvAppPage> {
       _aspect = store.playerAspect;
       _muted = store.playerMuted;
       _softwareDecode = store.playerSoftwareDecode;
-      _showNameTag = store.playerShowNameTag;
+      _kernel = store.playerKernel;
+      _osdTitle = store.playerOsdTitle;
+      _osdSpeed = store.playerOsdSpeed;
+      _osdTime = store.playerOsdTime;
+      _osdProgress = store.playerOsdProgress;
+      _nameTagMode = store.playerNameTagMode;
     });
+    _restartOsdTimer();
     unawaited(_player.setVolume(_muted ? 0 : 100));
     // 进电视接着上次的台播（没有就播第一个台），并后台拉节目单。
     final channel = store.lastChannel ?? store.channels.firstOrNull;
@@ -158,6 +186,7 @@ class _TvAppPageState extends State<TvAppPage> {
   void dispose() {
     _errorTimer?.cancel();
     _minuteTimer?.cancel();
+    _osdTimer?.cancel();
     _tapIconTimer?.cancel();
     for (final sub in _subscriptions) {
       sub.cancel();
@@ -178,6 +207,10 @@ class _TvAppPageState extends State<TvAppPage> {
     }
     _store?.removeListener(_onStoreChanged);
     _store?.dispose();
+    _exoGeneration++;
+    final exo = _exo;
+    _exo = null;
+    if (exo != null) unawaited(exo.dispose());
     unawaited(_player.dispose());
     super.dispose();
   }
@@ -212,6 +245,10 @@ class _TvAppPageState extends State<TvAppPage> {
         _error = null;
       });
     }
+    if (_isExo) {
+      await _openExo(channel);
+      return;
+    }
     await _applyDecoder();
     await _applyUserAgent(channel.headers);
     if (!mounted || _current?.key != channel.key) return;
@@ -225,6 +262,145 @@ class _TvAppPageState extends State<TvAppPage> {
     } catch (_) {
       _onPlayerTrouble();
     }
+  }
+
+  /// Media3/ExoPlayer 内核开流：video_player（项目已有依赖，
+  /// Android 实现即 Media3 ExoPlayer），带频道自定义请求头。
+  /// ExoPlayer 不支持 FLV，遇到直接明说切回 mpv，不假装能播。
+  Future<void> _openExo(TvChannel channel) async {
+    final generation = ++_exoGeneration;
+    final old = _exo;
+    _exo = null;
+    if (old != null) unawaited(old.dispose());
+    final lower = channel.url.toLowerCase();
+    if (lower.contains('.flv')) {
+      if (mounted && _current?.key == channel.key) {
+        setState(() {
+          _buffering = false;
+          _error = 'Media3 内核不支持 FLV 流，在播放设置里切回 mpv 内核';
+        });
+      }
+      return;
+    }
+    final controller = VideoPlayerController.networkUrl(
+      Uri.parse(channel.url),
+      httpHeaders: channel.headers,
+      formatHint: lower.contains('.m3u8')
+          ? VideoFormat.hls
+          : lower.contains('.mpd')
+          ? VideoFormat.dash
+          : null,
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
+    );
+    _exo = controller;
+    controller.addListener(() => _onExoChanged(controller, generation));
+    try {
+      await controller.initialize();
+      if (!mounted ||
+          generation != _exoGeneration ||
+          _current?.key != channel.key) {
+        return;
+      }
+      await controller.setVolume(_muted ? 0 : 1);
+      if (!_userPaused) await controller.play();
+      if (mounted) setState(() {});
+    } catch (_) {
+      if (generation == _exoGeneration) _onPlayerTrouble();
+    }
+  }
+
+  void _onExoChanged(VideoPlayerController controller, int generation) {
+    if (!mounted || generation != _exoGeneration || !_isExo) return;
+    final value = controller.value;
+    final playing = value.isPlaying;
+    if (value.isInitialized && value.size.width > 0) _hasFrames = true;
+    if (playing != _playing ||
+        value.isBuffering != _buffering ||
+        _error != null && playing) {
+      setState(() {
+        _playing = playing;
+        _buffering = value.isBuffering && !playing;
+        if (playing) {
+          _error = null;
+          _autoRetries = 0;
+        }
+      });
+    }
+    if (value.hasError) _onPlayerTrouble();
+  }
+
+  /// 停播（无源/删源）：两个内核都停。
+  void _stopPlayback() {
+    _exoGeneration++;
+    final exo = _exo;
+    _exo = null;
+    if (exo != null) unawaited(exo.dispose());
+    unawaited(_player.stop());
+    if (mounted) {
+      setState(() {
+        _playing = false;
+        _buffering = false;
+      });
+    }
+  }
+
+  /// 切内核：停掉另一个内核，当前台用新内核重开，记住选择。
+  void _setKernel(String kernel) {
+    if (kernel == _kernel) return;
+    setState(() => _kernel = kernel);
+    _savePrefs();
+    _errorTimer?.cancel();
+    if (_isExo) {
+      unawaited(_player.stop());
+    } else {
+      _exoGeneration++;
+      final exo = _exo;
+      _exo = null;
+      if (exo != null) unawaited(exo.dispose());
+    }
+    _toast(kernel == 'exo' ? '已切 Media3 / ExoPlayer 内核' : '已切 mpv 内核');
+    final channel = _current;
+    if (channel != null) {
+      _autoRetries = 0;
+      unawaited(_open(channel));
+    }
+  }
+
+  /// 屏显刷新：网速（mpv cache-speed 真实值；ExoPlayer 无速度
+  /// 接口，播放中显示「网速 --」不编造）+ 时钟，每秒一次。
+  void _restartOsdTimer() {
+    _osdTimer?.cancel();
+    if (!_osdSpeed && !_osdTime && !_osdProgress) return;
+    _osdTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      unawaited(_refreshOsd());
+    });
+    unawaited(_refreshOsd());
+  }
+
+  Future<void> _refreshOsd() async {
+    var bytesPerSecond = 0.0;
+    if (!_isExo) {
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        try {
+          bytesPerSecond =
+              double.tryParse(await platform.getProperty('cache-speed')) ?? 0;
+        } catch (_) {}
+      }
+    }
+    if (!mounted) return;
+    final text = _isExo
+        ? (_playing ? '网速 --' : '0 KB/s')
+        : bytesPerSecond >= 1024 * 1024
+        ? '${(bytesPerSecond / 1024 / 1024).toStringAsFixed(2)} MB/s'
+        : '${(bytesPerSecond / 1024).round()} KB/s';
+    setState(() => _speedText = text);
+  }
+
+  String get _clockText {
+    final now = DateTime.now();
+    return '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}';
   }
 
   /// mpv 会用自己的 user-agent 覆盖 http-header-fields 里的 UA，
@@ -304,6 +480,12 @@ class _TvAppPageState extends State<TvAppPage> {
   };
 
   double get _videoRatio {
+    if (_isExo) {
+      final size = _exo?.value.size ?? Size.zero;
+      return (size.width > 0 && size.height > 0)
+          ? size.width / size.height
+          : 16 / 9;
+    }
     final params = _player.state.videoParams;
     final w = params.dw ?? params.w ?? 0;
     final h = params.dh ?? params.h ?? 0;
@@ -317,7 +499,12 @@ class _TvAppPageState extends State<TvAppPage> {
       ..playerAspect = _aspect
       ..playerMuted = _muted
       ..playerSoftwareDecode = _softwareDecode
-      ..playerShowNameTag = _showNameTag
+      ..playerKernel = _kernel
+      ..playerOsdTitle = _osdTitle
+      ..playerOsdSpeed = _osdSpeed
+      ..playerOsdTime = _osdTime
+      ..playerOsdProgress = _osdProgress
+      ..playerNameTagMode = _nameTagMode
       ..savePlayerPrefs();
   }
 
@@ -354,11 +541,17 @@ class _TvAppPageState extends State<TvAppPage> {
     setState(() => _muted = value);
     _savePrefs();
     unawaited(_player.setVolume(value ? 0 : 100));
+    final exo = _exo;
+    if (exo != null) unawaited(exo.setVolume(value ? 0 : 1));
   }
 
   void _setSoftwareDecode(bool value) {
     setState(() => _softwareDecode = value);
     _savePrefs();
+    if (_isExo) {
+      _toast('软件解码优先只对 mpv 内核生效，已记住');
+      return;
+    }
     final channel = _current;
     if (channel != null) {
       _toast(value ? '已切软件解码，正在重新起播' : '已切硬件解码，正在重新起播');
@@ -366,9 +559,33 @@ class _TvAppPageState extends State<TvAppPage> {
     }
   }
 
-  void _setShowNameTag(bool value) {
-    setState(() => _showNameTag = value);
+  void _setNameTagMode(String mode) {
+    setState(() => _nameTagMode = mode);
     _savePrefs();
+  }
+
+  static const _nameTagOptions = <(String, String)>[
+    ('always', '常显'),
+    ('off', '关闭'),
+    ('topLeft', '左上'),
+    ('topRight', '右上'),
+    ('bottomLeft', '左下'),
+  ];
+
+  String get _nameTagLabel => _nameTagOptions
+      .firstWhere((o) => o.$1 == _nameTagMode, orElse: () => _nameTagOptions.first)
+      .$2;
+
+  String get _kernelLabel => _isExo ? 'Media3 / ExoPlayer' : 'mpv';
+
+  String get _osdLabel {
+    final parts = [
+      if (_osdTitle) '标题',
+      if (_osdSpeed) '网速',
+      if (_osdTime) '时间',
+      if (_osdProgress) '迷你进度条',
+    ];
+    return parts.isEmpty ? '全关' : parts.join(' · ');
   }
 
   Future<void> _setFullscreen(bool value) async {
@@ -396,9 +613,9 @@ class _TvAppPageState extends State<TvAppPage> {
   void _onPipAction(String action) {
     switch (action) {
       case 'play':
-        if (!_player.state.playing) _togglePlay();
+        if (!_playing) _togglePlay();
       case 'pause':
-        if (_player.state.playing) _togglePlay();
+        if (_playing) _togglePlay();
       case 'toggle':
         _togglePlay();
     }
@@ -517,6 +734,151 @@ class _TvAppPageState extends State<TvAppPage> {
     );
   }
 
+  /// 复选框菜单行（照截图：左文字、右方框，选中打勾）。
+  Widget _menuCheck(String label, bool checked, ValueChanged<bool> onChanged) {
+    return InkWell(
+      onTap: () => onChanged(!checked),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                zh(label),
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            ),
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  width: 1.6,
+                ),
+                borderRadius: BorderRadius.circular(3),
+              ),
+              child: checked
+                  ? const Icon(Icons.check_rounded, color: Colors.white, size: 17)
+                  : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 带展开箭头的菜单行（截图右侧小菜单：内核/屏显/片名标识 <）。
+  Widget _menuExpand(String label, String value, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                zh(label),
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            ),
+            Text(
+              zh(value),
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.6),
+                fontSize: 13.5,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_left_rounded,
+              color: Colors.white.withValues(alpha: 0.85),
+              size: 22,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 内核二级菜单：mpv / Media3·ExoPlayer 二选一真切换。
+  void _showKernelMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _menuCheck('mpv', !_isExo, (_) {
+              Navigator.of(context).pop();
+              _setKernel('mpv');
+            }),
+            _menuCheck('Media3 / ExoPlayer', _isExo, (_) {
+              Navigator.of(context).pop();
+              _setKernel('exo');
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 屏显二级菜单：标题/网速/时间/迷你进度条多选。
+  void _showOsdMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _menuCheck('标题', _osdTitle, (value) {
+              setState(() => _osdTitle = value);
+              _savePrefs();
+              setMenuState(() {});
+            }),
+            _menuCheck('网速', _osdSpeed, (value) {
+              setState(() => _osdSpeed = value);
+              _savePrefs();
+              _restartOsdTimer();
+              setMenuState(() {});
+            }),
+            _menuCheck('时间', _osdTime, (value) {
+              setState(() => _osdTime = value);
+              _savePrefs();
+              _restartOsdTimer();
+              setMenuState(() {});
+            }),
+            _menuCheck('迷你进度条', _osdProgress, (value) {
+              setState(() => _osdProgress = value);
+              _savePrefs();
+              _restartOsdTimer();
+              setMenuState(() {});
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 片名标识二级菜单：常显/关闭/左上/右上/左下单选。
+  void _showNameTagMenu() {
+    unawaited(
+      _showPlayerMenu(
+        (setMenuState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final option in _nameTagOptions)
+              _menuCheck(option.$2, option.$1 == _nameTagMode, (_) {
+                _setNameTagMode(option.$1);
+                setMenuState(() {});
+              }),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 右上 … 菜单（第一张截图）。
   void _showMoreMenu() {
     unawaited(
@@ -544,7 +906,7 @@ class _TvAppPageState extends State<TvAppPage> {
             ),
             _menuItem(
               '字幕',
-              subtitle: _realSubtitleTracks.isEmpty ? '无字幕轨道' : null,
+              subtitle: _isExo ? 'Media3 内核不可切换' : (_realSubtitleTracks.isEmpty ? '无字幕轨道' : null),
               onTap: () {
                 Navigator.of(context).pop();
                 _showSubtitleMenu();
@@ -552,7 +914,7 @@ class _TvAppPageState extends State<TvAppPage> {
             ),
             _menuItem(
               '音轨',
-              subtitle: _realAudioTracks.length <= 1 ? '单音轨' : null,
+              subtitle: _isExo ? 'Media3 内核不可切换' : (_realAudioTracks.length <= 1 ? '单音轨' : null),
               onTap: () {
                 Navigator.of(context).pop();
                 _showAudioMenu();
@@ -580,9 +942,9 @@ class _TvAppPageState extends State<TvAppPage> {
               Navigator.of(context).pop();
               _setSoftwareDecode(value);
             }),
-            _menuSwitch('片名标识', _showNameTag, (value) {
-              _setShowNameTag(value);
-              setMenuState(() {});
+            _menuExpand('片名标识', _nameTagLabel, () {
+              Navigator.of(context).pop();
+              _showNameTagMenu();
             }),
           ],
         ),
@@ -621,6 +983,18 @@ class _TvAppPageState extends State<TvAppPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _menuExpand('内核', _kernelLabel, () {
+              Navigator.of(context).pop();
+              _showKernelMenu();
+            }),
+            _menuExpand('屏显', _osdLabel, () {
+              Navigator.of(context).pop();
+              _showOsdMenu();
+            }),
+            _menuExpand('片名标识', _nameTagLabel, () {
+              Navigator.of(context).pop();
+              _showNameTagMenu();
+            }),
             _menuItem(
               '画面比例',
               subtitle: _aspectLabel,
@@ -636,10 +1010,6 @@ class _TvAppPageState extends State<TvAppPage> {
             _menuSwitch('软件解码优先', _softwareDecode, (value) {
               Navigator.of(context).pop();
               _setSoftwareDecode(value);
-            }),
-            _menuSwitch('片名标识', _showNameTag, (value) {
-              _setShowNameTag(value);
-              setMenuState(() {});
             }),
             _menuItem(
               '投屏到电视',
@@ -690,6 +1060,10 @@ class _TvAppPageState extends State<TvAppPage> {
   }
 
   void _showSubtitleMenu() {
+    if (_isExo) {
+      _toast('Media3 内核不支持切换字幕，切 mpv 内核可用');
+      return;
+    }
     final tracks = _realSubtitleTracks;
     final currentId = _player.state.track.subtitle.id;
     unawaited(
@@ -730,6 +1104,10 @@ class _TvAppPageState extends State<TvAppPage> {
   }
 
   void _showAudioMenu() {
+    if (_isExo) {
+      _toast('Media3 内核不支持切换音轨，切 mpv 内核可用');
+      return;
+    }
     final tracks = _realAudioTracks;
     var currentId = _player.state.track.audio.id;
     if (currentId == 'auto' && tracks.isNotEmpty) {
@@ -765,8 +1143,13 @@ class _TvAppPageState extends State<TvAppPage> {
   Future<void> _showPlayInfo() async {
     final channel = _current;
     final params = _player.state.videoParams;
-    final w = params.dw ?? params.w ?? 0;
-    final h = params.dh ?? params.h ?? 0;
+    var w = params.dw ?? params.w ?? 0;
+    var h = params.dh ?? params.h ?? 0;
+    if (_isExo) {
+      final size = _exo?.value.size ?? Size.zero;
+      w = size.width.round();
+      h = size.height.round();
+    }
     final props = <String, String>{};
     final platform = _player.platform;
     if (platform is NativePlayer) {
@@ -823,10 +1206,13 @@ class _TvAppPageState extends State<TvAppPage> {
       ),
       (
         '解码方式',
-        _softwareDecode
+        _isExo
+            ? '硬件解码（Media3）'
+            : _softwareDecode
             ? '软件解码'
             : '硬件解码${(props['hwdec-current'] ?? '').isNotEmpty && props['hwdec-current'] != 'no' ? '（${props['hwdec-current']}）' : ''}',
       ),
+      ('播放内核', _kernelLabel),
       ('画面比例', _aspectLabel),
       ('状态', _error != null ? '播放失败' : (_playing ? '播放中' : '已暂停')),
       ('声音', _muted ? '静音' : '正常'),
@@ -907,7 +1293,18 @@ class _TvAppPageState extends State<TvAppPage> {
   void _togglePlay() {
     if (_current == null) return;
     _userPaused = _playing;
-    unawaited(_player.playOrPause());
+    if (_isExo) {
+      final exo = _exo;
+      if (exo == null) {
+        _play(_current!);
+      } else if (exo.value.isPlaying) {
+        unawaited(exo.pause());
+      } else {
+        unawaited(exo.play());
+      }
+    } else {
+      unawaited(_player.playOrPause());
+    }
     setState(() => _tapIcon = _playing ? Icons.pause_rounded : Icons.play_arrow_rounded);
     _tapIconTimer?.cancel();
     _tapIconTimer = Timer(const Duration(milliseconds: 650), () {
@@ -933,7 +1330,7 @@ class _TvAppPageState extends State<TvAppPage> {
         _current = null;
         _group = null;
       });
-      unawaited(_player.stop());
+      _stopPlayback();
     }
   }
 
@@ -955,7 +1352,7 @@ class _TvAppPageState extends State<TvAppPage> {
         _group = null;
         _error = null;
       });
-      unawaited(_player.stop());
+      _stopPlayback();
     }
   }
 
@@ -1251,6 +1648,144 @@ class _TvAppPageState extends State<TvAppPage> {
     );
   }
 
+  /// ExoPlayer 画面：按同一套比例模式 fit（适应/裁剪/拉伸/固定比例）。
+  Widget _exoVideo(BoxFit fit, double? ratio) {
+    final exo = _exo;
+    if (exo == null || !exo.value.isInitialized) {
+      return const ColoredBox(color: Colors.black);
+    }
+    final size = exo.value.size;
+    final videoRatio = ratio ??
+        ((size.width > 0 && size.height > 0)
+            ? size.width / size.height
+            : 16 / 9);
+    return FittedBox(
+      fit: fit,
+      clipBehavior: Clip.hardEdge,
+      child: SizedBox(
+        width: 1600,
+        height: 1600 / videoRatio,
+        child: VideoPlayer(exo),
+      ),
+    );
+  }
+
+  Widget _nameTagChip() {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 240),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        _current!.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _nameTag() {
+    return switch (_nameTagMode) {
+      'topLeft' => Positioned(top: 54, left: 10, child: _nameTagChip()),
+      'topRight' => Positioned(top: 54, right: 10, child: _nameTagChip()),
+      'bottomLeft' =>
+        Positioned(bottom: 54, left: 10, child: _nameTagChip()),
+      _ => Positioned(
+        top: 10,
+        left: 0,
+        right: 0,
+        child: Center(child: _nameTagChip()),
+      ),
+    };
+  }
+
+  List<Widget> _osdWidgets() {
+    final widgets = <Widget>[];
+    if (_osdTitle && _current != null) {
+      widgets.add(
+        Positioned(
+          top: 54,
+          left: 0,
+          right: 0,
+          child: Center(
+            child: Text(
+              _current!.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.92),
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                shadows: const [
+                  Shadow(color: Colors.black87, blurRadius: 6),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_osdSpeed || _osdTime) {
+      widgets.add(
+        Positioned(
+          top: 54,
+          right: 10,
+          child: Text(
+            [
+              if (_osdSpeed) _speedText,
+              if (_osdTime) _clockText,
+            ].join('  '),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.92),
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              shadows: const [Shadow(color: Colors.black87, blurRadius: 6)],
+            ),
+          ),
+        ),
+      );
+    }
+    if (_osdProgress) {
+      double? value;
+      if (_isExo) {
+        final exo = _exo;
+        if (exo != null && exo.value.duration > Duration.zero) {
+          value =
+              exo.value.position.inMilliseconds /
+              exo.value.duration.inMilliseconds;
+        }
+      } else {
+        final duration = _player.state.duration;
+        if (duration > Duration.zero) {
+          value =
+              _player.state.position.inMilliseconds /
+              duration.inMilliseconds;
+        }
+      }
+      widgets.add(
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: LinearProgressIndicator(
+            value: value?.clamp(0.0, 1.0),
+            minHeight: 2.5,
+            backgroundColor: Colors.white.withValues(alpha: 0.25),
+            valueColor: const AlwaysStoppedAnimation(Colors.white),
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+
   Widget _playerArea({bool fullscreen = false, bool pip = false}) {
     final (fit, ratio) = _videoFit;
     final area = ColoredBox(
@@ -1258,14 +1793,17 @@ class _TvAppPageState extends State<TvAppPage> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Video(
-            controller: _videoController,
-            controls: NoVideoControls,
-            fill: Colors.black,
-            fit: fit,
-            aspectRatio: ratio,
-            pauseUponEnteringBackgroundMode: false,
-          ),
+          if (_isExo)
+            _exoVideo(fit, ratio)
+          else
+            Video(
+              controller: _videoController,
+              controls: NoVideoControls,
+              fill: Colors.black,
+              fit: fit,
+              aspectRatio: ratio,
+              pauseUponEnteringBackgroundMode: false,
+            ),
           if (!pip)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -1316,35 +1854,12 @@ class _TvAppPageState extends State<TvAppPage> {
                 ),
               ),
             ),
-          // 片名标识：播放器上显示当前台名（… 菜单里可关）。
-          if (_showNameTag && _current != null && !pip)
-            Positioned(
-              top: 10,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    _current!.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          // 片名标识：常显=顶部居中一直显示；左上/右上/左下=对应角落；
+          // 关闭=不显示。播放设置「片名标识」里选。
+          if (_nameTagMode != 'off' && _current != null && !pip)
+            _nameTag(),
+          // 屏显：标题（左上台名）/ 网速+时间（右上）/ 迷你进度条（底部）。
+          if (!pip) ..._osdWidgets(),
           if (!pip) ...[
             // 左上画中画；右上比例图标（单独入口）+ … 菜单；右下全屏。
             Positioned(
