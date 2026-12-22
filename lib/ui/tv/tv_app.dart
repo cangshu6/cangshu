@@ -57,6 +57,17 @@ class _TvAppPageState extends State<TvAppPage> {
   String? _error;
   var _autoRetries = 0;
   Timer? _errorTimer;
+
+  // 抗断流看门狗（借鉴 Focus Live 阈值）：停摆 8 秒/卡缓冲 12 秒/
+  // 连接 12 秒无画面自动重连同频道，上限 5 次后摆错误卡。
+  // 锁屏状态下照常恢复（锁的只是控制图标，不是播放）。
+  Timer? _watchdog;
+  DateTime _attemptStarted = DateTime.now();
+  DateTime _lastProgress = DateTime.now();
+  Duration _lastPosition = Duration.zero;
+  DateTime? _lastRetryAt;
+  var _playbackStopped = false;
+  var _troublePending = false;
   Timer? _minuteTimer;
   IconData? _tapIcon;
   Timer? _tapIconTimer;
@@ -114,18 +125,26 @@ class _TvAppPageState extends State<TvAppPage> {
     _subscriptions.addAll([
       _player.stream.playing.listen((value) {
         if (!mounted || _isExo) return;
+        if (value) _lastProgress = DateTime.now();
         setState(() {
           _playing = value;
           if (value) {
             _buffering = false;
             _error = null;
-            _autoRetries = 0;
           }
         });
       }),
       _player.stream.buffering.listen((value) {
         if (!mounted || _isExo) return;
+        if (!value && _playing) _lastProgress = DateTime.now();
         setState(() => _buffering = value);
+      }),
+      _player.stream.position.listen((position) {
+        if (_isExo) return;
+        if (position != _lastPosition) {
+          _lastPosition = position;
+          _lastProgress = DateTime.now();
+        }
       }),
       _player.stream.videoParams.listen((params) {
         final w = params.dw ?? params.w ?? 0;
@@ -151,6 +170,7 @@ class _TvAppPageState extends State<TvAppPage> {
     _minuteTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted && _current != null) setState(() {});
     });
+    _watchdog = Timer.periodic(const Duration(seconds: 2), (_) => _tick());
     unawaited(_init());
   }
 
@@ -188,6 +208,7 @@ class _TvAppPageState extends State<TvAppPage> {
   @override
   void dispose() {
     _errorTimer?.cancel();
+    _watchdog?.cancel();
     _minuteTimer?.cancel();
     _osdTimer?.cancel();
     _tapIconTimer?.cancel();
@@ -242,6 +263,11 @@ class _TvAppPageState extends State<TvAppPage> {
 
   Future<void> _open(TvChannel channel) async {
     _hasFrames = false;
+    _playbackStopped = false;
+    _troublePending = false;
+    _attemptStarted = DateTime.now();
+    _lastProgress = DateTime.now();
+    _lastPosition = Duration.zero;
     if (mounted) {
       setState(() {
         _buffering = true;
@@ -317,16 +343,17 @@ class _TvAppPageState extends State<TvAppPage> {
     final value = controller.value;
     final playing = value.isPlaying;
     if (value.isInitialized && value.size.width > 0) _hasFrames = true;
+    if (value.position != _lastPosition) {
+      _lastPosition = value.position;
+      _lastProgress = DateTime.now();
+    }
     if (playing != _playing ||
         value.isBuffering != _buffering ||
         _error != null && playing) {
       setState(() {
         _playing = playing;
         _buffering = value.isBuffering && !playing;
-        if (playing) {
-          _error = null;
-          _autoRetries = 0;
-        }
+        if (playing) _error = null;
       });
     }
     if (value.hasError) _onPlayerTrouble();
@@ -334,6 +361,8 @@ class _TvAppPageState extends State<TvAppPage> {
 
   /// 停播（无源/删源）：两个内核都停。
   void _stopPlayback() {
+    _playbackStopped = true;
+    _errorTimer?.cancel();
     _exoGeneration++;
     final exo = _exo;
     _exo = null;
@@ -430,24 +459,81 @@ class _TvAppPageState extends State<TvAppPage> {
     } catch (_) {}
   }
 
-  /// 播放器报错/断流：有画面时多半是伪错误，先观察；确认没在播
-  /// 就自动重连两次，还不行摆错误卡让用户重试或换台。
+  /// 播放器报错/断流：进度刚推进过的是伪错误，忽略；
+  /// 否则 1 秒确认无恢复就自动重连同频道（借鉴 Focus Live
+  /// EOS 快速换流，电视无备用线路只能重连），上限 5 次后
+  /// 摆错误卡让用户重试或换台。稳定播放 90 秒后重试计数清零，
+  /// 长时间观看偶发断流不耗尽上限；反复秒断则会到限报错。
   void _onPlayerTrouble() {
     final channel = _current;
-    if (!mounted || channel == null || _playing || _userPaused) return;
+    if (!mounted || channel == null || _userPaused || _playbackStopped) {
+      return;
+    }
+    if (_troublePending) return;
+    if (_playing &&
+        DateTime.now().difference(_lastProgress) <
+            const Duration(seconds: 3)) {
+      return;
+    }
+    _troublePending = true;
     _errorTimer?.cancel();
-    _errorTimer = Timer(const Duration(seconds: 5), () {
-      if (!mounted || _current?.key != channel.key || _playing) return;
-      if (_autoRetries < 2) {
-        _autoRetries++;
-        unawaited(_open(channel));
-      } else {
-        setState(() {
-          _buffering = false;
-          _error = '这个频道播不出来，点重试或换个频道';
-        });
+    _errorTimer = Timer(const Duration(seconds: 1), () {
+      _troublePending = false;
+      if (!mounted || _current?.key != channel.key || _userPaused) return;
+      if (DateTime.now().difference(_lastProgress) <
+          const Duration(seconds: 2)) {
+        return; // 已恢复，作罢。
       }
+      _reconnectOrError(channel);
     });
+  }
+
+  void _reconnectOrError(TvChannel channel) {
+    if (_autoRetries < 5) {
+      _autoRetries++;
+      _lastRetryAt = DateTime.now();
+      unawaited(_open(channel));
+    } else {
+      setState(() {
+        _buffering = false;
+        _error = '这个频道播不出来，点重试或换个频道';
+      });
+    }
+  }
+
+  /// 看门狗（每 2 秒）：连接 12 秒无画面、播放停摆 8 秒、
+  /// 卡缓冲 12 秒自动重连。用户暂停/停播/已报错时不介入；
+  /// 锁屏不影响恢复。位置只要还在推进就永不触发。
+  void _tick() {
+    if (!mounted ||
+        _current == null ||
+        _userPaused ||
+        _playbackStopped ||
+        _error != null) {
+      return;
+    }
+    final now = DateTime.now();
+    final noProgress = now.difference(_lastProgress);
+    // 稳定播放一阵后重试计数清零。
+    final lastRetry = _lastRetryAt;
+    if (_autoRetries > 0 &&
+        lastRetry != null &&
+        now.difference(lastRetry) > const Duration(seconds: 90) &&
+        noProgress < const Duration(seconds: 3)) {
+      _autoRetries = 0;
+    }
+    if (!_hasFrames) {
+      if (now.difference(_attemptStarted) > const Duration(seconds: 12) &&
+          noProgress > const Duration(seconds: 8)) {
+        _onPlayerTrouble();
+      }
+      return;
+    }
+    if (_playing && !_buffering) {
+      if (noProgress > const Duration(seconds: 8)) _onPlayerTrouble();
+    } else if (noProgress > const Duration(seconds: 12)) {
+      _onPlayerTrouble();
+    }
   }
 
 
