@@ -34,6 +34,7 @@ class SearchPage extends StatefulWidget {
     required this.source,
     this.query = '',
     this.scoped = false,
+    this.tagSearch = false,
   });
   final LocalStore store;
   final SourceSite source;
@@ -43,6 +44,10 @@ class SearchPage extends StatefulWidget {
   /// 開頁只勾選 [source] 一個站源，唔跟全域持久化選擇；
   /// 會話內改勾選亦唔寫返全域設定，離開即棄。
   final bool scoped;
+
+  /// 標籤搜尋（openAsSearch 項目撳入）：搜尋請求帶 tagSearch
+  /// 標記俾模組，模組可按標籤而非關鍵字匹配。
+  final bool tagSearch;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -196,7 +201,12 @@ class _SearchPageState extends State<SearchPage> {
     _results?.dispose();
     final results = _results = DramaFeed(
       load: (page, _) =>
-          _catalog.search(query, page: page, filters: _filterPicks),
+          _catalog.search(
+            query,
+            page: page,
+            filters: _filterPicks,
+            tagSearch: widget.tagSearch,
+          ),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
     unawaited(_loadSearchFilters());
