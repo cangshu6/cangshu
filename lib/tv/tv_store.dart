@@ -37,12 +37,25 @@ class TvStore extends ChangeNotifier {
   /// 各源上次看的频道 key（sourceId -> TvChannel.key）。
   Map<String, String> lastChannelKeys = {};
 
-  /// 电视播放器设置（画面比例/静音/软件解码优先/片名标识），
+  /// 电视播放器设置（画面比例/静音/软件解码优先/内核/屏显/片名标识），
   /// 跟源数据一起存 tv/store.json，重启记住。
   String playerAspect = 'adapt';
   var playerMuted = false;
   var playerSoftwareDecode = false;
-  var playerShowNameTag = true;
+
+  /// 播放内核：mpv（media_kit）/ exo（Media3 ExoPlayer）。
+  String playerKernel = 'mpv';
+
+  /// 屏显多选：标题/网速/时间/迷你进度条（默认网速+时间，照参考图）。
+  var playerOsdTitle = false;
+  var playerOsdSpeed = true;
+  var playerOsdTime = true;
+  var playerOsdProgress = false;
+
+  /// 片名标识：always 常显 / off 关闭 / topLeft 左上 / topRight 右上 /
+  /// bottomLeft 左下。旧版 showNameTag 开关迁移：关→off，开→always。
+  String playerNameTagMode = 'always';
+  bool get playerShowNameTag => playerNameTagMode != 'off';
 
   Directory? _dir;
   Future<void> _writeChain = Future.value();
@@ -111,7 +124,17 @@ class TvStore extends ChangeNotifier {
             store.playerAspect = '${player['aspect'] ?? 'adapt'}';
             store.playerMuted = player['muted'] == true;
             store.playerSoftwareDecode = player['softwareDecode'] == true;
-            store.playerShowNameTag = player['showNameTag'] != false;
+            store.playerKernel =
+                player['kernel'] == 'exo' ? 'exo' : 'mpv';
+            store.playerOsdTitle = player['osdTitle'] == true;
+            store.playerOsdSpeed = player['osdSpeed'] != false;
+            store.playerOsdTime = player['osdTime'] != false;
+            store.playerOsdProgress = player['osdProgress'] == true;
+            const tagModes = {'always', 'off', 'topLeft', 'topRight', 'bottomLeft'};
+            final tagMode = '${player['nameTagMode'] ?? ''}';
+            store.playerNameTagMode = tagModes.contains(tagMode)
+                ? tagMode
+                : (player['showNameTag'] == false ? 'off' : 'always');
           }
         }
       }
@@ -183,6 +206,12 @@ class TvStore extends ChangeNotifier {
           'aspect': playerAspect,
           'muted': playerMuted,
           'softwareDecode': playerSoftwareDecode,
+          'kernel': playerKernel,
+          'osdTitle': playerOsdTitle,
+          'osdSpeed': playerOsdSpeed,
+          'osdTime': playerOsdTime,
+          'osdProgress': playerOsdProgress,
+          'nameTagMode': playerNameTagMode,
           'showNameTag': playerShowNameTag,
         },
       }),
