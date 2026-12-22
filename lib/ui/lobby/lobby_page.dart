@@ -23,6 +23,9 @@ class LobbyPage extends StatelessWidget {
     required this.onOpenNovel,
     required this.onOpenLive,
     required this.onOpenRadio,
+    required this.onOpenTv,
+    required this.onOpenAnime,
+    required this.onOpenShortDrama,
   });
 
   /// 进入影视子软件。
@@ -42,6 +45,9 @@ class LobbyPage extends StatelessWidget {
 
   /// 进入电台子软件。
   final VoidCallback onOpenRadio;
+  final VoidCallback onOpenTv;
+  final VoidCallback onOpenAnime;
+  final VoidCallback onOpenShortDrama;
 
   /// 大厅入口定义（集中一处）：新增功能卡只加一条。
   List<_LobbyEntry> _entries(BuildContext context) => <_LobbyEntry>[
@@ -99,6 +105,33 @@ class LobbyPage extends StatelessWidget {
           icon: Icons.radio_rounded,
           colors: const [Color(0xFF0EA5E9), Color(0xFF0369A1)],
           onTap: onOpenRadio,
+        ),
+        _LobbyEntry(
+          key: const ValueKey('lobby-tv'),
+          title: '仓鼠电视',
+          subtitle: '电视频道直播',
+          coverAsset: 'assets/lobby/cover-tv.webp',
+          icon: Icons.tv_rounded,
+          colors: const [Color(0xFF0D9488), Color(0xFF115E59)],
+          onTap: onOpenTv,
+        ),
+        _LobbyEntry(
+          key: const ValueKey('lobby-anime'),
+          title: '仓鼠动漫',
+          subtitle: '动漫站源',
+          coverAsset: 'assets/lobby/cover-anime.webp',
+          icon: Icons.animation_rounded,
+          colors: const [Color(0xFF8B5CF6), Color(0xFF6D28D9)],
+          onTap: onOpenAnime,
+        ),
+        _LobbyEntry(
+          key: const ValueKey('lobby-shortdrama'),
+          title: '仓鼠短剧',
+          subtitle: '短剧站源',
+          coverAsset: 'assets/lobby/cover-shortdrama.webp',
+          icon: Icons.smartphone_rounded,
+          colors: const [Color(0xFFF97316), Color(0xFFC2410C)],
+          onTap: onOpenShortDrama,
         ),
       ];
 
