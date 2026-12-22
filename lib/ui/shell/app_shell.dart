@@ -181,13 +181,34 @@ class HideOnScroll extends StatelessWidget {
 }
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.store, this.onBackToLobby});
+  const AppShell({
+    super.key,
+    required this.store,
+    this.onBackToLobby,
+    this.moduleScope = 'video',
+  });
   final LocalStore store;
 
   /// 四合一大厅模式：非空时，在影视根页按返回（或「我的」页的
   /// 「返回大厅」入口）调用它回到大厅，代替原来的双击退出。
   /// 为空时行为与原来完全一致（影视作为独立软件运行）。
   final VoidCallback? onBackToLobby;
+
+  /// 仓鼠：当前子软件的模块 scope。默认 'video' 即仓鼠影视
+  /// （发现/影视库/直播/追剧/我的，行为与原来一致）；
+  /// 传 'anime'（仓鼠动漫）或 'shortdrama'（仓鼠短剧）时：
+  /// 发现页只列导入到该 scope 的源（modules/anime、
+  /// modules/shortdrama 物理分开，排序/代理同 scope 隔离），
+  /// 影视库/直播页签隐藏，只剩发现/追剧/我的。
+  /// 注意追剧/历史/下载是 LocalStore 全局数据（按 source id），
+  /// 动漫/短剧与影视共用同一份追剧列表，不按 scope 分开。
+  final String moduleScope;
+
+  /// 合法化的 scope：只认 video/anime/shortdrama，其余回退 video。
+  String get effectiveModuleScope =>
+      const {'video', 'anime', 'shortdrama'}.contains(moduleScope)
+      ? moduleScope
+      : 'video';
 
   @override
   State<AppShell> createState() => AppShellState();
@@ -214,6 +235,16 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   var _headerFocused = false;
   var _wasPaired = false;
   var _lastMacCmsKey = '';
+
+  /// 动漫/短剧发现页的 scoped 源清单指纹：导入/卸载/启停源后
+  /// 变化时重建，让 ExplorePage 的 sourceScope 跟上。
+  var _lastScopedKey = '';
+
+  /// 当前子软件 scope（见 [AppShell.moduleScope]）。
+  String get _moduleScope => widget.effectiveModuleScope;
+
+  /// 是否仓鼠影视（video）：影视库/直播页签与相关探活只在影视。
+  bool get _isVideo => _moduleScope == 'video';
   // 直播分頁可見性：探測到至少一個直播源有內容先顯示，全部冇
   // 內容就成個分頁隱藏，唔好俾用戶入去見到空狀態。探測完成
   // 之前預設顯示，避免有內容嘅用戶開 app 見到分頁彈入彈出。
@@ -270,7 +301,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       // 行，403 補驗經 BackgroundVerifier.requestVerify 入隊。
       _setupBackgroundVerify();
       // 影視庫預置清單：開 app 時向伺服器攞最新地址（失敗用快取）。
-      if (widget.store.syncState.paired) {
+      // 动漫/短剧没有影视库页签，不拉这份清单。
+      if (_isVideo && widget.store.syncState.paired) {
         unawaited(
           StoreGate(
             widget.store,
@@ -328,6 +360,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 探測直播源有冇內容，決定直播分頁顯示定隱藏。用戶有收藏
   /// 頻道就直接當有內容（收藏唔應該因為源暫時冇內容而入唔到）。
   Future<void> _probeLive() async {
+    // 动漫/短剧没有直播页签，不探活直播源。
+    if (!_isVideo) return;
     final generation = ++_liveProbeGeneration;
     final repository = sharedLiveRepository()
       ..appRepository = AppScope.of(context).repository;
@@ -346,6 +380,19 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// 登入狀態變化：影視庫分頁跟住顯示/隱藏；啱啱登入就即刻攞
   /// 一次伺服器預置清單。
   void _onStoreChanged() {
+    if (!_isVideo) {
+      // 动漫/短剧：本 scope 源清单变了（导入/卸载/启停）就重建，
+      // 否则发现页 sourceScope 成个 session 都係舊清單。
+      final scopedKey = widget.store
+          .scopedExploreSources(_moduleScope)
+          .map((site) => site.id)
+          .join(',');
+      if (scopedKey != _lastScopedKey) {
+        _lastScopedKey = scopedKey;
+        if (mounted) setState(() {});
+      }
+      return;
+    }
     // 可見直播源清單變咗（裝/刪直播模組、切換成人內容開關）
     // 就重新探測，直播分頁即時跟返。
     final liveKey = LiveSource.visibleAll(!widget.store.showAdultContent)
@@ -422,7 +469,15 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.keyK) {
-      final sourceId = widget.store.source;
+      // 动漫/短剧搜索用本 scope 当前源，不串到影视源。
+      final sourceId = _isVideo
+          ? widget.store.source
+          : widget.store.scopedSource(_moduleScope, [
+              for (final site in widget.store.scopedExploreSources(
+                _moduleScope,
+              ))
+                site.id,
+            ]);
       if (sourceId.isNotEmpty) {
         openSearch(context, widget.store, SourceSite.byId(sourceId));
         return KeyEventResult.handled;
@@ -443,6 +498,17 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  @override
+  void didUpdateWidget(AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 父级在同一槽位切换子软件 scope（video↔anime/shortdrama）
+    // 时回到发现页并清 scoped 指纹，避免停在已隐藏的页签上。
+    if (oldWidget.effectiveModuleScope != widget.effectiveModuleScope) {
+      _tab = AppTab.explore;
+      _lastScopedKey = '';
+    }
   }
 
   @override
@@ -492,16 +558,21 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   /// 顯示中嘅分頁：影視庫（MacCMS）係贊助功能，未登入唔顯示；
-  /// 直播源全部冇內容時直播分頁都唔顯示。
+  /// 直播源全部冇內容時直播分頁都唔顯示。动漫/短剧（非 video）
+  /// 只留发现/追剧/我的，影视库/直播一律隐藏。
   /// IndexedStack 仍按 AppTab.values 全數掛載（index 對齊），
-  /// 呢度只影響導覽列同 build 入面嘅 _tab 兜底。
+  /// 呢度只影響導覽列同 build 入面嘅 _tab 兜底；隐藏页签的
+  /// 内容在 _root 里也不挂载（占位空页）。
   List<AppTab> get _tabs => [
     for (final tab in AppTab.values)
-      if (tab != AppTab.maccms || widget.store.syncState.paired)
-        if (tab != AppTab.live || _liveAvailable) tab,
+      if (_isVideo || (tab != AppTab.maccms && tab != AppTab.live))
+        if (tab != AppTab.maccms || widget.store.syncState.paired)
+          if (tab != AppTab.live || _liveAvailable) tab,
   ];
 
   void _select(AppTab tab) {
+    // 动漫/短剧没有影视库/直播页签（桌面数字键也进不去）。
+    if (!_isVideo && (tab == AppTab.maccms || tab == AppTab.live)) return;
     if (tab == AppTab.maccms && !widget.store.syncState.paired) return;
     if (tab == AppTab.live && !_liveAvailable) return;
     _barsShown.value = true;
@@ -629,14 +700,38 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   Widget _root(AppTab tab) => switch (tab) {
-    AppTab.explore => ExplorePage(key: _explore, store: widget.store),
-    AppTab.maccms => ExplorePage(
-      key: _maccms,
-      store: widget.store,
-      sourceScope: macCmsVisibleSourceIds(widget.store),
-      scopeKey: macCmsScopeKey,
-    ),
-    AppTab.live => LiveTabPage(store: widget.store),
+    // 影视发现走全域 exploreSources（已排除 comic/anime/
+    // shortdrama 源）；动漫/短剧发现只列本 scope 导入的源，
+    // 选源按 scopeKey 分开存（source:anime / source:shortdrama）。
+    AppTab.explore =>
+      _isVideo
+          ? ExplorePage(key: _explore, store: widget.store)
+          : ExplorePage(
+              key: _explore,
+              store: widget.store,
+              sourceScope: [
+                for (final site in widget.store.scopedExploreSources(
+                  _moduleScope,
+                ))
+                  site.id,
+              ],
+              scopeKey: _moduleScope,
+            ),
+    // 动漫/短剧隐藏影视库/直播：IndexedStack 仍占位对齐 index，
+    // 但不挂载内容（不探活、不拉清单）。
+    AppTab.maccms =>
+      _isVideo
+          ? ExplorePage(
+              key: _maccms,
+              store: widget.store,
+              sourceScope: macCmsVisibleSourceIds(widget.store),
+              scopeKey: macCmsScopeKey,
+            )
+          : const SizedBox.shrink(),
+    AppTab.live =>
+      _isVideo ? LiveTabPage(store: widget.store) : const SizedBox.shrink(),
+    // 追剧保留：与影视共用同一份 LocalStore 追剧/历史数据
+    // （按 source id 记，不按 scope 分开）。
     AppTab.follow => FollowPage(
       store: widget.store,
       entryFocus: _followEntry,
@@ -650,6 +745,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       entryFocus: _mineEntry,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
       onBackToLobby: widget.onBackToLobby,
+      moduleScope: _moduleScope,
     ),
   };
 
@@ -822,14 +918,29 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       ],
     );
     final store = widget.store;
-    if (store.source.isEmpty) {
+    // 动漫/短剧顶栏源按本 scope 选，不用影视全域选择。
+    final scopedIds = _isVideo
+        ? null
+        : [
+            for (final site in store.scopedExploreSources(_moduleScope))
+              site.id,
+          ];
+    final sourceId = _isVideo
+        ? store.source
+        : store.scopedSource(_moduleScope, scopedIds!);
+    if (sourceId.isEmpty) {
       return SizedBox(height: 48, child: tabs);
     }
-    final source = SourceSite.byId(store.source);
+    final source = SourceSite.byId(sourceId);
     return SourceBar(
       source: source.displayName,
       televisionLeading: tabs,
-      onSwitchSource: (anchor) => pickSource(anchor, store),
+      onSwitchSource: (anchor) => pickSource(
+        anchor,
+        store,
+        sourceScope: scopedIds,
+        scopeKey: _isVideo ? null : _moduleScope,
+      ),
       onOpenSearch: () => openSearch(context, store, source),
       onSearchSubmitted: (query) =>
           openSearch(context, store, source, query: query),
