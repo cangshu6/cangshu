@@ -37,6 +37,13 @@ class TvStore extends ChangeNotifier {
   /// 各源上次看的频道 key（sourceId -> TvChannel.key）。
   Map<String, String> lastChannelKeys = {};
 
+  /// 电视播放器设置（画面比例/静音/软件解码优先/片名标识），
+  /// 跟源数据一起存 tv/store.json，重启记住。
+  String playerAspect = 'adapt';
+  var playerMuted = false;
+  var playerSoftwareDecode = false;
+  var playerShowNameTag = true;
+
   Directory? _dir;
   Future<void> _writeChain = Future.value();
   var _idCounter = 0;
@@ -98,6 +105,13 @@ class TvStore extends ChangeNotifier {
           final last = decoded['lastChannelKeys'];
           if (last is Map) {
             store.lastChannelKeys = last.map((k, v) => MapEntry('$k', '$v'));
+          }
+          final player = decoded['player'];
+          if (player is Map) {
+            store.playerAspect = '${player['aspect'] ?? 'adapt'}';
+            store.playerMuted = player['muted'] == true;
+            store.playerSoftwareDecode = player['softwareDecode'] == true;
+            store.playerShowNameTag = player['showNameTag'] != false;
           }
         }
       }
@@ -165,6 +179,12 @@ class TvStore extends ChangeNotifier {
         'sources': sources.map((s) => s.toJson()).toList(),
         'activeSourceId': activeSourceId ?? '',
         'lastChannelKeys': lastChannelKeys,
+        'player': {
+          'aspect': playerAspect,
+          'muted': playerMuted,
+          'softwareDecode': playerSoftwareDecode,
+          'showNameTag': playerShowNameTag,
+        },
       }),
     );
   }
@@ -308,6 +328,9 @@ class TvStore extends ChangeNotifier {
     _save();
     notifyListeners();
   }
+
+  /// 播放器设置改完落盘（不 notify，界面自己 setState）。
+  void savePlayerPrefs() => _save();
 
   /// 记当前源上次看的频道，下次进来接着播。
   void rememberChannel(TvChannel channel) {
