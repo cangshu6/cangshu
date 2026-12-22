@@ -114,13 +114,29 @@ class SettingsSection extends StatelessWidget {
     required this.editor,
     required this.open,
     this.comic = false,
+    this.scope,
   });
   final SettingsGroup group;
   // 当前子软件上下文：true=仓鼠漫画，false=仓鼠影视。
   final bool comic;
+
+  /// 仓鼠：子软件 scope（video/comic/anime/shortdrama）。
+  /// 非空且合法时优先于 [comic]，代理列表只列该 scope 的源、
+  /// 代理键为 <scope>:<group>；为空或不合法时回退旧 comic 语义。
+  final String? scope;
   final LocalStore store;
   final ResourceSettingsEditor editor;
   final OpenSubpage open;
+
+  /// 当前子软件 scope（代理隔离用）。
+  String get _scope {
+    final scope = this.scope;
+    if (scope != null &&
+        const {'video', 'comic', 'anime', 'shortdrama'}.contains(scope)) {
+      return scope;
+    }
+    return comic ? 'comic' : 'video';
+  }
 
   Future<void> _saveResource(BuildContext context, ResourceSettings settings) =>
       saveSetting(context, () => editor.save(settings));
@@ -640,8 +656,12 @@ class SettingsSection extends StatelessWidget {
         source['id'] as String? ?? '',
     }..remove('');
     // 仓鼠：代理列表按子软件分开——影视只列影视已安装模块，
-    // 漫画只列漫画已安装模块；内置/服务器源一律不列。
-    final scope = comic ? 'comic' : 'video';
+    // 漫画/动漫/短剧只列各自 scope 已安装模块；内置/服务器源
+    // 一律不列。代理键 <scope>:<group> 与核心 proxyRouter 的
+    // scopeOf 判定一致（核心按模块实际所在 scope 查键）。
+    // scope 为空的旧模块只按 comic 申報归漫画/影视，不进
+    // 动漫/短剧列表（归属不明不串台）。
+    final scope = _scope;
     final groups = <String, String>{
       for (final site in SourceSite.allValues)
         if (!site.macCms &&
@@ -649,7 +669,10 @@ class SettingsSection extends StatelessWidget {
             site.origin != 'builtin' &&
             !serverIds.contains(site.id) &&
             (site.scope == scope ||
-                (site.scope.isEmpty && site.comic == comic)))
+                (site.scope.isEmpty &&
+                    (scope == 'comic'
+                        ? site.comic
+                        : scope == 'video' && !site.comic))))
           '$scope:${site.groupId}': site.displayGroupName,
     };
     if (groups.isEmpty) return const [];
