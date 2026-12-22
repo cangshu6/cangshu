@@ -13,10 +13,19 @@ class TvFetchException implements Exception {
   String toString() => message;
 }
 
+/// 浏览器 UA（默认）与 okhttp UA：不少 .php 直播源接口只认
+/// okhttp（TVBox 同款），浏览器 UA 会返回主机商 HTML 页，
+/// 导入解析不到频道时换 okhttp 重试（见 tv_store）。
+const tvBrowserUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const tvOkhttpUserAgent = 'okhttp/3.15';
+
 Future<List<int>> tvFetchBytes(
   String url, {
   int maxBytes = 32 * 1024 * 1024,
   Duration timeout = const Duration(seconds: 60),
+  String userAgent = tvBrowserUserAgent,
 }) async {
   final uri = Uri.tryParse(url.trim());
   if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
@@ -25,9 +34,7 @@ Future<List<int>> tvFetchBytes(
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
     // 部分订阅站按 UA 拦默认 dart UA，伪装成常见浏览器。
-    ..userAgent =
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-        '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    ..userAgent = userAgent;
   try {
     final request = await client.getUrl(uri);
     request.headers.set(HttpHeaders.acceptHeader, '*/*');

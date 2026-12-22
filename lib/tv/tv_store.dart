@@ -11,6 +11,20 @@ import 'tv_fetch.dart';
 import 'tv_models.dart';
 import 'tv_parser.dart';
 
+/// 一次导入的结果：成功落库的源、频道总数、失败个数
+/// （多源 JSON 里个别源拉不到不挡其他源）。
+class TvImportSummary {
+  const TvImportSummary({
+    required this.sources,
+    required this.channelCount,
+    required this.failed,
+  });
+
+  final List<TvSource> sources;
+  final int channelCount;
+  final int failed;
+}
+
 /// 仓鼠电视个人库：导入的直播源与当前频道，存 app support 的 tv/
 /// 目录，与其他子软件物理分开。零内置源，没导入就是空的。
 ///
@@ -53,7 +67,8 @@ class TvStore extends ChangeNotifier {
   var playerOsdProgress = false;
 
   /// 片名标识：always 常显 / off 关闭 / topLeft 左上 / topRight 右上 /
-  /// bottomLeft 左下。旧版 showNameTag 开关迁移：关→off，开→always。
+  /// bottomLeft 左下 / bottomRight 右下。旧版 showNameTag 开关迁移：
+  /// 关→off，开→always。
   String playerNameTagMode = 'always';
   bool get playerShowNameTag => playerNameTagMode != 'off';
 
@@ -130,7 +145,14 @@ class TvStore extends ChangeNotifier {
             store.playerOsdSpeed = player['osdSpeed'] != false;
             store.playerOsdTime = player['osdTime'] != false;
             store.playerOsdProgress = player['osdProgress'] == true;
-            const tagModes = {'always', 'off', 'topLeft', 'topRight', 'bottomLeft'};
+            const tagModes = {
+              'always',
+              'off',
+              'topLeft',
+              'topRight',
+              'bottomLeft',
+              'bottomRight',
+            };
             final tagMode = '${player['nameTagMode'] ?? ''}';
             store.playerNameTagMode = tagModes.contains(tagMode)
                 ? tagMode
@@ -221,17 +243,19 @@ class TvStore extends ChangeNotifier {
   String _newId() =>
       '${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}${_idCounter++}';
 
-  /// 导入结果落库并切为当前源。频道为空抛错，不落半截数据。
+  /// 导入结果落库，默认切为当前源（多源导入时只切第一个）。
+  /// 频道为空抛错，不落半截数据。
   Future<TvSource> _adopt({
     required String name,
     required String url,
     required bool fromFile,
     required TvParseResult result,
     TvSource? replacing,
+    bool activate = true,
   }) async {
     if (result.channels.isEmpty) {
       throw const TvFetchException(
-        '没解析到频道，确认是 M3U/TXT 直播源（TXT 需「台名,地址」格式）',
+        '没解析到频道，确认是 M3U/TXT/JSON 直播源（TXT 需「台名,地址」格式）',
       );
     }
     final source =
@@ -262,69 +286,222 @@ class TvStore extends ChangeNotifier {
     } else {
       sources.insert(0, source);
     }
-    activeSourceId = source.id;
-    channels = result.channels;
-    // 源内容变了，旧节目单缓存作废，重新拉。
-    guide = null;
-    epgError = null;
+    // 源内容变了，旧节目单缓存作废。
     try {
       final epgFile = _epgFile(source.id);
       if (await epgFile.exists()) await epgFile.delete();
     } catch (_) {}
+    if (activate) {
+      activeSourceId = source.id;
+      channels = result.channels;
+      guide = null;
+      epgError = null;
+    }
     _save();
     notifyListeners();
-    unawaited(ensureEpg());
+    if (activate) unawaited(ensureEpg());
     return source;
   }
 
-  /// 按地址导入（M3U/TXT 订阅）。同地址已导入则刷新它并切过去。
-  Future<TvSource> addFromUrl({required String name, required String url}) async {
-    final address = url.trim();
+  /// 拉一个地址并解析成源列表。浏览器 UA 解析不到频道时换
+  /// okhttp UA 重试——不少 .php 接口只认 okhttp，浏览器 UA
+  /// 返回的是主机商 HTML 页。
+  Future<List<TvImportBundle>> _fetchBundles(String address) async {
     final bytes = await tvFetchBytes(address);
-    final result = parseTvSource(decodeTvText(bytes));
-    TvSource? existing;
-    for (final source in sources) {
-      if (!source.fromFile && source.url == address) existing = source;
+    var bundles = parseTvImport(decodeTvText(bytes));
+    if (bundles.isEmpty) {
+      final retryBytes = await tvFetchBytes(
+        address,
+        userAgent: tvOkhttpUserAgent,
+      );
+      bundles = parseTvImport(decodeTvText(retryBytes));
     }
-    return _adopt(
-      name: name.trim().isEmpty
-          ? (existing?.name ?? Uri.tryParse(address)?.host ?? '直播源')
-          : name.trim(),
-      url: address,
-      fromFile: false,
-      result: result,
-      replacing: existing,
+    return bundles;
+  }
+
+  /// 把拆出的源逐个落库：只有地址的先拉取（拉回多源再展开一层），
+  /// 同地址已导入则刷新它。第一个成功的切为当前源。
+  Future<TvImportSummary> _adoptBundles(
+    List<TvImportBundle> bundles, {
+    required String userName,
+    required String originUrl,
+    required bool fromFile,
+    int depth = 0,
+  }) async {
+    final adopted = <TvSource>[];
+    var failed = 0;
+    for (var i = 0; i < bundles.length; i++) {
+      final bundle = bundles[i];
+      try {
+        if (bundle.channels.isEmpty && bundle.url.isNotEmpty) {
+          if (depth >= 2) {
+            failed++;
+            continue;
+          }
+          final inner = await _fetchBundles(bundle.url);
+          if (inner.isEmpty) {
+            failed++;
+            continue;
+          }
+          final sub = await _adoptBundles(
+            [
+              for (final b in inner)
+                TvImportBundle(
+                  name: b.name.isNotEmpty ? b.name : bundle.name,
+                  url: b.url.isNotEmpty ? b.url : bundle.url,
+                  epgUrl: b.epgUrl.isNotEmpty ? b.epgUrl : bundle.epgUrl,
+                  channels: b.channels,
+                ),
+            ],
+            userName: bundles.length == 1 ? userName : '',
+            originUrl: bundle.url,
+            fromFile: false,
+            depth: depth + 1,
+          );
+          adopted.addAll(sub.sources);
+          failed += sub.failed;
+          continue;
+        }
+        final url = bundle.url.isNotEmpty
+            ? bundle.url
+            : (bundles.length == 1 ? originUrl : '');
+        TvSource? existing;
+        if (url.isNotEmpty) {
+          for (final source in sources) {
+            if (!source.fromFile && source.url == url) existing = source;
+          }
+        }
+        final name = bundles.length == 1 && userName.isNotEmpty
+            ? userName
+            : (bundle.name.isNotEmpty
+                  ? bundle.name
+                  : (existing?.name ??
+                        Uri.tryParse(url)?.host ??
+                        '直播源${i + 1}'));
+        adopted.add(
+          await _adopt(
+            name: name,
+            url: url,
+            fromFile: fromFile && url.isEmpty,
+            result: TvParseResult(
+              channels: bundle.channels,
+              epgUrl: bundle.epgUrl,
+            ),
+            replacing: existing,
+            activate: adopted.isEmpty && depth == 0,
+          ),
+        );
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (adopted.isEmpty) {
+      throw const TvFetchException(
+        '没解析到频道，确认是 M3U/TXT/JSON 直播源（TXT 需「台名,地址」格式）',
+      );
+    }
+    // 多源展开时第一个可能没切过去，这里统一切到第一个成功的。
+    if (depth == 0 && activeSourceId != adopted.first.id) {
+      await setActive(adopted.first.id);
+    }
+    return TvImportSummary(
+      sources: adopted,
+      channelCount: adopted.fold(0, (sum, s) => sum + s.channelCount),
+      failed: failed,
     );
   }
 
-  /// 按本地文件导入（M3U/TXT），[name] 一般传文件名去扩展名。
-  Future<TvSource> addFromBytes({
+  /// 按地址导入：M3U/TXT/JSON 按内容嗅探，一个地址含多个源
+  /// （JSON 多源 / TVBox lives）全部拆开导入。同地址已导入则刷新。
+  Future<TvImportSummary> addFromUrl({
+    required String name,
+    required String url,
+  }) async {
+    final address = url.trim();
+    final bundles = await _fetchBundles(address);
+    return _adoptBundles(
+      bundles,
+      userName: name.trim(),
+      originUrl: address,
+      fromFile: false,
+    );
+  }
+
+  /// 按本地文件导入（M3U/TXT/JSON），[name] 一般传文件名去扩展名。
+  /// 文件里是多源 JSON 同样拆开；条目只有地址的会联网拉取。
+  Future<TvImportSummary> addFromBytes({
     required String name,
     required List<int> bytes,
   }) async {
-    final result = parseTvSource(decodeTvText(bytes));
-    return _adopt(
-      name: name.trim().isEmpty ? '本地直播源' : name.trim(),
-      url: '',
+    final bundles = parseTvImport(decodeTvText(bytes));
+    return _adoptBundles(
+      bundles,
+      userName: name.trim().isEmpty ? '本地直播源' : name.trim(),
+      originUrl: '',
       fromFile: true,
-      result: result,
     );
   }
 
-  /// 刷新一个地址源（重新拉订阅），并切为当前源。
+  /// 刷新一个地址源（重新拉订阅），并切为当前源。地址现在返回
+  /// 多源时，与本源同名/同地址的那个刷新进本源，其余作为新源导入。
   Future<TvSource> refreshSource(TvSource source) async {
     if (source.fromFile || source.url.isEmpty) {
       throw const TvFetchException('本地文件导入的源不能刷新，删了重新导入');
     }
-    final bytes = await tvFetchBytes(source.url);
-    final result = parseTvSource(decodeTvText(bytes));
-    return _adopt(
-      name: source.name,
-      url: source.url,
-      fromFile: false,
-      result: result,
-      replacing: source,
+    final bundles = await _fetchBundles(source.url);
+    if (bundles.isEmpty) {
+      throw const TvFetchException('没解析到频道，源可能已失效');
+    }
+    var index = bundles.indexWhere(
+      (b) => b.url == source.url || (b.name.isNotEmpty && b.name == source.name),
     );
+    if (index < 0) index = 0;
+    final main = bundles[index];
+    final TvSource refreshed;
+    if (main.channels.isNotEmpty) {
+      refreshed = await _adopt(
+        name: source.name,
+        url: source.url,
+        fromFile: false,
+        result: TvParseResult(channels: main.channels, epgUrl: main.epgUrl),
+        replacing: source,
+      );
+    } else {
+      // 主条目只有地址：拉回来刷新进本源。
+      final inner = await _fetchBundles(main.url);
+      final first = inner.firstWhere(
+        (b) => b.channels.isNotEmpty,
+        orElse: () => const TvImportBundle(),
+      );
+      if (first.channels.isEmpty) {
+        throw const TvFetchException('没解析到频道，源可能已失效');
+      }
+      refreshed = await _adopt(
+        name: source.name,
+        url: source.url,
+        fromFile: false,
+        result: TvParseResult(
+          channels: first.channels,
+          epgUrl: first.epgUrl.isNotEmpty ? first.epgUrl : main.epgUrl,
+        ),
+        replacing: source,
+      );
+    }
+    final rest = [...bundles]..removeAt(index);
+    if (rest.isNotEmpty) {
+      try {
+        await _adoptBundles(
+          rest,
+          userName: '',
+          originUrl: '',
+          fromFile: false,
+        );
+        await setActive(refreshed.id);
+      } catch (_) {
+        // 附带源导入失败不挡主源刷新成功。
+      }
+    }
+    return refreshed;
   }
 
   /// 切换当前源：读它的频道与节目单缓存，过期则后台重拉 EPG。
