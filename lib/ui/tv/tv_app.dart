@@ -2325,7 +2325,7 @@ class _TvAppPageState extends State<TvAppPage> {
       await store.setActive(source.id);
       if (mounted) _onSourceReady();
     } catch (e) {
-      if (mounted) _toast(context, '切换直播源失败：$e');
+      if (mounted) _toast('切换直播源失败：$e');
     }
   }
 
@@ -2714,7 +2714,7 @@ class _TvCastSheetState extends State<_TvCastSheet> {
               ),
             ] else ...[
               if (_searching)
-                const Padding(
+                Padding(
                   padding: EdgeInsets.symmetric(vertical: 18),
                   child: Row(
                     children: [
