@@ -123,6 +123,14 @@ tasks.withType<JavaCompile>().configureEach {
     }
 }
 
+// Flutter 给 debug variant 塞 armeabi-v7a，Chaquopy 17 Python 无该 ABI，
+// 配置期报错（#86-#88，abiFilters.clear() 也拦不住插件后注入）。
+// 直接禁用 debug/profile variant，只编 release。
+androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { enable = false }
+    beforeVariants(selector().withBuildType("profile")) { enable = false }
+}
+
 chaquopy {
     defaultConfig {
         version = "3.12" // 3.13 无 armeabi-v7a，Flutter debug variant 带该 ABI 会报错（Build #86）
