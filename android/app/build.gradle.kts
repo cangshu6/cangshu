@@ -38,9 +38,8 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+        // 不写 ndk abiFilters：flutter build --split-per-abi 已设 splits abi，
+        // 两者同时存在 AGP 报错（Build #84）；Chaquopy 按 splits 的 arm64 打包。
         manifestPlaceholders["appLabel"] = "仓鼠"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
