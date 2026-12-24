@@ -110,7 +110,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 chaquopy {
     defaultConfig {
-        version = "3.13"
+        version = "3.12" // 3.13 无 armeabi-v7a，Flutter debug variant 带该 ABI 会报错（Build #86）
         pip {
             install("lxml")
             install("pycryptodome")
