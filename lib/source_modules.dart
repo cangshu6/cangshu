@@ -38,6 +38,7 @@ class SourceModule {
     this.token = '',
     this.error = '',
     this.encrypted = false,
+    this.python = false,
   });
   String get displayName => zhContent(name);
 
@@ -85,6 +86,7 @@ class SourceModule {
     previous: json['previous'] as String? ?? '',
     token: json['token'] as String? ?? '',
     error: json['error'] as String? ?? '',
+    python: json['python'] == true,
   );
   final String id;
   final String name;
@@ -140,6 +142,7 @@ class SourceModule {
   /// 檔案以帳號密鑰加密儲存（加密派送）：登入後先可用，登出後
   /// 顯示不可用。
   final bool encrypted;
+  final bool python;
 
   /// 實際生效的登入方式（同 SourceSite.effectiveAuth 同一規則）：
   /// 有 auth 申報用申報；冇申報行舊模組 fallback（authUrl→手動
