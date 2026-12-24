@@ -782,30 +782,66 @@ class _BigLyricView extends StatefulWidget {
 class _BigLyricViewState extends State<_BigLyricView> {
   final _controller = ScrollController();
   StreamSubscription<Duration>? _sub;
+  Timer? _resumeTimer;
   var _lastIndex = -1;
+  List<LyricLine>? _lastLyrics;
+  var _lastViewport = 0.0;
   DateTime? _userScrolledAt;
+
+  bool get _followPaused {
+    final scrolledAt = _userScrolledAt;
+    return scrolledAt != null &&
+        DateTime.now().difference(scrolledAt) < const Duration(seconds: 4);
+  }
+
+  /// 当前行居中：顶部 padding 120 + 行高 56，偏移按实际视口高算，
+  /// 横屏视口矮也不会把当前行推到视口下方。
+  double _targetFor(int index) {
+    final position = _controller.position;
+    return (120 + index * 56.0 + 28 - position.viewportDimension / 2).clamp(
+      0.0,
+      position.maxScrollExtent,
+    );
+  }
+
+  void _scrollToCurrent({bool jump = false}) {
+    if (!mounted || !_controller.hasClients) return;
+    final player = MusicPlayerController.instance;
+    if (player.lyrics.isEmpty) return;
+    final index = _currentLyricIndex(player.lyrics, player.position);
+    _lastIndex = index;
+    _lastViewport = _controller.position.viewportDimension;
+    final target = _targetFor(index);
+    if (jump) {
+      _controller.jumpTo(target);
+    } else {
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 450),
+        curve: Curves.easeOut,
+      );
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    // 进入页面（含旋转新建实例）立即定位当前行，不等 positionStream 下一拍。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _lastLyrics = MusicPlayerController.instance.lyrics;
+      _scrollToCurrent(jump: true);
+    });
     _sub = MusicPlayerController.instance.positionStream.listen((position) {
       final lyrics = MusicPlayerController.instance.lyrics;
       if (lyrics.isEmpty || !_controller.hasClients) return;
       final index = _currentLyricIndex(lyrics, position);
       if (index == _lastIndex) return;
+      // 手动滑动暂停跟随期间不更新 _lastIndex，恢复后仍会滚到当前行。
+      if (_followPaused) return;
       _lastIndex = index;
-      final scrolledAt = _userScrolledAt;
-      if (scrolledAt != null &&
-          DateTime.now().difference(scrolledAt) <
-              const Duration(seconds: 4)) {
-        return;
-      }
-      final target = (index * 56.0 - 140).clamp(
-        0.0,
-        _controller.position.maxScrollExtent,
-      );
+      _lastViewport = _controller.position.viewportDimension;
       _controller.animateTo(
-        target,
+        _targetFor(index),
         duration: const Duration(milliseconds: 450),
         curve: Curves.easeOut,
       );
@@ -815,6 +851,7 @@ class _BigLyricViewState extends State<_BigLyricView> {
   @override
   void dispose() {
     _sub?.cancel();
+    _resumeTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -833,8 +870,25 @@ class _BigLyricViewState extends State<_BigLyricView> {
     return StreamBuilder<Duration>(
       stream: player.positionStream,
       builder: (context, snapshot) {
-        final position = snapshot.data ?? Duration.zero;
+        final position = snapshot.data ?? player.position;
         final current = _currentLyricIndex(player.lyrics, position);
+        // 切歌/歌词刚加载：重置跟随状态并立即定位当前行。
+        if (!identical(_lastLyrics, player.lyrics)) {
+          _lastLyrics = player.lyrics;
+          _lastIndex = -1;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!_followPaused) _scrollToCurrent(jump: true);
+          });
+        } else if (_controller.hasClients &&
+            (_controller.position.viewportDimension - _lastViewport).abs() >
+                1 &&
+            _lastViewport > 0 &&
+            !_followPaused) {
+          // 视口高度变化（旋转/分屏）后按新高度重新居中当前行。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!_followPaused) _scrollToCurrent(jump: true);
+          });
+        }
         return ShaderMask(
           shaderCallback: (rect) => const LinearGradient(
             begin: Alignment.topCenter,
@@ -853,6 +907,15 @@ class _BigLyricViewState extends State<_BigLyricView> {
               if (notification is ScrollStartNotification &&
                   notification.dragDetails != null) {
                 _userScrolledAt = DateTime.now();
+                _resumeTimer?.cancel();
+              } else if (notification is ScrollEndNotification &&
+                  _userScrolledAt != null) {
+                // 手动滑动结束 4 秒后恢复跟随，滚回当前行。
+                _resumeTimer?.cancel();
+                _resumeTimer = Timer(const Duration(seconds: 4), () {
+                  _userScrolledAt = null;
+                  _scrollToCurrent();
+                });
               }
               return false;
             },
