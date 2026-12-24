@@ -127,6 +127,20 @@ tasks.withType<JavaCompile>().configureEach {
 // 配置期报错（#86-#88，abiFilters.clear() 也拦不住插件后注入）。
 // 直接禁用 debug/profile variant，只编 release。
 androidComponents {
+    // Flutter 插件给每个 variant 注入全部 ABI（含 armeabi-v7a），
+    // finalizeDsl 在 variant 创建前最后把 abiFilters 收回 arm64（#91）。
+    finalizeDsl { ext ->
+        ext.defaultConfig.ndk {
+            abiFilters.clear()
+            abiFilters += listOf("arm64-v8a")
+        }
+        ext.buildTypes.forEach { bt ->
+            bt.ndk {
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
     // enable/enabled 在本项目 AGP9+newDsl=false 组合下都 unresolved
     // （#89/#90），用反射调用 setter 绕开脚本编译期引用。
     beforeVariants(selector().withBuildType("debug")) { builder ->
