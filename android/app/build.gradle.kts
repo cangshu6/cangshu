@@ -127,8 +127,18 @@ tasks.withType<JavaCompile>().configureEach {
 // 配置期报错（#86-#88，abiFilters.clear() 也拦不住插件后注入）。
 // 直接禁用 debug/profile variant，只编 release。
 androidComponents {
-    beforeVariants(selector().withBuildType("debug")) { enabled = false }
-    beforeVariants(selector().withBuildType("profile")) { enabled = false }
+    // enable/enabled 在本项目 AGP9+newDsl=false 组合下都 unresolved
+    // （#89/#90），用反射调用 setter 绕开脚本编译期引用。
+    beforeVariants(selector().withBuildType("debug")) { builder ->
+        builder.javaClass.methods
+            .firstOrNull { it.name == "setEnable" || it.name == "setEnabled" }
+            ?.invoke(builder, false)
+    }
+    beforeVariants(selector().withBuildType("profile")) { builder ->
+        builder.javaClass.methods
+            .firstOrNull { it.name == "setEnable" || it.name == "setEnabled" }
+            ?.invoke(builder, false)
+    }
 }
 
 chaquopy {
