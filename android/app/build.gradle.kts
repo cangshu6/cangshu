@@ -60,14 +60,29 @@ android {
     }
 
     buildTypes {
+        // Flutter 插件给 debug variant 塞了 armeabi-v7a，Chaquopy 17 的
+        // Python 无该 ABI，配置期报错（Build #86/#87）；每个 buildType
+        // 显式清掉只留 arm64-v8a。
         debug {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
+            ndk {
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
         }
         release {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
+            ndk {
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
         }
         getByName("profile") {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
+            ndk {
+                abiFilters.clear()
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 
