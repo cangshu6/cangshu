@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
+    id("com.chaquo.python")
 }
 
 val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.cangshu.app"
@@ -37,6 +38,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
         manifestPlaceholders["appLabel"] = "仓鼠"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
@@ -98,6 +102,16 @@ tasks.withType<JavaCompile>().configureEach {
                 val release = generated.replace(integrationPlugin, "")
                 if (release != generated) registrant.writeText(release)
             }
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pip {
+            install("lxml")
+            install("pycryptodome")
         }
     }
 }
