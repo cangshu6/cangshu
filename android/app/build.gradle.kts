@@ -127,8 +127,8 @@ tasks.withType<JavaCompile>().configureEach {
 // 配置期报错（#86-#88，abiFilters.clear() 也拦不住插件后注入）。
 // 直接禁用 debug/profile variant，只编 release。
 androidComponents {
-    beforeVariants(selector().withBuildType("debug")) { enable = false }
-    beforeVariants(selector().withBuildType("profile")) { enable = false }
+    beforeVariants(selector().withBuildType("debug")) { enabled = false }
+    beforeVariants(selector().withBuildType("profile")) { enabled = false }
 }
 
 chaquopy {
