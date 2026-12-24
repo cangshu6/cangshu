@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import plistlib
 import re
@@ -258,6 +259,22 @@ else:
         raise SystemExit('缺少 macOS 应用：' + str(application))
     verify_macos_application(application)
     artifacts.append(package_macos(application))
+
+# hopeapp-version.json：跟安裝包一齊上 release，同步伺服器靠佢
+# 知 build 號（release tag 唔帶 +build，檔名亦唔帶）。伺服器
+# 會由資產清單剔走佢，App 唔會下載到。每個平台 dist 都放一份，
+# 發佈嗰陣上傳其中一份就夠。
+version_match = re.fullmatch(r'(\d+\.\d+\.\d+)\+(\d+)', version)
+if version_match:
+    version_json = output / 'hopeapp-version.json'
+    version_json.write_text(
+        json.dumps({
+            'version': version_match.group(1),
+            'build': int(version_match.group(2)),
+        }) + '\n',
+        encoding='utf-8',
+    )
+    artifacts.append(version_json)
 
 for artifact in artifacts:
     print(artifact)
