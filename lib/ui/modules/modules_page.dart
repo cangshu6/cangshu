@@ -498,7 +498,7 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _installFile() => _run(() async {
     final files = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['zip'],
+      allowedExtensions: ['zip', 'py'],
     );
     if (files.isEmpty) return;
     if (files.length == 1) {
@@ -557,7 +557,10 @@ class _ModulesPageState extends State<ModulesPage>
   /// 桌面拖拽導入：將模組 zip 拖入模組頁即安裝（Windows/macOS/Linux）。
   Future<void> _installDropped(List<String> paths) async {
     for (final dropped in paths) {
-      if (!dropped.toLowerCase().endsWith('.zip')) continue;
+      if (!dropped.toLowerCase().endsWith('.zip') &&
+          !dropped.toLowerCase().endsWith('.py')) {
+        continue;
+      }
       await _run(() async {
         await _install(
           await _repository.prepareModule(file: dropped, scope: _scope),
