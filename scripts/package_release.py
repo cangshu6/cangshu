@@ -215,9 +215,6 @@ if options.platform == 'android':
     for abi in options.abi or ['arm64-v8a', 'armeabi-v7a', 'x86_64']:
         source = root / 'build' / 'app' / 'outputs' / 'flutter-apk' / f'app-{abi}-release.apk'
         if not source.is_file():
-            # Chaquopy 要求 ndk.abiFilters，构建不再 --split-per-abi，产物为 app-release.apk
-            source = root / 'build' / 'app' / 'outputs' / 'flutter-apk' / 'app-release.apk'
-        if not source.is_file():
             raise SystemExit('缺少 APK：' + str(source))
         with zipfile.ZipFile(source) as archive:
             names = set(archive.namelist())
