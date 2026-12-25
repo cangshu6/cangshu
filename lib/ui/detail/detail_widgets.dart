@@ -75,6 +75,7 @@ class _EpisodeCell extends StatelessWidget {
     required this.watched,
     required this.onPressed,
     this.label,
+    this.arcane = false,
   });
   final Episode episode;
   // 線路分組時顯示去掉線路前綴嘅集名；null 用 episode 原 label。
@@ -86,8 +87,13 @@ class _EpisodeCell extends StatelessWidget {
   final bool watched;
   final VoidCallback onPressed;
 
+  /// Arcane 剧集卡：宽卡 + 左上集号角标 + 左下集名（截图
+  /// 样式）。源没有剧集剧照数据，卡面用深色渐变，不编图。
+  final bool arcane;
+
   @override
   Widget build(BuildContext context) {
+    if (arcane) return _arcaneCard(context);
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
@@ -162,6 +168,116 @@ class _EpisodeCell extends StatelessWidget {
                         fontSize: metrics.cellText - 7,
                         fontWeight: FontWeight.w800,
                         color: dark ? vipGold : const Color(0xFFB08200),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _arcaneCard(BuildContext context) {
+    final name = named
+        ? zhContent(label ?? episode.label)
+        : zh('第 ${episode.number} 集');
+    return FocusRing(
+      radius: 14,
+      child: Semantics(
+        button: true,
+        label: '$name${episode.vip ? '，VIP' : ''}',
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPressed,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: current
+                      ? const [Color(0xFF3A3423), Color(0xFF26241C)]
+                      : const [Color(0xFF26272F), Color(0xFF1D1E26)],
+                ),
+                border: Border.all(
+                  color: current
+                      ? ArcaneTheme.accent
+                      : Colors.white.withValues(alpha: 0.10),
+                  width: current ? 1.4 : 0.8,
+                ),
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned(
+                    left: 10,
+                    top: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Text(
+                        '${episode.number}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (episode.vip)
+                    const Positioned(
+                      right: 10,
+                      top: 10,
+                      child: Text(
+                        'VIP',
+                        style: TextStyle(
+                          color: Color(0xFFFFC542),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  if (current)
+                    const Positioned(
+                      right: 10,
+                      bottom: 10,
+                      child: Icon(
+                        Icons.play_circle_fill_rounded,
+                        size: 22,
+                        color: ArcaneTheme.accent,
+                      ),
+                    ),
+                  Positioned(
+                    left: 12,
+                    right: current ? 40 : 12,
+                    bottom: 10,
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: current
+                            ? FontWeight.w800
+                            : FontWeight.w600,
+                        color: watched && !current
+                            ? ArcaneTheme.textSecondary
+                            : ArcaneTheme.textPrimary,
                       ),
                     ),
                   ),
