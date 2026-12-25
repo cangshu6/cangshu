@@ -25,7 +25,7 @@ abi_args = [item for abi in options.abi or [] for item in ['--abi', abi]]
 subprocess.run([sys.executable, str(root / 'scripts' / 'build_native.py'), '--platform', 'android', *abi_args],
                cwd=root, env=env, check=True)
 subprocess.run([flutter, 'pub', 'get'], cwd=root, env=env, check=True)
-build_args = [flutter, 'build', 'apk', '--release', '--split-per-abi', '--no-pub', *app.flutter_arguments]
+build_args = [flutter, 'build', 'apk', '--release', '--no-pub', *app.flutter_arguments]
 if options.abi:
     targets = {'arm64-v8a': 'android-arm64', 'armeabi-v7a': 'android-arm', 'x86_64': 'android-x64'}
     build_args += ['--target-platform', ','.join(targets[abi] for abi in options.abi)]
