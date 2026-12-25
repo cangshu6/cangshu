@@ -14,6 +14,7 @@ import '../../webview_bridge.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import '../shell/app_shell.dart';
+import '../theme/arcane.dart';
 import '../theme/motion.dart';
 import '../detail/detail_page.dart';
 import '../widgets/bar_button.dart';
@@ -73,6 +74,18 @@ class ExplorePageState extends State<ExplorePage> {
   bool _paged = false;
   bool _dragging = false;
   String _shown = '';
+
+  /// Arcane 首页/分类页切换：false=首页横向行，true=分类页
+  /// （胶囊+三列网格）。只在影视/动漫/短剧手机版生效，换源
+  /// 回首页。分类页系统返回先回首页，不直接回大厅。
+  bool _arcaneCategory = false;
+  String _arcaneSourceId = '';
+
+  /// Arcane 深色范围：无 scopeKey=影视，anime/shortdrama；
+  /// 漫画 comic、影视库 maccms 不进，保持原样。
+  bool get _arcaneScope =>
+      widget.scopeKey == null ||
+      const {'anime', 'shortdrama'}.contains(widget.scopeKey);
 
   /// 登入提示自動重載守衛：記低上次因「已登入」觸發分類重載的
   /// （站源＋登入保存時間）鍵，避免空狀態 build 時重複重載。
@@ -434,7 +447,18 @@ class ExplorePageState extends State<ExplorePage> {
       final form = AppScope.formFactorOf(context);
       final television = form == FormFactor.television;
       final desktop = form == FormFactor.window;
-      _paged = _swipes(form);
+      // Arcane 手机版不用左右滑分类 pager：首页横向行 +
+      // 分类页胶囊切换，单纵向滚动。
+      final arcane =
+          _arcaneScope &&
+          form == FormFactor.phone &&
+          source != null &&
+          !source.shortVideo;
+      if (source != null && source.id != _arcaneSourceId) {
+        _arcaneSourceId = source.id;
+        _arcaneCategory = false;
+      }
+      _paged = _swipes(form) && !arcane;
       if (!_paged) _resetScroll(explore, deferred: false);
       if (source == null) {
         // 空状态照漫画页那种：大图标+标题+说明+按钮居中，文案按
@@ -454,7 +478,7 @@ class ExplorePageState extends State<ExplorePage> {
             const {'comic', 'anime', 'shortdrama'}.contains(widget.scopeKey)
             ? (widget.sourceScope?.isEmpty ?? SourceSite.values.isEmpty)
             : SourceSite.values.isEmpty;
-        return Scaffold(
+        final emptyPage = Scaffold(
           body: SafeArea(
             bottom: false,
             child: Column(
@@ -494,6 +518,9 @@ class ExplorePageState extends State<ExplorePage> {
             ),
           ),
         );
+        return _arcaneScope && form == FormFactor.phone
+            ? ArcaneTheme.wrap(context, emptyPage)
+            : emptyPage;
       }
       final inset = switch (form) {
         FormFactor.phone => 16.0,
@@ -506,7 +533,7 @@ class ExplorePageState extends State<ExplorePage> {
         // an empty state with a retry instead of a dead tab. The
         // SourceBar stays mounted either way so the user can always
         // switch to another source — never a dead end.
-        return Scaffold(
+        final loadingPage = Scaffold(
           body: SafeArea(
             bottom: false,
             child: Column(
@@ -533,6 +560,7 @@ class ExplorePageState extends State<ExplorePage> {
             ),
           ),
         );
+        return arcane ? ArcaneTheme.wrap(context, loadingPage) : loadingPage;
       }
       final tabs = Padding(
         padding: EdgeInsets.symmetric(
@@ -549,6 +577,17 @@ class ExplorePageState extends State<ExplorePage> {
           onShowAll: _pickCategory,
         ),
       );
+      if (arcane) {
+        return ArcaneTheme.wrap(
+          context,
+          AdultCoverBlurScope(
+            enabled: _adultBlurOn,
+            child: _arcaneCategory
+                ? _arcaneCategoryPage(explore, source, inset)
+                : _arcaneHomePage(explore, source, desktop: desktop),
+          ),
+        );
+      }
       return AdultCoverBlurScope(
         enabled: !television && _adultBlurOn,
         child: Scaffold(
@@ -716,9 +755,11 @@ class ExplorePageState extends State<ExplorePage> {
     ScrollController scroll,
     GlobalKey<PullRefreshState> refreshKey, {
     bool fade = true,
+    bool arcane = false,
   }) {
-    final hero = _hero(explore, tab);
-    final items = explore.itemsIn(tab);
+    // Arcane 分类页照截图：没有 hero 大卡，首项不被 hero 吃掉。
+    final hero = arcane ? null : _hero(explore, tab);
+    final items = arcane ? feed.items : explore.itemsIn(tab);
     // The filter bar stays mounted above every content state — grid,
     // loading, error, and empty — so it never disappears when a filter
     // yields zero results, and its expanded state survives the switch
@@ -754,6 +795,7 @@ class ExplorePageState extends State<ExplorePage> {
           desktop,
           scroll,
           refreshKey,
+          arcane: arcane,
         ),
       );
     }
@@ -823,8 +865,9 @@ class ExplorePageState extends State<ExplorePage> {
     bool phone,
     bool desktop,
     ScrollController controller,
-    GlobalKey<PullRefreshState> refreshKey,
-  ) {
+    GlobalKey<PullRefreshState> refreshKey, {
+    bool arcane = false,
+  }) {
     final heroSection = hero == null
         ? const SizedBox(key: ValueKey('none'), width: double.infinity)
         : Padding(
@@ -860,7 +903,19 @@ class ExplorePageState extends State<ExplorePage> {
             ),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
-              sliver: DramaSliverGrid(
+              sliver: arcane
+                  ? ArcaneSliverGrid(
+                      width: constraints.maxWidth - inset * 2,
+                      items: items,
+                      coverAspect: widget.store.coverCardAspectFor(
+                        explore.source?.id ?? '',
+                        tab.id,
+                      ),
+                      onOpen: (_, drama) => _open(drama),
+                      onMore: (drama) =>
+                          quickFollow(context, widget.store, drama),
+                    )
+                  : DramaSliverGrid(
                 width: constraints.maxWidth - inset * 2,
                 items: items,
                 coverAspect: widget.store.coverCardAspectFor(
@@ -922,6 +977,233 @@ class ExplorePageState extends State<ExplorePage> {
           ],
         );
       },
+    );
+  }
+
+  /// Arcane 首页（截图一）：每个分类一行——大标题 + >，
+  /// 海报横向滚动。分类多时只出前 8 行，避免一进页把全部
+  /// 分类请求打满；行在滚动到时才建 feed（SliverList 懒建）。
+  Widget _arcaneHomePage(
+    ExploreFeed explore,
+    SourceSite source, {
+    required bool desktop,
+  }) {
+    final sections = explore.tabs.take(8).toList();
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _sourceBar(explore, source, desktop: desktop),
+            Expanded(
+              child: PullRefresh(
+                key: _refreshKey,
+                onRefresh: explore.refresh,
+                child: CustomScrollView(
+                  controller: _scroll,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverList.builder(
+                      itemCount: sections.length,
+                      itemBuilder: (context, index) =>
+                          _arcaneSection(explore, sections[index]),
+                    ),
+                    SliverPadding(
+                      padding: EdgeInsets.only(
+                        bottom: 24 + ShellBottomInset.of(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _arcaneSection(ExploreFeed explore, CatalogCategory tab) {
+    final feed = explore.feedOf(tab);
+    final items = feed.items.take(12).toList();
+    final width = MediaQuery.sizeOf(context).width;
+    // 三张整卡 + 第四张露头，照截图。
+    final cardWidth = (width - 32) / 3.18;
+    final coverAspect = widget.store.coverCardAspectFor(
+      explore.source?.id ?? '',
+      tab.id,
+    );
+    final rowHeight = ArcanePosterCard.extentFor(
+      context,
+      cardWidth,
+      coverAspect: coverAspect,
+    );
+    void openCategory() {
+      explore.select(tab.id);
+      setState(() => _arcaneCategory = true);
+    }
+
+    final Widget row;
+    if (items.isEmpty && feed.loading) {
+      row = SizedBox(
+        height: rowHeight,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: 3,
+          separatorBuilder: (_, _) => const SizedBox(width: 12),
+          itemBuilder: (_, _) => Container(
+            width: cardWidth,
+            decoration: BoxDecoration(
+              color: ArcaneTheme.surface,
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+      );
+    } else if (items.isEmpty) {
+      row = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                feed.error.isNotEmpty ? zh('暂时无法加载') : zh('这里还没有剧'),
+                style: const TextStyle(color: ArcaneTheme.textSecondary),
+              ),
+            ),
+            if (feed.error.isNotEmpty)
+              TextButton(
+                onPressed: () => feed.reload(force: true),
+                child: Text(zh('重试')),
+              ),
+          ],
+        ),
+      );
+    } else {
+      row = SizedBox(
+        height: rowHeight,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: items.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 12),
+          itemBuilder: (context, index) {
+            final drama = items[index];
+            return SizedBox(
+              width: cardWidth,
+              child: ArcanePosterCard(
+                key: ValueKey(drama.id),
+                drama: drama,
+                coverAspect: coverAspect,
+                exploreBlur: true,
+                onTap: () => _open(drama),
+                onMore: () => quickFollow(context, widget.store, drama),
+              ),
+            );
+          },
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ArcaneSectionHeader(title: tab.name, onMore: openCategory),
+        row,
+      ],
+    );
+  }
+
+  /// Arcane 分类页（截图二）：返回 + 分类名居中，顶部胶囊，
+  /// 下面三列网格（复用 _content 的筛选/分页/状态逻辑）。
+  /// 换源/搜索保留在右上角小图标，不占截图版面。
+  Widget _arcaneCategoryPage(
+    ExploreFeed explore,
+    SourceSite source,
+    double inset,
+  ) {
+    final tab = explore.tab;
+    final index = explore.tabs.indexWhere((entry) => entry.id == tab.id);
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _arcaneCategory = false);
+      },
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              SizedBox(
+                height: 52,
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                      tooltip: zh('返回'),
+                      onPressed: () =>
+                          setState(() => _arcaneCategory = false),
+                    ),
+                    Expanded(
+                      child: Text(
+                        zhContent(tab.name),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    Builder(
+                      builder: (anchor) => IconButton(
+                        icon: const Icon(Icons.swap_horiz_rounded),
+                        tooltip: zh('切换站源'),
+                        onPressed: () => pickSource(
+                          anchor,
+                          widget.store,
+                          sourceScope: widget.sourceScope,
+                          scopeKey: widget.scopeKey,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.search_rounded),
+                      tooltip: zh('搜索'),
+                      onPressed: () =>
+                          openSearch(context, widget.store, source, scoped: true),
+                    ),
+                  ],
+                ),
+              ),
+              ArcaneCapsuleTabs(
+                labels: [for (final entry in explore.tabs) entry.name],
+                selectedIndex: index < 0 ? 0 : index,
+                onSelected: (value) {
+                  explore.select(explore.tabs[value].id);
+                  if (_scroll.hasClients) _scroll.jumpTo(0);
+                },
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: _content(
+                  explore,
+                  tab,
+                  explore.feedOf(tab),
+                  inset,
+                  false,
+                  const SizedBox.shrink(),
+                  _scroll,
+                  _refreshKey,
+                  arcane: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
