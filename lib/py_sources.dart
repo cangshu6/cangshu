@@ -63,6 +63,11 @@ class PySourceInfo {
     installed: true,
     origin: origin,
     scope: scope,
+    // token 必须 = id：模块页确认后 applyModuleInstall 传
+    // module.token 给 installModule，靠它识别 py 源。漏设时
+    // token 为空串，落到 Go 核心报「安装包已失效」，
+    // 但 prepare 已落盘，看起来像装上又报错（2026-12-25 真机）。
+    token: id,
     python: true,
   );
 }
@@ -326,12 +331,13 @@ class PySources {
         filters,
       ]);
     }
+    final items = _items(info, result);
+    // 这批 py 源失败时常回 {list: [], msg: 原因} 而不是抛错；
+    // 把 msg 透出来，别让 UI 只剩骨架屏/空列表看不出原因。
+    final msg = _cleanText(result['msg']);
+    if (items.isEmpty && msg.isNotEmpty) throw AppFailure(zh(msg));
     final pageCount = intValue(result['pagecount']);
-    return CatalogPage(
-      _items(info, result),
-      hasMore: pageCount > page,
-      page: page,
-    );
+    return CatalogPage(items, hasMore: pageCount > page, page: page);
   }
 
   Future<DramaDetail> detail(Drama drama) async {
@@ -343,7 +349,10 @@ class PySources {
     ]);
     final rows = listValue(result['list']);
     if (rows.isEmpty || rows.first is! Map) {
-      throw AppFailure(zh('py 源详情为空'));
+      // 源失败时把原因放在 msg（如爱瓜详情解析失败），透出来
+      // 代替笼统的「详情为空」，方便定位是源站还是垫片问题。
+      final msg = _cleanText(result['msg']);
+      throw AppFailure(zh(msg.isEmpty ? 'py 源详情为空' : msg));
     }
     final row = Map<String, dynamic>.from(rows.first as Map);
     final detailDrama = _drama(info, row);
@@ -388,7 +397,10 @@ class PySources {
       final urls = listValue(result['urls']);
       if (urls.isNotEmpty) url = stringValue(urls.first);
     }
-    if (url.isEmpty) throw AppFailure(zh('py 源没解析到播放地址'));
+    if (url.isEmpty) {
+      final msg = _cleanText(result['msg']);
+      throw AppFailure(zh(msg.isEmpty ? 'py 源没解析到播放地址' : msg));
+    }
     if (intValue(result['parse']) == 1 &&
         !RegExp(r'\.(m3u8|mp4|mkv|flv)(\?|$)').hasMatch(url)) {
       throw AppFailure(zh('该集需要网页解析（parse=1），py 源直链不可用'));

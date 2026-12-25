@@ -84,6 +84,9 @@ class TvBoxSiteInfo {
     installed: true,
     origin: origin,
     scope: scope,
+    // 同 py 源：token = id，installModule 靠它识别，
+    // 漏设会以空 token 落到 Go 核心报「安装包已失效」。
+    token: id,
     tvbox: true,
   );
 }

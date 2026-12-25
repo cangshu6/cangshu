@@ -1561,6 +1561,31 @@ class NativeRepository extends AppRepository {
             origin: 'local',
           );
         }
+        return null;
+      }
+      // 扩展名被文件管理器/缓存路径改掉时按内容嗅探：
+      // PK 开头是 zip，含 Spider 类的文本是 py 源。
+      // 嗅探不到才交 Go 核心（保持原报错语义）。
+      final bytes = await File(file).readAsBytes();
+      if (bytes.length > 2 && bytes[0] == 0x50 && bytes[1] == 0x4B) {
+        if (_zipLooksPy(bytes)) {
+          return PySources.instance.importBytes(
+            bytes,
+            scope: effectiveScope,
+            fileName: '${path.basenameWithoutExtension(file)}.zip',
+            origin: 'local',
+          );
+        }
+        return null;
+      }
+      final text = utf8.decode(bytes, allowMalformed: true);
+      if (text.contains('class Spider')) {
+        return PySources.instance.importBytes(
+          bytes,
+          scope: effectiveScope,
+          fileName: '${path.basenameWithoutExtension(file)}.py',
+          origin: 'local',
+        );
       }
       return null;
     }
@@ -1687,6 +1712,11 @@ class NativeRepository extends AppRepository {
         TvBoxSources.instance.isTvBox(token)) {
       sourcesRevision.value++;
       return token;
+    }
+    // py/tvbox 形态的 token 不该落到 Go 核心（它只会报
+    // 「安装包已失效」误导排查）；查不到就是已卸载/未落盘。
+    if (PySources.isPyId(token) || TvBoxSources.isTvBoxId(token)) {
+      throw AppFailure(zh('源文件已失效，请重新导入'));
     }
     final result = await _call({
       'action': 'installModule',
