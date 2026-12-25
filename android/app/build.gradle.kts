@@ -3,7 +3,6 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.chaquo.python")
 }
 
 val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.cangshu.app"
@@ -38,11 +37,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk {
-            // Chaquopy 要求 ndk.abiFilters（Build #85）；构建脚本已去掉
-            // --split-per-abi 避免与 splits 冲突（Build #84），只打 arm64。
-            abiFilters += listOf("arm64-v8a")
-        }
         manifestPlaceholders["appLabel"] = "仓鼠"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
@@ -60,29 +54,14 @@ android {
     }
 
     buildTypes {
-        // Flutter 插件给 debug variant 塞了 armeabi-v7a，Chaquopy 17 的
-        // Python 无该 ABI，配置期报错（Build #86/#87）；每个 buildType
-        // 显式清掉只留 arm64-v8a。
         debug {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
-            ndk {
-                abiFilters.clear()
-                abiFilters += listOf("arm64-v8a")
-            }
         }
         release {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
-            ndk {
-                abiFilters.clear()
-                abiFilters += listOf("arm64-v8a")
-            }
         }
         getByName("profile") {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
-            ndk {
-                abiFilters.clear()
-                abiFilters += listOf("arm64-v8a")
-            }
         }
     }
 
@@ -119,48 +98,6 @@ tasks.withType<JavaCompile>().configureEach {
                 val release = generated.replace(integrationPlugin, "")
                 if (release != generated) registrant.writeText(release)
             }
-        }
-    }
-}
-
-// Flutter 给 debug variant 塞 armeabi-v7a，Chaquopy 17 Python 无该 ABI，
-// 配置期报错（#86-#88，abiFilters.clear() 也拦不住插件后注入）。
-// 直接禁用 debug/profile variant，只编 release。
-androidComponents {
-    // Flutter 插件给每个 variant 注入全部 ABI（含 armeabi-v7a），
-    // finalizeDsl 在 variant 创建前最后把 abiFilters 收回 arm64（#91）。
-    finalizeDsl { ext ->
-        ext.defaultConfig.ndk {
-            abiFilters.clear()
-            abiFilters += listOf("arm64-v8a")
-        }
-        ext.buildTypes.forEach { bt ->
-            bt.ndk {
-                abiFilters.clear()
-                abiFilters += listOf("arm64-v8a")
-            }
-        }
-    }
-    // enable/enabled 在本项目 AGP9+newDsl=false 组合下都 unresolved
-    // （#89/#90），用反射调用 setter 绕开脚本编译期引用。
-    beforeVariants(selector().withBuildType("debug")) { builder ->
-        builder.javaClass.methods
-            .firstOrNull { it.name == "setEnable" || it.name == "setEnabled" }
-            ?.invoke(builder, false)
-    }
-    beforeVariants(selector().withBuildType("profile")) { builder ->
-        builder.javaClass.methods
-            .firstOrNull { it.name == "setEnable" || it.name == "setEnabled" }
-            ?.invoke(builder, false)
-    }
-}
-
-chaquopy {
-    defaultConfig {
-        version = "3.12" // 3.13 无 armeabi-v7a，Flutter debug variant 带该 ABI 会报错（Build #86）
-        pip {
-            install("lxml")
-            install("pycryptodome")
         }
     }
 }
