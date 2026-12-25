@@ -60,6 +60,65 @@ class _EpisodeGridState extends State<EpisodeGrid> {
   double _gridHeight = 0;
   int _columns = 5;
   int _revealed = -1;
+  String? _selectedLine;
+  String _lineKey = '';
+  // 當前顯示嘅全域集索引清單（線路過濾後）；冇分組時係全部。
+  List<int> _visible = const [];
+
+  static final _linePrefix = RegExp(
+    r'^\s*([^·•・\-—_]{1,20}?)\s*[·•・\-—_]\s*(.+)$',
+  );
+
+  ({String line, String rest})? _parseLine(String title) {
+    final match = _linePrefix.firstMatch(title.trim());
+    if (match == null) return null;
+    final line = match.group(1)!.trim();
+    final rest = match.group(2)!.trim();
+    if (rest.isEmpty) return null;
+    if (!line.contains('线路') &&
+        !line.contains('線路') &&
+        !line.contains('线') &&
+        !line.contains('線') &&
+        !line.contains('源')) {
+      return null;
+    }
+    return (line: line, rest: rest);
+  }
+
+  /// 線路分組（同詳情頁語義）：≥2條線路且帶前綴過半先激活。
+  List<({String name, List<int> indices})> _lineGroups() {
+    final order = <String>[];
+    final byLine = <String, List<int>>{};
+    var prefixed = 0;
+    for (var i = 0; i < _episodes.length; i++) {
+      final parsed = _parseLine(_episodes[i].title);
+      final name = parsed?.line ?? '其他';
+      if (parsed != null) prefixed++;
+      if (!byLine.containsKey(name)) order.add(name);
+      byLine.putIfAbsent(name, () => []).add(i);
+    }
+    final lines = order.where((name) => name != '其他').length;
+    if (lines < 2 || prefixed * 2 <= _episodes.length) return const [];
+    return [for (final name in order) (name: name, indices: byLine[name]!)];
+  }
+
+  ({String name, List<int> indices})? _activeLine(
+    List<({String name, List<int> indices})> groups,
+  ) {
+    if (groups.isEmpty) return null;
+    final key = '${_episodes.length}:${_episodes.isEmpty ? '' : _episodes.first.id}';
+    if (key != _lineKey) {
+      _lineKey = key;
+      _selectedLine = null;
+    }
+    for (final group in groups) {
+      if (group.name == _selectedLine) return group;
+    }
+    for (final group in groups) {
+      if (group.indices.contains(widget.current)) return group;
+    }
+    return groups.first;
+  }
 
   List<Episode> get _episodes => widget.episodes;
   Set<int> get _selected => widget.selected;
@@ -79,13 +138,17 @@ class _EpisodeGridState extends State<EpisodeGrid> {
     super.dispose();
   }
 
-  double get _top => _listTop + (_headerKey.currentContext?.size?.height ?? 0);
+  bool _hasChips = false;
+  double get _top =>
+      _listTop +
+      (_headerKey.currentContext?.size?.height ?? 0) +
+      (_hasChips ? 44 : 0);
 
   double get _cellWidth =>
       (_gridWidth - widget.inset * 2 - _cellGap * (_columns - 1)) / _columns;
 
   int? _hit(Offset point, {bool exact = false}) {
-    if (_episodes.isEmpty || !_scroll.hasClients) return null;
+    if (_visible.isEmpty || !_scroll.hasClients) return null;
     final pitch = _cellWidth + _cellGap;
     final x = point.dx - widget.inset;
     final y = point.dy + _scroll.offset - _top;
@@ -97,12 +160,12 @@ class _EpisodeGridState extends State<EpisodeGrid> {
             y % _rowExtent > _cellHeight)) {
       return null;
     }
-    final rows = (_episodes.length / _columns).ceil();
+    final rows = (_visible.length / _columns).ceil();
     final column = (x / pitch).floor().clamp(0, _columns - 1);
     final row = (y / _rowExtent).floor().clamp(0, rows - 1);
-    final index = row * _columns + column;
-    if (index < _episodes.length) return index;
-    return exact ? null : _episodes.length - 1;
+    final pos = row * _columns + column;
+    if (pos < _visible.length) return pos;
+    return exact ? null : _visible.length - 1;
   }
 
   void _mark(int index) {
@@ -111,8 +174,8 @@ class _EpisodeGridState extends State<EpisodeGrid> {
     final first = index < _dragAnchor ? index : _dragAnchor;
     final last = index < _dragAnchor ? _dragAnchor : index;
     final range = [
-      for (var item = first; item <= last; item++)
-        if (!_locked(item)) item,
+      for (var pos = first; pos <= last; pos++)
+        if (pos < _visible.length && !_locked(_visible[pos])) _visible[pos],
     ];
     _selected
       ..clear()
@@ -130,7 +193,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
   void _dragStart(Offset point) {
     final index = _hit(point, exact: true);
     if (index == null) return;
-    _dragAdds = !_selected.contains(index);
+    _dragAdds = !_selected.contains(_visible[index]);
     _dragAnchor = index;
     _dragBase = Set.of(_selected);
     _dragPoint = point;
@@ -190,7 +253,9 @@ class _EpisodeGridState extends State<EpisodeGrid> {
 
   void _reveal({required bool animate}) {
     if (!mounted || !_scroll.hasClients || widget.current < 0) return;
-    final top = _top + widget.current ~/ _columns * _rowExtent;
+    final pos = _visible.indexOf(widget.current);
+    if (pos < 0) return;
+    final top = _top + pos ~/ _columns * _rowExtent;
     final position = _scroll.position;
     final view = position.viewportDimension;
     if (top >= position.pixels && top + _cellHeight <= position.pixels + view) {
@@ -236,10 +301,16 @@ class _EpisodeGridState extends State<EpisodeGrid> {
         );
       }
       final selecting = widget.selecting;
+      final groups = _lineGroups();
+      final active = _activeLine(groups);
+      _hasChips = active != null;
+      _visible =
+          active?.indices ??
+          [for (var i = 0; i < _episodes.length; i++) i];
       final rows = SliverFixedExtentList(
         itemExtent: _rowExtent,
         delegate: SliverChildBuilderDelegate(
-          childCount: (_episodes.length / _columns).ceil(),
+          childCount: (_visible.length / _columns).ceil(),
           (context, row) => Padding(
             padding: const EdgeInsets.only(bottom: _cellGap),
             child: Row(
@@ -247,31 +318,37 @@ class _EpisodeGridState extends State<EpisodeGrid> {
               spacing: _cellGap,
               children: [
                 for (
-                  var index = row * _columns;
-                  index < (row + 1) * _columns;
-                  index++
+                  var pos = row * _columns;
+                  pos < (row + 1) * _columns;
+                  pos++
                 )
                   Expanded(
-                    child: index < _episodes.length
+                    child: pos < _visible.length
                         ? _EpisodeCell(
-                            episode: _episodes[index],
+                            episode: _episodes[_visible[pos]],
+                            label: active == null
+                                ? null
+                                : _parseLine(
+                                        _episodes[_visible[pos]].title,
+                                      )?.rest ??
+                                      _episodes[_visible[pos]].label,
                             named: named,
-                            current: index == widget.current,
-                            watched: index < widget.current,
+                            current: _visible[pos] == widget.current,
+                            watched: _visible[pos] < widget.current,
                             selected: selecting
-                                ? _selected.contains(index)
+                                ? _selected.contains(_visible[pos])
                                 : null,
-                            marker: widget.downloaded.contains(index)
+                            marker: widget.downloaded.contains(_visible[pos])
                                 ? Icons.check_rounded
-                                : widget.downloading.contains(index)
+                                : widget.downloading.contains(_visible[pos])
                                 ? Icons.arrow_downward_rounded
                                 : null,
-                            onPressed: _locked(index)
+                            onPressed: _locked(_visible[pos])
                                 ? null
                                 : !selecting
-                                ? () => widget.onPick(index)
+                                ? () => widget.onPick(_visible[pos])
                                 : widget.touch
-                                ? () => _toggle(index)
+                                ? () => _toggle(_visible[pos])
                                 : null,
                           )
                         : const SizedBox.shrink(),
@@ -287,6 +364,40 @@ class _EpisodeGridState extends State<EpisodeGrid> {
           if (widget.header case final header?)
             SliverToBoxAdapter(
               child: KeyedSubtree(key: _headerKey, child: header),
+            ),
+          if (active != null)
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 44,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: EdgeInsets.fromLTRB(widget.inset, 8, widget.inset, 0),
+                  itemCount: groups.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, i) {
+                    final selected = groups[i].name == active.name;
+                    final colors = Theme.of(context).colorScheme;
+                    return ChoiceChip(
+                      label: Text(zh(groups[i].name)),
+                      selected: selected,
+                      onSelected: (_) {
+                        setState(() => _selectedLine = groups[i].name);
+                        if (_scroll.hasClients) _scroll.jumpTo(0);
+                      },
+                      selectedColor: colors.primaryContainer,
+                      labelStyle: TextStyle(
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    );
+                  },
+                ),
+              ),
             ),
           SliverPadding(
             padding: EdgeInsets.fromLTRB(
@@ -337,6 +448,7 @@ class _EpisodeCell extends StatelessWidget {
     required this.selected,
     required this.onPressed,
     this.marker,
+    this.label,
   });
   final Episode episode;
   final bool named;
@@ -345,6 +457,7 @@ class _EpisodeCell extends StatelessWidget {
   final bool? selected;
   final VoidCallback? onPressed;
   final IconData? marker;
+  final String? label;
 
   @override
   Widget build(BuildContext context) {
@@ -366,7 +479,7 @@ class _EpisodeCell extends StatelessWidget {
       button: true,
       selected: selected ?? current,
       label:
-          '${named ? episode.label : '第 ${episode.number} 集'}'
+          '${label ?? (named ? episode.label : '第 ${episode.number} 集')}'
           '${episode.vip ? '，VIP' : ''}'
           '${marker == null
               ? ''
@@ -403,7 +516,7 @@ class _EpisodeCell extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 Padding(
-                  padding: named
+                  padding: named || label != null
                       ? EdgeInsets.fromLTRB(
                           marker == null ? 14 : 24,
                           0,
@@ -412,7 +525,7 @@ class _EpisodeCell extends StatelessWidget {
                         )
                       : EdgeInsets.zero,
                   child: Row(
-                    mainAxisAlignment: named
+                    mainAxisAlignment: named || label != null
                         ? MainAxisAlignment.start
                         : MainAxisAlignment.center,
                     spacing: 4,
@@ -423,10 +536,10 @@ class _EpisodeCell extends StatelessWidget {
                           size: 14,
                           color: foreground,
                         ),
-                      if (named)
+                      if (named || label != null)
                         Expanded(
                           child: Text(
-                            zhContent(episode.label),
+                            zhContent(label ?? episode.label),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: style,
