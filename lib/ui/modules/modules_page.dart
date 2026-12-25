@@ -540,15 +540,22 @@ class _ModulesPageState extends State<ModulesPage>
   /// 文件管理器）读入字节写到缓存文件，文件名带序号避免多选
   /// 时互相覆盖。
   Future<String> _pickedFileLocation(PlatformFile file, int index) async {
+    // 扩展名以选择器给的原文件名为准：prepareModule 靠扩展名
+    // 分流 py/zip。平台缓存路径可能丢扩展名，无路径时旧代码
+    // 一律写成 .zip，.py 源会被当成坏 zip 安装包。
+    final extension = path.extension(file.name).toLowerCase();
     final location = file.path;
-    if (location != null) return location;
+    if (location != null &&
+        (extension.isEmpty || location.toLowerCase().endsWith(extension))) {
+      return location;
+    }
     final size = await file.length();
     if (size == null || size > 8 * 1024 * 1024) {
       throw AppFailure(zh('安装包过大或无法读取'));
     }
     final cached = path.join(
       (await getApplicationCacheDirectory()).path,
-      'module-picked-$index.zip',
+      'module-picked-$index${extension.isEmpty ? '.zip' : extension}',
     );
     await File(cached).writeAsBytes(await file.readAsBytes());
     return cached;
