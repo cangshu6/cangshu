@@ -35,26 +35,22 @@ class _GroupChip extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: onPressed,
-              child: Center(
-                widthFactor: 1,
-                heightFactor: 1,
-                child: SizedBox(
-                  height: m.chip,
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: m.chipPadding),
-                    child: Center(
-                      widthFactor: 1,
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: m.chipText,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: selected
-                              ? colors.onPrimaryContainer
-                              : colors.onSurfaceVariant,
-                        ),
+              child: SizedBox(
+                height: m.chip,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: m.chipPadding),
+                  child: Center(
+                    widthFactor: 1,
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: m.chipText,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.onSurfaceVariant,
                       ),
                     ),
                   ),
@@ -78,8 +74,11 @@ class _EpisodeCell extends StatelessWidget {
     required this.current,
     required this.watched,
     required this.onPressed,
+    this.label,
   });
   final Episode episode;
+  // 線路分組時顯示去掉線路前綴嘅集名；null 用 episode 原 label。
+  final String? label;
   final bool named;
   final bool comic;
   final _Metrics metrics;
@@ -114,7 +113,7 @@ class _EpisodeCell extends StatelessWidget {
             '${comic
                 ? zhContent(episode.title)
                 : named
-                ? zhContent(episode.label)
+                ? zhContent(label ?? episode.label)
                 : '第 ${episode.number} 集'}'
             '${episode.vip ? '，VIP' : ''}',
         excludeSemantics: true,
@@ -134,38 +133,38 @@ class _EpisodeCell extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   if (named)
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        14,
-                        0,
-                        episode.vip ? 36 : 14,
-                        0,
-                      ),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          zhContent(episode.label),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: style,
-                        ),
-                      ),
-                    )
-                  else
-                    Center(child: Text('${episode.number}', style: style)),
-                  if (episode.vip)
-                    Positioned(
-                      right: 5,
-                      top: 4,
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      0,
+                      episode.vip ? 36 : 14,
+                      0,
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
                       child: Text(
-                        'VIP',
-                        style: TextStyle(
-                          fontSize: metrics.cellText - 7,
-                          fontWeight: FontWeight.w800,
-                          color: dark ? vipGold : const Color(0xFFB08200),
-                        ),
+                        zhContent(label ?? episode.label),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style,
                       ),
                     ),
+                  )
+                else
+                  Center(child: Text('${episode.number}', style: style)),
+                if (episode.vip)
+                  Positioned(
+                    right: 5,
+                    top: 4,
+                    child: Text(
+                      'VIP',
+                      style: TextStyle(
+                        fontSize: metrics.cellText - 7,
+                        fontWeight: FontWeight.w800,
+                        color: dark ? vipGold : const Color(0xFFB08200),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -296,10 +295,8 @@ class _CastAvatarState extends State<_CastAvatar> {
       _url = member.avatar;
       return;
     }
-    final cached = widget.store.castAvatarCached(
-      member.name,
-      webdav: widget.webdav,
-    );
+    final cached = widget.store
+        .castAvatarCached(member.name, webdav: widget.webdav);
     if (cached != null && cached.isNotEmpty) {
       _url = cached;
       return;
@@ -325,7 +322,9 @@ class _CastAvatarState extends State<_CastAvatar> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final name = widget.member.name;
-    final initial = name.isEmpty ? '?' : String.fromCharCode(name.runes.first);
+    final initial = name.isEmpty
+        ? '?'
+        : String.fromCharCode(name.runes.first);
     final placeholder = DecoratedBox(
       decoration: BoxDecoration(
         shape: BoxShape.circle,

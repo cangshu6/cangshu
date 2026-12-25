@@ -344,6 +344,9 @@ class _DetailPageState extends State<DetailPage> {
   final _televisionDetail = GlobalKey<TelevisionDetailState>();
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _episodeDrawerScroll = ScrollController();
+  // 多線路選集：用戶揀咗嘅線路名（null = 跟「繼續播放」嗰集所在線路）。
+  String? _selectedLine;
+  String _lineDramaKey = '';
   bool _entered = false;
   PlaybackHandle? _watched;
   late final bool _direct =
@@ -833,7 +836,203 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
+  // ---- 多線路選集分組 ----
+  // 標題形如「線路① · 第7集」「線路2-第01集」：分隔符前嘅前綴含
+  // 線路/線/源字樣先算線路前綴，普通集名唔分組。
+  static final _linePrefix = RegExp(
+    r'^\s*([^·•・\-—_]{1,20}?)\s*[·•・\-—_]\s*(.+)$',
+  );
+
+  ({String line, String rest})? _parseLine(String title) {
+    final match = _linePrefix.firstMatch(title.trim());
+    if (match == null) return null;
+    final line = match.group(1)!.trim();
+    final rest = match.group(2)!.trim();
+    if (rest.isEmpty) return null;
+    if (!line.contains('线路') &&
+        !line.contains('線路') &&
+        !line.contains('线') &&
+        !line.contains('線') &&
+        !line.contains('源')) {
+      return null;
+    }
+    return (line: line, rest: rest);
+  }
+
+  /// 線路分組（保序）：每組係線路名 + 全域集索引清單。
+  /// 少於兩條線路、或帶前綴嘅集唔過半 → 回空清單，介面同以前一樣。
+  List<({String name, List<int> indices})> _lineGroups(
+    DramaDetails details,
+  ) {
+    if (_comic || _novel) return const [];
+    final order = <String>[];
+    final byLine = <String, List<int>>{};
+    var prefixed = 0;
+    for (var i = 0; i < details.episodes.length; i++) {
+      final parsed = _parseLine(details.episodes[i].title);
+      final name = parsed?.line ?? '其他';
+      if (parsed != null) prefixed++;
+      if (!byLine.containsKey(name)) order.add(name);
+      byLine.putIfAbsent(name, () => []).add(i);
+    }
+    final lines = order.where((name) => name != '其他').length;
+    if (lines < 2 || prefixed * 2 <= details.episodes.length) {
+      return const [];
+    }
+    return [
+      for (final name in order) (name: name, indices: byLine[name]!),
+    ];
+  }
+
+  /// 當前顯示嘅線路：用戶揀過用用戶嘅，否則「繼續播放」嗰集
+  /// （resumeIndex）所在線路，再否則第一條。換劇自動重置。
+  ({String name, List<int> indices})? _activeLine(
+    DramaDetails details,
+    List<({String name, List<int> indices})> groups,
+  ) {
+    if (groups.isEmpty) return null;
+    final key = '${details.drama.id}:${details.episodes.length}';
+    if (key != _lineDramaKey) {
+      _lineDramaKey = key;
+      _selectedLine = null;
+    }
+    for (final group in groups) {
+      if (group.name == _selectedLine) return group;
+    }
+    final resume = details.resumeIndex;
+    for (final group in groups) {
+      if (group.indices.contains(resume)) return group;
+    }
+    return groups.first;
+  }
+
+  String _episodeRestTitle(Episode episode) =>
+      _parseLine(episode.title)?.rest ?? episode.label;
+
+  Widget _lineChips(
+    DramaDetails details,
+    _Metrics m,
+    List<({String name, List<int> indices})> groups,
+    ({String name, List<int> indices}) active, {
+    double gutter = 0,
+  }) => SizedBox(
+    height: m.chip + 2,
+    child: HorizontalScrollArrows(
+      builder: (context, controller) => ListView.separated(
+        controller: controller,
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.fromLTRB(gutter, 2, gutter, 0),
+        itemCount: groups.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) => _GroupChip(
+          label: zh(groups[i].name),
+          selected: groups[i].name == active.name,
+          metrics: m,
+          // 切線路只換列表，唔播放。
+          onPressed: () => setState(() => _selectedLine = groups[i].name),
+        ),
+      ),
+    ),
+  );
+
+  /// 線路模式嘅集列表：只顯示當前線路嘅集，集名去前綴；
+  /// cell 撳落去傳嘅係全域索引（indices 入面嘅原位置），唔會錯位。
+  Widget _lineRows(
+    DramaDetails details,
+    _Metrics m,
+    ({String name, List<int> indices}) active, {
+    double gutter = 0,
+  }) {
+    final current = details.currentIndex;
+    final extent = _cellExtent(m);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = _columnsFor(
+          details,
+          m,
+          constraints.maxWidth - gutter * 2,
+        );
+        final indices = active.indices;
+        Widget cell(int offset) {
+          final index = indices[offset];
+          final episode = details.episodes[index];
+          return _EpisodeCell(
+            key: index == current
+                ? _currentEpisode
+                : ValueKey('episode-$index'),
+            episode: episode,
+            label: _episodeRestTitle(episode),
+            named: true,
+            comic: false,
+            metrics: m,
+            current: index == current,
+            watched: current != null && index < current,
+            onPressed: () => _play(index),
+          );
+        }
+
+        return Padding(
+          padding: EdgeInsets.symmetric(horizontal: gutter),
+          child: Column(
+            spacing: m.cellGap,
+            children: [
+              for (var row = 0; row < indices.length; row += columns)
+                SizedBox(
+                  height: extent,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: m.cellGap,
+                    children: [
+                      for (
+                        var offset = row;
+                        offset < row + columns;
+                        offset++
+                      )
+                        Expanded(
+                          child: offset < indices.length
+                              ? cell(offset)
+                              : const SizedBox.shrink(),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void _locate(int index) {
+    // 線路模式：先切去該集所在線路，再捲到高亮格。
+    final groups = _lineGroups(_details!);
+    if (groups.isNotEmpty) {
+      for (final group in groups) {
+        if (group.indices.contains(index)) {
+          setState(() => _selectedLine = group.name);
+          break;
+        }
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _currentEpisode.currentContext;
+        if (target == null || !target.mounted) return;
+        final box = target.findRenderObject();
+        final position = Scrollable.maybeOf(
+          target,
+          axis: Axis.vertical,
+        )?.position;
+        if (box == null || position == null) return;
+        unawaited(
+          position.ensureVisible(
+            box,
+            alignment: 0.3,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+          ),
+        );
+      });
+      return;
+    }
     final group = index ~/ episodeGroupSize;
     _details!.selectGroup(group);
     final pager = _groupPager;
@@ -1090,7 +1289,18 @@ class _DetailPageState extends State<DetailPage> {
                   child: _episodeHeader(details, m),
                 ),
               ),
-              if (details.groupCount > 1)
+              if (_lineGroups(details) case final lineGroups
+                  when lineGroups.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: _lineChips(
+                    details,
+                    m,
+                    lineGroups,
+                    _activeLine(details, lineGroups)!,
+                    gutter: 20,
+                  ),
+                )
+              else if (details.groupCount > 1)
                 SliverToBoxAdapter(
                   child: SizedBox(
                     height: m.chip + 2,
@@ -1223,7 +1433,18 @@ class _DetailPageState extends State<DetailPage> {
                 height: desktop ? 44 : 48,
                 child: _episodeHeader(details, m),
               ),
-              if (details.groupCount > 1)
+              if (_lineGroups(details) case final lineGroups
+                  when lineGroups.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: _lineChips(
+                    details,
+                    m,
+                    lineGroups,
+                    _activeLine(details, lineGroups)!,
+                  ),
+                )
+              else if (details.groupCount > 1)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Wrap(
@@ -1945,10 +2166,19 @@ class _DetailPageState extends State<DetailPage> {
     _scaffoldKey.currentState?.openEndDrawer();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_episodeDrawerScroll.hasClients) return;
-      final current = _details?.currentIndex ?? 0;
+      final details = _details;
+      final current = details?.currentIndex ?? 0;
+      var offset = current;
+      if (details != null) {
+        final active = _activeLine(details, _lineGroups(details));
+        if (active != null) {
+          final at = active.indices.indexOf(current);
+          if (at >= 0) offset = at;
+        }
+      }
       final position = _episodeDrawerScroll.position;
       _episodeDrawerScroll.jumpTo(
-        (current * 52.0 - 104).clamp(0.0, position.maxScrollExtent),
+        (offset * 52.0 - 104).clamp(0.0, position.maxScrollExtent),
       );
     });
   }
@@ -1958,6 +2188,11 @@ class _DetailPageState extends State<DetailPage> {
     final colors = Theme.of(context).colorScheme;
     final current = details.currentIndex;
     final named = episodesNamed(details.episodes);
+    final lineGroups = _lineGroups(details);
+    final activeLine = _activeLine(details, lineGroups);
+    final drawerIndices =
+        activeLine?.indices ??
+        [for (var i = 0; i < details.episodes.length; i++) i];
     return Drawer(
       width: 320,
       child: SafeArea(
@@ -1990,13 +2225,16 @@ class _DetailPageState extends State<DetailPage> {
               child: ListView.builder(
                 controller: _episodeDrawerScroll,
                 itemExtent: 52,
-                itemCount: details.episodes.length,
-                itemBuilder: (context, index) {
+                itemCount: drawerIndices.length,
+                itemBuilder: (context, offset) {
+                  final index = drawerIndices[offset];
                   final episode = details.episodes[index];
                   final isCurrent = index == current;
                   return ListTile(
                     title: Text(
-                      named || _comic || _novel
+                      activeLine != null
+                          ? zh(_episodeRestTitle(episode))
+                          : named || _comic || _novel
                           ? zh(episode.title)
                           : '${episode.number}',
                       maxLines: 1,
@@ -2630,6 +2868,15 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _swipeGroups(DramaDetails details, _Metrics m, {double gutter = 0}) {
+    final lineGroups = _lineGroups(details);
+    if (lineGroups.isNotEmpty) {
+      return _lineRows(
+        details,
+        m,
+        _activeLine(details, lineGroups)!,
+        gutter: gutter,
+      );
+    }
     final pager = _groupPagerFor(details);
     final group = details.group;
     WidgetsBinding.instance.addPostFrameCallback((_) => _followGroup(group));
@@ -2771,6 +3018,10 @@ class _DetailPageState extends State<DetailPage> {
       math.max(m.cell, MediaQuery.textScalerOf(context).scale(m.cellText) + 28);
 
   Widget _grid(DramaDetails details, _Metrics m) {
+    final lineGroups = _lineGroups(details);
+    if (lineGroups.isNotEmpty) {
+      return _lineRows(details, m, _activeLine(details, lineGroups)!);
+    }
     final extent = _cellExtent(m);
     return LayoutBuilder(
       builder: (context, constraints) {
