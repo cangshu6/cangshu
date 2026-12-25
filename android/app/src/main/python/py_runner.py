@@ -12,6 +12,23 @@ import traceback
 
 _LOCK = threading.RLock()
 _INSTANCES = {}  # key -> (mtime, spider)
+_KEY_LOCKS = {}  # key -> RLock：同源串行、不同源并行
+
+
+def _key_lock(key):
+    with _LOCK:
+        lock = _KEY_LOCKS.get(key)
+        if lock is None:
+            lock = _KEY_LOCKS[key] = threading.RLock()
+        return lock
+
+
+def set_proxy(url):
+    # Kotlin 每次调用前写入系统代理（空串=无代理直连），
+    # base.spider 每请求现读。Go 核心走系统代理，py 不跟
+    # 时大部分源在真机直连被拦、分类页只剩骨架屏。
+    os.environ["CANGSHU_PROXY"] = url or ""
+    return "ok"
 
 
 def _load(path, key):
@@ -50,8 +67,11 @@ def call(payload_json):
         key = req.get("key") or path
         action = req["action"]
         args = req.get("args") or []
-        with _LOCK:
-            spider = _load(path, key)
+        # 只锁同源：旧版全局锁 + Kotlin 单线程池时，一个源
+        # 网络重试几十秒会堵住后面所有源的分类/列表。
+        with _key_lock(key):
+            with _LOCK:
+                spider = _load(path, key)
             fn = getattr(spider, action)
             result = fn(*args)
         return json.dumps({"ok": True, "result": _jsonable(result)}, ensure_ascii=False)
@@ -66,8 +86,9 @@ def call(payload_json):
 
 
 def evict(key):
-    with _LOCK:
-        item = _INSTANCES.pop(key, None)
+    with _key_lock(key):
+        with _LOCK:
+            item = _INSTANCES.pop(key, None)
         if item:
             try:
                 item[1].destroy()
