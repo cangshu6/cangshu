@@ -16,6 +16,7 @@ class FloatingTabBar extends StatelessWidget {
     required this.onSelected,
     this.onReorder,
     this.neon = false,
+    this.arcane = false,
   });
 
   final List<FloatingTabItem> items;
@@ -26,12 +27,17 @@ class FloatingTabBar extends StatelessWidget {
   final void Function(int oldIndex, int newIndex)? onReorder;
   final bool neon;
 
-  static const double height = 58;
+  /// Arcane 深色毛玻璃（影视/动漫/短剧，照截图）：深色半透明
+  /// 悬浮胶囊、图标+文字常显、选中白玻璃胶囊。AppShell 只
+  /// 服务这三个子软件，由它开启；其他地方默认关。
+  final bool arcane;
+
+  static const double height = 66;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
+    final dark = arcane || theme.brightness == Brightness.dark;
     return RepaintBoundary(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
@@ -45,11 +51,17 @@ class FloatingTabBar extends StatelessWidget {
                 gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [
-                    Colors.white.withValues(alpha: dark ? 0.14 : 0.42),
-                    Colors.white.withValues(alpha: dark ? 0.05 : 0.18),
-                    Colors.white.withValues(alpha: dark ? 0.10 : 0.30),
-                  ],
+                  colors: arcane
+                      ? [
+                          const Color(0xFF2A2B34).withValues(alpha: 0.72),
+                          const Color(0xFF17181F).withValues(alpha: 0.62),
+                          const Color(0xFF23242E).withValues(alpha: 0.68),
+                        ]
+                      : [
+                          Colors.white.withValues(alpha: dark ? 0.14 : 0.42),
+                          Colors.white.withValues(alpha: dark ? 0.05 : 0.18),
+                          Colors.white.withValues(alpha: dark ? 0.10 : 0.30),
+                        ],
                 ),
                 border: Border.all(
                   color: Colors.white.withValues(alpha: dark ? 0.28 : 0.65),
@@ -80,7 +92,7 @@ class FloatingTabBar extends StatelessWidget {
                             left: tabWidth * selectedIndex,
                             top: 0,
                             width: tabWidth,
-                            height: 48,
+                            height: 56,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 2,
@@ -149,6 +161,7 @@ class FloatingTabBar extends StatelessWidget {
                                           item: items[i],
                                           selected: i == selectedIndex,
                                           neon: neon,
+                                          arcane: arcane,
                                           onTap: () => onSelected(i),
                                         )
                                       : DragTarget<int>(
@@ -171,6 +184,7 @@ class FloatingTabBar extends StatelessWidget {
                                                       selected:
                                                           i == selectedIndex,
                                                       neon: neon,
+                                                      arcane: arcane,
                                                       onTap: () {},
                                                     ),
                                                   ),
@@ -182,6 +196,7 @@ class FloatingTabBar extends StatelessWidget {
                                                     selected:
                                                         i == selectedIndex,
                                                     neon: neon,
+                                                    arcane: arcane,
                                                     onTap: () =>
                                                         onSelected(i),
                                                   ),
@@ -191,6 +206,7 @@ class FloatingTabBar extends StatelessWidget {
                                                   selected:
                                                       i == selectedIndex,
                                                   neon: neon,
+                                                  arcane: arcane,
                                                   onTap: () => onSelected(i),
                                                 ),
                                               ),
@@ -232,11 +248,13 @@ class _FloatingTab extends StatelessWidget {
     required this.selected,
     required this.neon,
     required this.onTap,
+    this.arcane = false,
   });
 
   final FloatingTabItem item;
   final bool selected;
   final bool neon;
+  final bool arcane;
   final VoidCallback onTap;
 
   @override
@@ -245,7 +263,9 @@ class _FloatingTab extends StatelessWidget {
     final scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
     // 圖示透明變色：未選半透明、選中實色（霓虹青、原版主色）。
-    final foreground = selected
+    final foreground = arcane
+        ? (selected ? Colors.white : Colors.white.withValues(alpha: 0.62))
+        : selected
         ? (neon
               ? (dark ? const Color(0xFF67E8F9) : const Color(0xFF0891B2))
               : scheme.primary)
@@ -261,7 +281,7 @@ class _FloatingTab extends StatelessWidget {
         splashColor: Colors.white.withValues(alpha: 0.10),
         highlightColor: Colors.white.withValues(alpha: 0.06),
         child: SizedBox(
-          height: 48,
+          height: 56,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -270,14 +290,14 @@ class _FloatingTab extends StatelessWidget {
                 curve: Curves.easeOutBack,
                 scale: selected ? 1.12 : 1.0,
                 child: IconTheme(
-                  data: IconThemeData(color: foreground, size: 22),
+                  data: IconThemeData(color: foreground, size: arcane ? 24 : 22),
                   child: selected ? item.selectedIcon : item.icon,
                 ),
               ),
               AnimatedSize(
                 duration: const Duration(milliseconds: 320),
                 curve: Curves.easeOutBack,
-                child: selected
+                child: selected || arcane
                     ? Padding(
                         padding: const EdgeInsets.only(top: 1),
                         child: Text(
@@ -285,7 +305,7 @@ class _FloatingTab extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.labelSmall?.copyWith(
-                            fontSize: 10.5,
+                            fontSize: arcane ? 11.5 : 10.5,
                             height: 1.1,
                             fontWeight: FontWeight.w700,
                             color: foreground,
