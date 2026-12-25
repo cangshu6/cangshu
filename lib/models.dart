@@ -323,6 +323,8 @@ class SourceSite {
     this.macCms = false,
     this.tabOnly = false,
     this.scope = '',
+    this.python = false,
+    this.tvbox = false,
   });
   factory SourceSite.fromJson(Map<String, dynamic> json) => SourceSite(
     stringValue(json['id']),
@@ -372,6 +374,8 @@ class SourceSite {
     macCms: json['maccms'] == true,
     tabOnly: json['tabOnly'] == true,
     scope: stringValue(json['scope']),
+    python: json['python'] == true,
+    tvbox: json['tvbox'] == true,
   );
   final String id;
   final String name;
@@ -469,6 +473,10 @@ class SourceSite {
   final bool tabOnly;
   // 子软件命名空间（video/comic/...）：物理分开存放的目录。
   final String scope;
+  // 仓鼠 py 源（内嵌 Python 运行，Dart 层路由，不经 Go 核心）。
+  final bool python;
+  // TVBox 订阅导入的采集站（Dart 层 MacCMS 适配，不经 Go 核心）。
+  final bool tvbox;
 
   /// 實際生效的收藏種類：有申報用申報；有 library 能力但冇申報
   /// 時預設只有 favorites（向後相容舊模組）；冇 library 能力回空。
@@ -524,8 +532,25 @@ class SourceSite {
   static List<SourceSite> _all = const [];
   static List<SourceSite> _available = const [];
 
+  static List<SourceSite> _python = const [];
+  static List<SourceSite> _tvbox = const [];
+
   static void install(Iterable<SourceSite> sites) {
     _installed = List.unmodifiable(sites.where((site) => site.id.isNotEmpty));
+    _arrange();
+  }
+
+  /// py 源注册表（Dart 层维护）：与 Go 源合并，Go 侧 install
+  /// 刷新时不冲掉 py 源。
+  static void installPython(Iterable<SourceSite> sites) {
+    _python = List.unmodifiable(sites.where((site) => site.id.isNotEmpty));
+    _arrange();
+  }
+
+  /// TVBox 采集站注册表（Dart 层维护）：与 Go/py 源合并，
+  /// Go 侧 install 刷新时不冲掉。
+  static void installTvBox(Iterable<SourceSite> sites) {
+    _tvbox = List.unmodifiable(sites.where((site) => site.id.isNotEmpty));
     _arrange();
   }
 
@@ -537,11 +562,13 @@ class SourceSite {
   static void _arrange() {
     int rank(SourceSite site) {
       final index = _order.indexOf(site.id);
-      return index < 0 ? _order.length + _installed.indexOf(site) : index;
+      if (index >= 0) return index;
+      final all = [..._installed, ..._python, ..._tvbox];
+      return _order.length + all.indexOf(site);
     }
 
     _all = List.unmodifiable(
-      [..._installed]..sort((a, b) => rank(a).compareTo(rank(b))),
+      [..._installed, ..._python, ..._tvbox]..sort((a, b) => rank(a).compareTo(rank(b))),
     );
     _available = List.unmodifiable(_all.where((site) => site.available));
   }

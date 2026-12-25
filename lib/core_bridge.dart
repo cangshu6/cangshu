@@ -25,6 +25,8 @@ import 'diary_service.dart';
 import 'app_update.dart';
 import 'webview_bridge.dart';
 import 'captcha_account.dart';
+import 'py_sources.dart';
+import 'tvbox_sources.dart';
 import 'source_modules.dart';
 import 'zh_script.dart';
 
@@ -238,6 +240,12 @@ abstract class AppRepository {
   }) async => throw AppFailure(zh('当前环境不支持安装模块'));
   Future<void> uninstallModule(String id, {String scope = ''}) async =>
       throw AppFailure(zh('当前环境不支持卸载模块'));
+
+  /// 导入 TVBox 订阅地址到指定子软件（py 源+采集站+lives）。
+  Future<TvBoxImportReport> importTvBoxSubscription(
+    String url, {
+    String scope = '',
+  }) async => throw AppFailure(zh('当前环境不支持 TVBox 订阅'));
 
   /// 傳帳號模組密鑰（base64）俾核心解密加密派送的模組檔案；
   /// 空字串清除（登出）。預設環境唔支援時靜默忽略。
@@ -1524,13 +1532,102 @@ class NativeRepository extends AppRepository {
     sourcesRevision.value++;
   }
 
+
+  /// py 源导入拦截：.py 文件/直链，或 zip 内含 .py（无 JS 模块
+  /// 标记）。非 py 返回 null 走 Go 核心原流程。
+  Future<SourceModule?> _preparePyModule({
+    required String file,
+    required String url,
+    required String scope,
+  }) async {
+    final effectiveScope = scope.isEmpty ? 'video' : scope;
+    if (file.isNotEmpty) {
+      final lower = file.toLowerCase();
+      if (lower.endsWith('.py')) {
+        return PySources.instance.importBytes(
+          await File(file).readAsBytes(),
+          scope: effectiveScope,
+          fileName: path.basename(file),
+          origin: 'local',
+        );
+      }
+      if (lower.endsWith('.zip')) {
+        final bytes = await File(file).readAsBytes();
+        if (_zipLooksPy(bytes)) {
+          return PySources.instance.importBytes(
+            bytes,
+            scope: effectiveScope,
+            fileName: path.basename(file),
+            origin: 'local',
+          );
+        }
+      }
+      return null;
+    }
+    if (url.isNotEmpty && PySources.looksLikePy(url)) {
+      final bytes = await _downloadBytes(url);
+      return PySources.instance.importBytes(
+        bytes,
+        scope: effectiveScope,
+        fileName: path.basename(Uri.parse(url).path),
+        origin: 'local',
+      );
+    }
+    return null;
+  }
+
+  bool _zipLooksPy(List<int> bytes) {
+    try {
+      // 只看中央目录文件名，不解压：含 .py 且无 manifest/main.js。
+      final text = String.fromCharCodes(bytes);
+      final hasPy = RegExp(r'[^\s/]+\.py').hasMatch(text);
+      final hasJs = text.contains('main.js') || text.contains('manifest.json');
+      return hasPy && !hasJs;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<int>> _downloadBytes(String url) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      if (response.statusCode != 200) {
+        throw AppFailure(zh('下载 py 源失败（HTTP ${response.statusCode}）'));
+      }
+      final bytes = <int>[];
+      await for (final chunk in response) {
+        bytes.addAll(chunk);
+        if (bytes.length > 8 * 1024 * 1024) {
+          throw AppFailure(zh('py 源文件过大'));
+        }
+      }
+      return bytes;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   @override
   Future<List<SourceModule>> modules({String scope = ''}) async {
     _adminPermission();
     final result = await _call({'action': 'modules', 'scope': scope});
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
     return [
       for (final row in result['items'] as List? ?? const [])
         SourceModule.fromJson(Map<String, dynamic>.from(row as Map)),
+      for (final info in PySources.instance.list(scope: scope))
+        info.toModule(),
+      for (final info in TvBoxSources.instance.list(scope: scope))
+        info.toModule(),
     ];
   }
 
@@ -1563,6 +1660,8 @@ class NativeRepository extends AppRepository {
     String scope = '',
   }) async {
     _adminPermission();
+    final pyModule = await _preparePyModule(file: file, url: url, scope: scope);
+    if (pyModule != null) return pyModule;
     return SourceModule.fromJson(
       await _call({
         'action': 'prepareModule',
@@ -1582,6 +1681,13 @@ class NativeRepository extends AppRepository {
     String scope = '',
   }) async {
     _adminPermission();
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(token) ||
+        TvBoxSources.instance.isTvBox(token)) {
+      sourcesRevision.value++;
+      return token;
+    }
     final result = await _call({
       'action': 'installModule',
       'token': token,
@@ -1601,6 +1707,22 @@ class NativeRepository extends AppRepository {
   @override
   Future<void> uninstallModule(String id, {String scope = ''}) async {
     _adminPermission();
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (TvBoxSources.instance.isTvBox(id)) {
+      await TvBoxSources.instance.uninstall(id);
+      catalogUpdates.clearSource(id);
+      bumpCatalogEpoch(id);
+      sourcesRevision.value++;
+      return;
+    }
+    if (PySources.instance.isPy(id)) {
+      await PySources.instance.uninstall(id);
+      catalogUpdates.clearSource(id);
+      bumpCatalogEpoch(id);
+      sourcesRevision.value++;
+      return;
+    }
     final result = await _call({
       'action': 'uninstallModule',
       'source': id,
@@ -1609,6 +1731,20 @@ class NativeRepository extends AppRepository {
     catalogUpdates.clearSource(id);
     bumpCatalogEpoch(id);
     _installSources(result['sources']);
+  }
+
+  @override
+  Future<TvBoxImportReport> importTvBoxSubscription(
+    String url, {
+    String scope = '',
+  }) async {
+    _adminPermission();
+    final report = await TvBoxSources.instance.importSubscription(
+      url,
+      scope: scope.isEmpty ? 'video' : scope,
+    );
+    sourcesRevision.value++;
+    return report;
   }
 
   @override
@@ -1663,6 +1799,8 @@ class NativeRepository extends AppRepository {
       if (external != null) 'downloads': path.join(external.path, 'downloads'),
     });
     _installSources(build['sources']);
+    await PySources.instance.refresh();
+    await TvBoxSources.instance.refresh();
     // BackgroundDownloads.prepare() 只喺 Android 先做嘢，而且同首頁
     // 顯示無關：唔 await，失敗吞錯唔阻冷啟動。SystemProxyMonitor
     // 要同步監聽，唔郁。
@@ -1682,6 +1820,14 @@ class NativeRepository extends AppRepository {
     bool force = false,
     String lane = '',
   }) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(source)) {
+      return PySources.instance.categories(source);
+    }
+    if (TvBoxSources.instance.isTvBox(source)) {
+      return TvBoxSources.instance.categories(source);
+    }
     await _awaitSource(source);
     final scope = 'categories-$source${lane.isEmpty ? '' : '-$lane'}';
     final result = await _read(scope, {
@@ -1724,8 +1870,29 @@ class NativeRepository extends AppRepository {
     bool force = false,
     Map<String, String> filters = const {},
     bool tagSearch = false,
-  }) async => CatalogPage.fromJson(
-    await _read(
+  }) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(source)) {
+      return PySources.instance.catalog(
+        source,
+        page: page,
+        query: query,
+        category: category,
+        filters: filters,
+      );
+    }
+    if (TvBoxSources.instance.isTvBox(source)) {
+      return TvBoxSources.instance.catalog(
+        source,
+        page: page,
+        query: query,
+        category: category,
+        filters: filters,
+      );
+    }
+    return CatalogPage.fromJson(
+      await _read(
       (switch ((query.isEmpty, lane.isEmpty)) {
             // 搜尋都要帶 lane：唔帶嘅話同站源搜尋（例如日本AV
             // ⇄ 查番號）同模組搜尋頁共用 scope 互相取消。
@@ -1754,39 +1921,122 @@ class NativeRepository extends AppRepository {
         if (filters.isNotEmpty) 'filters': filters,
         if (tagSearch) 'tagSearch': true,
       },
-    ),
-  );
+      ),
+    );
+  }
+
   @override
-  Future<CatalogPage> cached(String source, {String category = ''}) async =>
-      CatalogPage.fromJson(
+  Future<CatalogPage> cached(String source, {String category = ''}) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(source) ||
+        TvBoxSources.instance.isTvBox(source)) {
+      return CatalogPage(const []);
+    }
+    return CatalogPage.fromJson(
         await _call({
           'action': 'cached',
           'source': source,
           'category': category,
         }),
       );
+  }
+
+  // py 源聚合搜索结果暂存（searchId -> 快照），poll 时与 Go 合并。
+  final _pySearches = <String, SearchProgress>{};
+
   @override
   Future<SearchProgress> searchStart(
     List<String> sources,
     String query, {
     bool tagSearch = false,
-  }) async => SearchProgress.fromJson(
-    // Plain _call, not _read: the core session runs on its own
-    // background context and polls are cheap snapshots, so there is
-    // no read scope to cancel — cancellation is the explicit
-    // searchCancel below plus the page's generation guard.
-    await _call({
-      'action': 'searchStart',
-      'sources': sources,
-      'query': query,
-      'page': 1,
-      if (tagSearch) 'tagSearch': true,
-    }),
-  );
+  }) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    bool isDart(String s) =>
+        PySources.instance.isPy(s) || TvBoxSources.instance.isTvBox(s);
+    final pySources = sources.where(isDart).toList();
+    final goSources = sources.where((s) => !isDart(s)).toList();
+    SearchProgress? goProgress;
+    if (goSources.isNotEmpty) {
+      goProgress = SearchProgress.fromJson(
+        await _call({
+          'action': 'searchStart',
+          'sources': goSources,
+          'query': query,
+          'page': 1,
+          if (tagSearch) 'tagSearch': true,
+        }),
+      );
+    }
+    if (pySources.isEmpty) return goProgress!;
+    final items = <Drama>[];
+    final doneSources = <String>[];
+    final failures = <String, String>{};
+    for (final source in pySources) {
+      try {
+        final page = PySources.instance.isPy(source)
+            ? await PySources.instance.catalog(source, query: query)
+            : await TvBoxSources.instance.catalog(source, query: query);
+        items.addAll(page.items);
+        doneSources.add(source);
+      } catch (e) {
+        failures[source] = '$e';
+      }
+    }
+    final id = goProgress?.id ?? 'py-search-${DateTime.now().microsecondsSinceEpoch}';
+    final merged = SearchProgress(
+      id: id,
+      query: query,
+      items: [...?goProgress?.items, ...items],
+      sources: [...?goProgress?.sources, ...doneSources],
+      pending: goProgress?.pending ?? const [],
+      failures: {...?goProgress?.failures, ...failures},
+      total: sources.length,
+      done: (goProgress?.done ?? 0) + doneSources.length + failures.length,
+      finished: goProgress?.finished ?? true,
+    );
+    _pySearches[id] = merged;
+    return merged;
+  }
+
   @override
-  Future<SearchProgress> searchPoll(String id) async => SearchProgress.fromJson(
-    await _call({'action': 'searchPoll', 'search': id}),
-  );
+  Future<SearchProgress> searchPoll(String id) async {
+    final py = _pySearches[id];
+    if (id.startsWith('py-search-')) {
+      return py ?? const SearchProgress(finished: true);
+    }
+    final go = SearchProgress.fromJson(
+      await _call({'action': 'searchPoll', 'search': id}),
+    );
+    if (py == null) return go;
+    final merged = SearchProgress(
+      id: id,
+      query: go.query,
+      items: [
+        ...go.items,
+        ...py.items.where(
+          (d) =>
+              PySources.instance.isPy(d.source) ||
+              TvBoxSources.instance.isTvBox(d.source),
+        ),
+      ],
+      sources: [
+        ...go.sources,
+        ...py.sources.where(
+          (s) =>
+              PySources.instance.isPy(s) || TvBoxSources.instance.isTvBox(s),
+        ),
+      ],
+      pending: go.pending,
+      failures: {...go.failures, ...py.failures},
+      total: py.total,
+      done: go.done + py.sources.length + py.failures.length,
+      finished: go.finished,
+    );
+    if (go.finished) _pySearches.remove(id);
+    return merged;
+  }
   @override
   Future<void> searchCancel(String id) async {
     try {
@@ -1806,6 +2056,12 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<String> cover(Drama drama, {bool force = false}) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(drama.source) ||
+        TvBoxSources.instance.isTvBox(drama.source)) {
+      return _pyCover(drama, force: force);
+    }
     final key = '${drama.id}\u0000${drama.cover}';
     final known = force ? null : _coverPaths[key];
     if (known != null) {
@@ -1832,6 +2088,24 @@ class NativeRepository extends AppRepository {
     return _rememberCover(key, converted);
   }
 
+
+  Future<String> _pyCover(Drama drama, {bool force = false}) async {
+    if (drama.cover.isEmpty) throw AppFailure(zh('海报暂不可用'));
+    final key = '${drama.id}\u0000${drama.cover}';
+    final known = force ? null : _coverPaths[key];
+    if (known != null && await File(known).exists()) return known;
+    final bytes = await _downloadBytes(drama.cover);
+    final cache = await getApplicationCacheDirectory();
+    final file = File(
+      path.join(
+        cache.path,
+        'py-cover-${sha256.convert(utf8.encode(key)).toString().substring(0, 16)}',
+      ),
+    );
+    await file.writeAsBytes(bytes, flush: true);
+    return _rememberCover(key, file.path);
+  }
+
   String _rememberCover(String key, String path) {
     _coverPaths.remove(key);
     _coverPaths[key] = path;
@@ -1855,6 +2129,16 @@ class NativeRepository extends AppRepository {
       return cached.detail;
     }
     _detailCache.remove(key);
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(drama.source) ||
+        TvBoxSources.instance.isTvBox(drama.source)) {
+      final result = PySources.instance.isPy(drama.source)
+          ? await PySources.instance.detail(drama)
+          : await TvBoxSources.instance.detail(drama);
+      _detailCache[key] = (detail: result, at: DateTime.now());
+      return result;
+    }
     await _awaitSource(drama.source);
     final result = DramaDetail.fromJson(
       await _callRetryTimeout({'action': 'detail', 'drama': drama.toJson()}),
@@ -1876,6 +2160,10 @@ class NativeRepository extends AppRepository {
 
   @override
   Future<List<ComicPage>> comicPages(Drama drama, Episode episode) async {
+    await PySources.instance.ensureLoaded();
+    if (PySources.instance.isPy(drama.source)) {
+      return PySources.instance.comicPages(drama, episode);
+    }
     final result = await _call({
       'action': 'comicPages',
       'drama': drama.toJson(),
@@ -1961,17 +2249,27 @@ class NativeRepository extends AppRepository {
     Episode episode, {
     int quality = 0,
     bool adBlock = true,
-  }) async => PlaybackPlan.fromJson(
-    await _call({
-      'action': 'resolve',
-      'drama': drama.toJson(),
-      'chapter': episode.raw,
-      'index': episode.number,
-      'quality': quality,
-      'adBlock': adBlock,
-      'sequence': ++_playbackSequence,
-    }),
-  );
+  }) async {
+    await PySources.instance.ensureLoaded();
+    await TvBoxSources.instance.ensureLoaded();
+    if (PySources.instance.isPy(drama.source)) {
+      return PySources.instance.resolve(drama, episode);
+    }
+    if (TvBoxSources.instance.isTvBox(drama.source)) {
+      return TvBoxSources.instance.resolve(drama, episode);
+    }
+    return PlaybackPlan.fromJson(
+      await _call({
+        'action': 'resolve',
+        'drama': drama.toJson(),
+        'chapter': episode.raw,
+        'index': episode.number,
+        'quality': quality,
+        'adBlock': adBlock,
+        'sequence': ++_playbackSequence,
+      }),
+    );
+  }
   @override
   Future<PlaybackPlan> fallback(PlaybackPlan current) async =>
       PlaybackPlan.fromJson(
