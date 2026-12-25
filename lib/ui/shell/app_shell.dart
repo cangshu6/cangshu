@@ -830,10 +830,6 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       child: Center(
                         heightFactor: 1,
                         child: FloatingTabBar(
-                        // AppShell 只服务影视/动漫/短剧：底部导航
-                        // 用 Arcane 深色悬浮毛玻璃，页签不变
-                        // （发现/追剧/我的，影视另有影视库/直播）。
-                        arcane: true,
                         selectedIndex: tabs.indexOf(_tab),
                         onSelected: (index) => _tap(tabs[index]),
                         items: [

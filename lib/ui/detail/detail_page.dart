@@ -30,7 +30,6 @@ import '../widgets/glass.dart';
 import '../widgets/horizontal_scroll_bar.dart';
 import '../widgets/detail_actions.dart';
 import '../widgets/follow_button.dart';
-import '../theme/arcane.dart';
 import '../theme/motion.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/pull_refresh.dart';
@@ -387,13 +386,6 @@ class _DetailPageState extends State<DetailPage> {
 
   bool get _novel =>
       widget.drama.novel || SourceSite.byId(widget.drama.source).novel;
-
-  /// Arcane 深色详情：影视/动漫/短剧（非漫画非小说）才进；
-  /// 详情页没有 scope 参数，靠 drama 的 comic/novel 标记区分，
-  /// 漫画详情保持原样。电视版不改。
-  bool get _arcane => !_comic && !_novel;
-  bool get _arcanePhone =>
-      _arcane && AppScope.formFactorOf(context) == FormFactor.phone;
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -923,58 +915,7 @@ class _DetailPageState extends State<DetailPage> {
     List<({String name, List<int> indices})> groups,
     ({String name, List<int> indices}) active, {
     double gutter = 0,
-  }) {
-    // Arcane 手机版：线路文字页签 + 金色下划线（截图样式），
-    // 切换行为与胶囊版一致（只换列表不播放）。
-    if (_arcanePhone) {
-      return SizedBox(
-        height: 40,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.symmetric(horizontal: gutter),
-          itemCount: groups.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 26),
-          itemBuilder: (context, i) {
-            final selected = groups[i].name == active.name;
-            return InkWell(
-              onTap: () => setState(() => _selectedLine = groups[i].name),
-              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-              splashFactory: NoSplash.splashFactory,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    zh(groups[i].name),
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: selected
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: selected
-                          ? ArcaneTheme.textPrimary
-                          : ArcaneTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    height: 3,
-                    width: 34,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? ArcaneTheme.accent
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      );
-    }
-    return SizedBox(
+  }) => SizedBox(
     height: m.chip + 2,
     child: HorizontalScrollArrows(
       builder: (context, controller) => ListView.separated(
@@ -992,8 +933,7 @@ class _DetailPageState extends State<DetailPage> {
         ),
       ),
     ),
-    );
-  }
+  );
 
   /// 線路模式嘅集列表：只顯示當前線路嘅集，集名去前綴；
   /// cell 撳落去傳嘅係全域索引（indices 入面嘅原位置），唔會錯位。
@@ -1004,6 +944,7 @@ class _DetailPageState extends State<DetailPage> {
     double gutter = 0,
   }) {
     final current = details.currentIndex;
+    final extent = _cellExtent(m);
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = _columnsFor(
@@ -1011,7 +952,6 @@ class _DetailPageState extends State<DetailPage> {
           m,
           constraints.maxWidth - gutter * 2,
         );
-        final extent = _arcaneExtent(m, constraints.maxWidth - gutter * 2);
         final indices = active.indices;
         Widget cell(int offset) {
           final index = indices[offset];
@@ -1024,7 +964,6 @@ class _DetailPageState extends State<DetailPage> {
             label: _episodeRestTitle(episode),
             named: true,
             comic: false,
-            arcane: _arcanePhone,
             metrics: m,
             current: index == current,
             watched: current != null && index < current,
@@ -1139,18 +1078,13 @@ class _DetailPageState extends State<DetailPage> {
           ),
         );
       }
+      if (_curtain) return _transition(widget.drama);
       final form = AppScope.formFactorOf(context);
       if (form == FormFactor.television) return _televisionPage(details);
-      final Widget page;
-      if (_curtain) {
-        page = _transition(widget.drama);
-      } else if (form == FormFactor.phone ||
-          MediaQuery.sizeOf(context).width < 840) {
-        page = _phonePage(details);
-      } else {
-        page = _widePage(details, desktop: form == FormFactor.window);
+      if (form == FormFactor.phone || MediaQuery.sizeOf(context).width < 840) {
+        return _phonePage(details);
       }
-      return _arcane ? ArcaneTheme.wrap(context, page) : page;
+      return _widePage(details, desktop: form == FormFactor.window);
     },
   );
 
@@ -1265,7 +1199,6 @@ class _DetailPageState extends State<DetailPage> {
   );
 
   Widget _phonePage(DramaDetails details) {
-    if (_arcane) return _arcanePhonePage(details);
     const m = _phone;
     final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
     final drama = details.drama;
@@ -1427,295 +1360,6 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  /// Arcane 详情（截图三）：全屏海报背景渐变到深底，片名/
-  /// 源名胶囊/元信息/立即播放压在海报下部，简介、线路页签、
-  /// 剧集卡片在下面。线路分组逻辑（_lineGroups/_activeLine）
-  /// 与原详情共用，只换呈现；播放/下载/追剧入口一个不少，
-  /// 截图右侧的搜索/日历/…没有对应数据，换成真实的追剧/
-  /// 收藏/下载/模块动作，不放死按钮。
-  Widget _arcanePhonePage(DramaDetails details) {
-    const m = _phone;
-    final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
-    final drama = details.drama;
-    final size = MediaQuery.sizeOf(context);
-    final posterHeight = (size.height * 0.58).clamp(430.0, 640.0);
-    final meta = [
-      if (drama.category.isNotEmpty) drama.category,
-      if (drama.episodes > 0) '共 ${drama.episodes} 集',
-      if (drama.releaseStatus.isNotEmpty && drama.releaseStatus != 'unknown')
-        drama.releaseLabel,
-      if (drama.onlineDate.isNotEmpty) drama.onlineDate,
-    ].join(' · ');
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: _appBar(details, kToolbarHeight, glass: true),
-      body: PullRefresh(
-        edgeOffset: top,
-        onRefresh: _refresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: posterHeight,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    const ColoredBox(color: ArcaneTheme.surface),
-                    if (drama.id.isNotEmpty)
-                      CoverImage(
-                        key: ValueKey('${drama.id}\u0000${drama.cover}'),
-                        drama: drama,
-                        repository: AppScope.of(context).repository,
-                        placeholder: const ColoredBox(
-                          color: ArcaneTheme.surface,
-                        ),
-                        retryable: false,
-                      ),
-                    const IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: [0, 0.45, 0.82, 1],
-                            colors: [
-                              Color(0x66000000),
-                              Colors.transparent,
-                              Color(0xCC12131A),
-                              ArcaneTheme.background,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 16,
-                      right: 16,
-                      bottom: 14,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            zhContent(drama.title),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 30,
-                              fontWeight: FontWeight.w800,
-                              height: 1.25,
-                              shadows: [
-                                Shadow(color: Color(0x99000000), blurRadius: 12),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              _arcaneSourceCapsule(details),
-                              if (drama.score.isNotEmpty)
-                                Text(
-                                  '★ ${drama.score}',
-                                  style: const TextStyle(
-                                    color: Color(0xFFFFC542),
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              if (meta.isNotEmpty)
-                                Text(
-                                  zhContent(meta),
-                                  style: const TextStyle(
-                                    color: ArcaneTheme.textPrimary,
-                                    fontSize: 14.5,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            spacing: 12,
-                            children: [
-                              Expanded(child: _playButton(details, m)),
-                              if (_canDownload)
-                                IconButton.filledTonal(
-                                  tooltip: zh('下载选集'),
-                                  onPressed: _ready ? _download : null,
-                                  style: IconButton.styleFrom(
-                                    minimumSize: Size.square(m.button),
-                                  ),
-                                  icon: const Icon(Icons.download_rounded),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FollowPill(
-                                store: widget.store,
-                                drama: drama,
-                                height: m.follow,
-                              ),
-                              LibrarySavePill(
-                                store: widget.store,
-                                drama: drama,
-                                height: m.follow,
-                              ),
-                              DetailActionPills(drama: drama, height: m.follow),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (drama.description.isNotEmpty)
-                      _description(drama, m),
-                    if (_stats(drama, m) case final stats?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: stats,
-                      ),
-                    if (_tags(drama, m) case final tags?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: tags,
-                      ),
-                    if (details.warning.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: _warning(details.warning, m),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            if (details.cast.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                  child: _castSection(details, m),
-                ),
-              ),
-            if (details.seasons.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                  child: _seasonRow(details, m),
-                ),
-              ),
-            if (details.episodes.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: _episodeStatus(details, metrics: m, gutter: 16),
-              )
-            else ...[
-              // 线路页签在剧集标题上方（截图顺序）；分组逻辑不变。
-              if (_lineGroups(details) case final lineGroups
-                  when lineGroups.isNotEmpty)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 14),
-                    child: _lineChips(
-                      details,
-                      m,
-                      lineGroups,
-                      _activeLine(details, lineGroups)!,
-                      gutter: 16,
-                    ),
-                  ),
-                ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 0),
-                  child: _episodeHeader(details, m),
-                ),
-              ),
-              if (_lineGroups(details).isEmpty && details.groupCount > 1)
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: m.chip + 2,
-                    child: HorizontalScrollArrows(
-                      builder: (context, controller) => ListView.separated(
-                        controller: controller,
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
-                        itemCount: details.groupCount,
-                        separatorBuilder: (_, _) => const SizedBox(width: 8),
-                        itemBuilder: (context, group) =>
-                            _groupChip(details, m, group),
-                      ),
-                    ),
-                  ),
-                ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  0,
-                  12,
-                  0,
-                  28 + MediaQuery.paddingOf(context).bottom,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: _swipeGroups(details, m, gutter: 16),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 源名胶囊：有同名剧切换时可点开切换（截图的下拉），
-  /// 没有就只是源名展示，不做假下拉。
-  Widget _arcaneSourceCapsule(DramaDetails details) {
-    final name = SourceSite.byId(details.drama.source).displayName;
-    final capsule = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            zhContent(name),
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          if (_showSwapIcon(details)) ...[
-            const SizedBox(width: 4),
-            const Icon(Icons.arrow_drop_down_rounded, size: 20),
-          ],
-        ],
-      ),
-    );
-    if (!_showSwapIcon(details)) return capsule;
-    return Builder(
-      builder: (anchor) => InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: details.drama.title.trim().isEmpty
-            ? null
-            : () => unawaited(_onSwapPressed(anchor, details)),
-        child: capsule,
       ),
     );
   }
@@ -2369,35 +2013,6 @@ class _DetailPageState extends State<DetailPage> {
       if (current != null)
         '当前第 ${details.episodes[current].number} $unit',
     ].join(' · ');
-    if (_arcanePhone) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            zh('剧集'),
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            zh('· ${details.episodes.length}'),
-            style: const TextStyle(
-              fontSize: 15,
-              color: ArcaneTheme.textSecondary,
-            ),
-          ),
-          if (current != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              zh('当前第 ${details.episodes[current].number} 集'),
-              style: const TextStyle(
-                fontSize: 13,
-                color: ArcaneTheme.textSecondary,
-              ),
-            ),
-          ],
-        ],
-      );
-    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -3265,6 +2880,7 @@ class _DetailPageState extends State<DetailPage> {
     final pager = _groupPagerFor(details);
     final group = details.group;
     WidgetsBinding.instance.addPostFrameCallback((_) => _followGroup(group));
+    final extent = _cellExtent(m);
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = _columnsFor(
@@ -3272,7 +2888,6 @@ class _DetailPageState extends State<DetailPage> {
           m,
           constraints.maxWidth - gutter * 2,
         );
-        final extent = _arcaneExtent(m, constraints.maxWidth - gutter * 2);
         double heightOf(int group) {
           final rows = (details.episodesIn(group).length / columns).ceil();
           return rows * extent + math.max(0, rows - 1) * m.cellGap;
@@ -3397,17 +3012,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   int _columnsFor(DramaDetails details, _Metrics m, double width) =>
-      _arcanePhone
-      ? 2
-      : !_comic && episodesNamed(details.episodes)
-      ? 1
-      : m.columnsFor(width);
-
-  /// Arcane 剧集卡高：两列宽卡（截图比例约 1.6:1）；其余版式
-  /// 沿用原格高。
-  double _arcaneExtent(_Metrics m, double width) => _arcanePhone
-      ? ((width - m.cellGap) / 2 * 0.62).clamp(84.0, 150.0)
-      : _cellExtent(m);
+      !_comic && episodesNamed(details.episodes) ? 1 : m.columnsFor(width);
 
   double _cellExtent(_Metrics m) =>
       math.max(m.cell, MediaQuery.textScalerOf(context).scale(m.cellText) + 28);
@@ -3461,7 +3066,6 @@ class _DetailPageState extends State<DetailPage> {
         named: named,
         // 小說同漫畫一樣，格仔語意標籤用章節原名（episode.title）。
         comic: _comic || _novel,
-        arcane: _arcanePhone,
         metrics: m,
         current: index == current,
         watched: current != null && index < current,

@@ -1146,10 +1146,6 @@ class _ChallengePageState extends State<ChallengePage> {
   /// 完成後先開始計，唔好喺頁面未載入嗰陣誤判。
   bool _pageLoaded = false;
 
-  /// 主框架載入進度 0~1：挑戰頁載入中 WebView 係黑/白一塊，
-  /// 冇進度提示用戶會以為冇驗證、提早撳完成（2026-12-25 CN影院）。
-  double _progress = 0;
-
   /// 載入完成後連續幾多次 poll 都無 clearance：夠數先探測
   /// 有無挑戰（見 [_checkNoChallenge]）。
   int _calmPolls = 0;
@@ -1243,21 +1239,6 @@ class _ChallengePageState extends State<ChallengePage> {
         if (!auto) _setStatus(zh('还没有拿到验证 Cookie，请先过完验证再点完成。'));
         return;
       }
-      // 手動完成唔可以淨係有任意 Cookie 就當成功：挑戰頁未過
-      // 都會 set 普通 Cookie，舊版照 pop 成功、登記橋接，返去
-      // 重載照樣 WAF_CHALLENGE 循環（2026-12-25 CN影院視頻）。
-      // 頁面仲探測到挑戰跡象又冇 clearance，就唔收，叫用戶等
-      // 頁面載入完/過完驗證框再撳。探測唔到（ok/unknown）照舊
-      // 放行，唔影響紅果嗰類普通頁手動保存。
-      if (!auto &&
-          controller != null &&
-          !VerifyPageGuard.hasClearance(cookieHeader)) {
-        final verdict = await VerifyPageGuard.probeChallenge(controller);
-        if (verdict == 'challenge') {
-          _setStatus(zh('验证还没通过：请等下方页面加载完成并过完验证框，再点「完成验证」。'));
-          return;
-        }
-      }
       final ua = controller == null ? '' : await _readUserAgent(controller);
       _poll?.cancel();
       _done = true;
@@ -1325,13 +1306,6 @@ class _ChallengePageState extends State<ChallengePage> {
           tooltip: zh('取消'),
           icon: const Icon(Icons.close_rounded),
         ),
-        actions: [
-          IconButton(
-            onPressed: () => _controller?.reload(),
-            tooltip: zh('刷新验证页面'),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(
@@ -1343,16 +1317,10 @@ class _ChallengePageState extends State<ChallengePage> {
                 style: TextStyle(color: Theme.of(context).colorScheme.primary),
               ),
             ),
-            if (_progress > 0 && _progress < 1)
-              LinearProgressIndicator(value: _progress),
             Expanded(
               child: widget.webViewBuilder != null
                   ? widget.webViewBuilder!(context, _onLoadStop)
-                  : Container(
-                      // 挑戰頁載入中平台視圖預設黑底，成塊黑屏嚇親
-                      // 用戶；白底 + 透明 WebView 背景，載入中都係白。
-                      color: Colors.white,
-                      child: InAppWebView(
+                  : InAppWebView(
                       initialUrlRequest: URLRequest(url: WebUri(widget.url)),
                       initialUserScripts: UnmodifiableListView(
                         VerifyPageGuard.dialogBlockerScripts,
@@ -1364,34 +1332,11 @@ class _ChallengePageState extends State<ChallengePage> {
                         thirdPartyCookiesEnabled: true,
                         supportZoom: true,
                         useShouldOverrideUrlLoading: true,
-                        transparentBackground: true,
-                        // 唔好俾 Android WebView 演算法暗化將挑戰頁
-                        // 刷成黑底（文字同驗證框一齊消失）。
-                        algorithmicDarkeningAllowed: false,
                       ),
                       onWebViewCreated: (controller) {
                         _controller = controller;
                       },
-                      onProgressChanged: (controller, progress) {
-                        if (mounted) {
-                          setState(() => _progress = progress / 100);
-                        }
-                      },
-                      onLoadStart: (controller, url) {
-                        _pageLoaded = false;
-                        if (mounted) setState(() => _progress = 0);
-                      },
-                      onReceivedError: (controller, request, error) {
-                        if (request.isForMainFrame == true) {
-                          _setStatus(
-                            zh('验证页面加载失败（${error.description}），点右上角刷新重试。'),
-                          );
-                        }
-                      },
-                      onLoadStop: (controller, url) {
-                        if (mounted) setState(() => _progress = 1);
-                        _onLoadStop();
-                      },
+                      onLoadStop: (controller, url) => _onLoadStop(),
                       // 站方反侦测脚本弹窗/外跳防护（见 VerifyPageGuard）：
                       // 对话框即时自动关，主框架跳去申报名单外域名取消。
                       shouldOverrideUrlLoading: (controller, action) async {
@@ -1407,7 +1352,6 @@ class _ChallengePageState extends State<ChallengePage> {
                       onJsAlert: VerifyPageGuard.dismissAlert,
                       onJsConfirm: VerifyPageGuard.dismissConfirm,
                       onJsPrompt: VerifyPageGuard.dismissPrompt,
-                      ),
                     ),
             ),
             Padding(
