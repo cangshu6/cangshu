@@ -5,15 +5,18 @@
 # 让依赖宿主成员的第三方 py 源也能跑。网络走 urllib。
 import gzip
 import hashlib
+import http.client
 import json
 import re
 import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import os
 import threading
 import uuid
+import zlib
 from http.cookiejar import CookieJar
 
 _CTX = ssl.create_default_context()
@@ -101,12 +104,20 @@ class _Local:
             self._save()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class _Net:
     """self.net：这批 py 源的宿主网络层（req/cached/batch/sleep）。
 
-    req(url, options) -> {code, headers, content(bytes), error?}
+    req(url, options) -> {code, headers, content, error?}
     options: headers/timeout(毫秒)/method/body(list[int]|str|bytes)/
-             cookie(bool)/buffer(忽略)
+             data+postType(json|form)/cookie(bool)/redirect(0 不跟随)/
+             buffer(3 时 content 为 bytes；不传时为解码后的 str，
+             爱瓜等源按 str 做正则，传 bytes 会 TypeError 被源
+             自己吞成空详情——2026-12-25 真机实锤)
     """
 
     def __init__(self, spider):
@@ -120,18 +131,43 @@ class _Net:
         options = options or {}
         headers = dict(options.get("headers") or {})
         timeout = float(options.get("timeout") or 15000) / 1000.0
-        method = str(options.get("method") or "GET").upper()
         body = options.get("body")
+        if body is None and options.get("data") is not None:
+            # 宿主契约：data + postType(json/form) 是 POST 体，
+            # 漏处理会变成无体 GET，POST 接口源全灭。
+            data = options.get("data")
+            post_type = str(options.get("postType") or "").lower()
+            if isinstance(data, (bytes, bytearray)):
+                body = bytes(data)
+            elif isinstance(data, list):
+                body = bytes(data)
+            elif isinstance(data, str):
+                body = data.encode()
+            elif post_type == "form":
+                body = urllib.parse.urlencode(data).encode()
+                headers.setdefault(
+                    "Content-Type", "application/x-www-form-urlencoded")
+            else:
+                body = json.dumps(data, ensure_ascii=False).encode()
+                headers.setdefault("Content-Type", "application/json")
         if isinstance(body, list):
             body = bytes(body)
         elif isinstance(body, str):
             body = body.encode()
+        method = str(
+            options.get("method") or ("POST" if body is not None else "GET")
+        ).upper()
+        follow = options.get("redirect") != 0
         try:
-            resp = self._spider._request(method, url, headers, None, body, timeout)
+            resp = self._spider._request(
+                method, url, headers, None, body, timeout, follow=follow)
+            content = resp.content
+            if not options.get("buffer"):
+                content = resp.text
             return {
                 "code": resp.status_code,
                 "headers": resp.headers,
-                "content": resp.content,
+                "content": content,
                 "url": resp.url,
             }
         except Exception as e:  # noqa: BLE001
@@ -186,10 +222,6 @@ class _Net:
 class Spider:
     def __init__(self):
         self._jar = CookieJar()
-        self._opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self._jar),
-            urllib.request.HTTPSHandler(context=_CTX),
-        )
         self._cache = {}
         self.net = _Net(self)
         self.local = _Local()
@@ -297,7 +329,26 @@ class Spider:
             body = bytes(data)
         return self._request("POST", url, hdrs, cookies, body, timeout)
 
-    def _request(self, method, url, headers, cookies, body, timeout):
+    def _opener(self, follow=True):
+        # 每请求现建 opener：系统代理（Kotlin 写入
+        # CANGSHU_PROXY，空串=无代理）可能随 VPN 开关变化，
+        # 实例缓存的 opener 会一直用旧代理/直连。Go 核心走
+        # 系统代理，py 直连时大部分站源在真机连不上只剩骨架屏。
+        # 环境变量未设时（云端测试）走 urllib 默认 env 代理。
+        handlers = [
+            urllib.request.HTTPCookieProcessor(self._jar),
+            urllib.request.HTTPSHandler(context=_CTX),
+        ]
+        if "CANGSHU_PROXY" in os.environ:
+            proxy = os.environ.get("CANGSHU_PROXY") or ""
+            handlers.append(urllib.request.ProxyHandler(
+                {"http": proxy, "https": proxy} if proxy else {}))
+        if not follow:
+            handlers.append(_NoRedirect())
+        return urllib.request.build_opener(*handlers)
+
+    def _request(self, method, url, headers, cookies, body, timeout,
+                 follow=True):
         hdrs = {
             "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
@@ -310,16 +361,92 @@ class Spider:
                 hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
             else:
                 hdrs["Cookie"] = str(cookies)
+        try:
+            resp, truncated = self._open_once(
+                method, url, hdrs, body, timeout, follow)
+        except http.client.IncompleteRead as e:
+            resp, truncated = None, True
+            partial = e.partial or b""
+            if partial and (hdrs.get("Accept-Encoding") or "").lower() == "identity":
+                return self._resp(e._status, e._headers, partial, e._url)[0]
+        if not truncated:
+            return resp
+        # chunked+gzip 被中间链路截断时 urllib 整包丢弃或只剩
+        # 半包（茶杯虎/爱瓜云端实测）；改 identity 重取一次，
+        # 仍截断就用较长的那份 partial，至少能解析出部分列表。
+        if (hdrs.get("Accept-Encoding") or "").lower() == "identity":
+            return resp
+        retry = dict(hdrs)
+        retry["Accept-Encoding"] = "identity"
+        try:
+            resp2, _ = self._open_once(
+                method, url, retry, body, timeout, follow)
+            if resp is None or len(resp2.content) >= len(resp.content):
+                return resp2
+            return resp
+        except http.client.IncompleteRead as e:
+            partial = e.partial or b""
+            if resp is not None and len(resp.content) >= len(partial):
+                return resp
+            return self._resp(e._status, e._headers, partial, e._url)[0]
+
+    def _open_once(self, method, url, hdrs, body, timeout, follow):
         req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
         try:
-            with self._opener.open(req, timeout=timeout) as r:
-                raw = r.read()
-                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
-                    try:
-                        raw = gzip.decompress(raw)
-                    except OSError:
-                        pass
-                return _Resp(r.status, dict(r.headers.items()), raw, r.geturl())
+            with self._opener(follow).open(req, timeout=timeout) as r:
+                try:
+                    raw = r.read()
+                except http.client.IncompleteRead as e:
+                    e._status, e._headers, e._url = r.status, r.headers, r.geturl()
+                    if not (e.partial or b""):
+                        raise
+                    resp, _ = self._resp(r.status, r.headers, e.partial, r.geturl())
+                    return resp, True
+                return self._resp(r.status, r.headers, raw, r.geturl())
         except urllib.error.HTTPError as e:
-            raw = e.read() if hasattr(e, "read") else b""
-            return _Resp(e.code, dict(e.headers.items()) if e.headers else {}, raw, url)
+            try:
+                raw = e.read() if hasattr(e, "read") else b""
+            except http.client.IncompleteRead as partial_err:
+                partial_err._status = e.code
+                partial_err._headers = e.headers
+                partial_err._url = url
+                if not (partial_err.partial or b""):
+                    raise
+                resp, _ = self._resp(e.code, e.headers, partial_err.partial, url)
+                return resp, True
+            return self._resp(e.code, e.headers, raw, url)
+
+    @staticmethod
+    def _resp(status, headers, raw, url):
+        hdrs = dict(headers.items()) if headers else {}
+        enc = ""
+        for key, value in hdrs.items():
+            if key.lower() == "content-encoding":
+                enc = (value or "").lower()
+                break
+        decoded = None
+        truncated = False
+        if raw[:2] == b"\x1f\x8b" or "gzip" in enc:
+            try:
+                decoded = gzip.decompress(raw)
+            except (OSError, EOFError, zlib.error):
+                decoded = None
+                truncated = raw[:2] == b"\x1f\x8b"
+        elif "deflate" in enc:
+            try:
+                decoded = zlib.decompress(raw)
+            except zlib.error:
+                try:
+                    decoded = zlib.decompress(raw, -zlib.MAX_WBITS)
+                except zlib.error:
+                    decoded = None
+        if decoded is not None:
+            raw = decoded
+            # 正文已解压就必须剥掉编码/长度头：北斗等源见
+            # Content-Encoding: gzip 会二次解压、失败返回空，
+            # 分类页永远空列表（云端实测 list=0）。
+            hdrs = {
+                k: v for k, v in hdrs.items()
+                if k.lower() not in ("content-encoding", "content-length")
+            }
+        return _Resp(status, hdrs, raw, url), truncated
