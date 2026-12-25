@@ -498,7 +498,7 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _installFile() => _run(() async {
     final files = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['zip'],
+      allowedExtensions: ['zip', 'py'],
     );
     if (files.isEmpty) return;
     if (files.length == 1) {
@@ -557,7 +557,10 @@ class _ModulesPageState extends State<ModulesPage>
   /// 桌面拖拽導入：將模組 zip 拖入模組頁即安裝（Windows/macOS/Linux）。
   Future<void> _installDropped(List<String> paths) async {
     for (final dropped in paths) {
-      if (!dropped.toLowerCase().endsWith('.zip')) continue;
+      if (!dropped.toLowerCase().endsWith('.zip') &&
+          !dropped.toLowerCase().endsWith('.py')) {
+        continue;
+      }
       await _run(() async {
         await _install(
           await _repository.prepareModule(file: dropped, scope: _scope),
@@ -606,6 +609,45 @@ class _ModulesPageState extends State<ModulesPage>
             final warning = await _applyInstall(module, origin: 'local');
             return warning ?? zh('${module.displayName} 已安装');
           },
+        ),
+      );
+    });
+  }
+
+  /// 导入 TVBox 订阅地址：py 源/采集站装进本子软件（物理分开），
+  /// lives 进电视，JAR/JS 源跳过并在结果里逐条列出，不静默丢。
+  Future<void> _installSubscription() async {
+    final input = await showDialog<String>(
+      context: context,
+      builder: (_) => const _AddressDialog(),
+    );
+    if (input == null) return;
+    final url = input.split(RegExp(r'\s+')).firstWhere(
+      (token) => token.trim().isNotEmpty,
+      orElse: () => '',
+    );
+    if (url.isEmpty) return;
+    await _run(() async {
+      final report = await _repository.importTvBoxSubscription(
+        url.trim(),
+        scope: _scope,
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(zh('订阅导入结果')),
+          content: SingleChildScrollView(child: Text(zh(report.summaryText()))),
+          actions: [
+            FocusRing(
+              radius: 20,
+              child: FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context),
+                child: Text(zh('知道了')),
+              ),
+            ),
+          ],
         ),
       );
     });
@@ -1400,6 +1442,18 @@ class _ModulesPageState extends State<ModulesPage>
           ),
         ],
       ),
+      // TVBox 订阅：影视/动漫/短剧手动区入口，源只进本子软件。
+      if (_scope == 'video' || _scope == 'anime' || _scope == 'shortdrama')
+        GroupCard(
+          children: [
+            SettingsTile(
+              title: '导入订阅地址',
+              subtitle: 'TVBox 订阅：py 源与采集站装到本子软件，直播进电视$scopeSuffix',
+              enabled: enabled,
+              onTap: enabled ? _installSubscription : null,
+            ),
+          ],
+        ),
     ]);
   }
 
